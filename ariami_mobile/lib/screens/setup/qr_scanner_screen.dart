@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../services/api/connection_service.dart';
+import '../../utils/constants.dart';
 import '../../utils/qr_payload_parser.dart';
 import '../../utils/setup_error_messages.dart';
 import '../../widgets/common/setup_dark_theme.dart';
@@ -373,7 +374,7 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
                     foregroundColor: Colors.white,
                     side: const BorderSide(color: Colors.white70),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(28),
+                      borderRadius: BorderRadius.circular(AppTheme.tileRadius),
                     ),
                   ),
                 ),

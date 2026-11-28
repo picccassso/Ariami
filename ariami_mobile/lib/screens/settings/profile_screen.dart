@@ -199,7 +199,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     try {
       await _connectionService.logout();
-      await ThemeService().setThemeSource(ThemeSource.systemNeutral);
+      await ThemeService().setThemeSource(ThemeSource.darkNeutral);
       if (!mounted) return;
 
       if (serverInfo != null) {

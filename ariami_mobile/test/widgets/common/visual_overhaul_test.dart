@@ -56,12 +56,12 @@ void main() {
       expect(lightColors.base, equals(const Color(0xFFEBECE8)));
     });
 
-    test('AppTheme.setup() is graphite lit by navy glows', () {
+    test('AppTheme.setup() uses the neutral dark theme', () {
       final setupTheme = AppTheme.setup();
       expect(setupTheme.brightness, equals(Brightness.dark));
       expect(setupTheme.scaffoldBackgroundColor, PlayerColors.dark.base);
       expect(setupTheme.extension<PlayerColors>()!.glowA,
-          equals(const Color(0xFF2B4C9B)));
+          equals(PlayerColors.dark.glowA));
     });
   });
 
@@ -120,7 +120,6 @@ void main() {
       expect(find.text('Welcome'), findsOneWidget);
       expect(find.byIcon(Icons.lock_rounded), findsOneWidget);
       expect(find.byKey(const Key('test_input')), findsOneWidget);
-      expect(find.byType(GlassPanel), findsOneWidget);
       expect(find.byType(AuthCard), findsOneWidget);
     });
   });

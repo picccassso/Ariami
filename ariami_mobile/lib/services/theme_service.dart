@@ -44,7 +44,7 @@ class ThemeService extends ChangeNotifier {
   final ColorExtractionService _colorService = ColorExtractionService();
   final PlaybackManager _playbackManager = PlaybackManager();
 
-  ThemeSource _themeSource = ThemeSource.systemNeutral;
+  ThemeSource _themeSource = ThemeSource.darkNeutral;
 
   Color _presetColor = const Color(0xFFFFFFFF); // Default pure white
   Color _customColor = const Color(0xFFFFFFFF);
@@ -198,7 +198,7 @@ class ThemeService extends ChangeNotifier {
     final legacyMode = _readLegacyThemeMode() ?? ThemeMode.dark;
 
     if (legacySource == null) {
-      return ThemeSource.systemNeutral;
+      return ThemeSource.darkNeutral;
     }
 
     if (legacySource == _LegacyThemeSource.preset &&
@@ -301,7 +301,7 @@ class ThemeService extends ChangeNotifier {
     _staticSongArtist = null;
     _staticSongAlbumId = null;
     _movingBackdrop = false;
-    _themeSource = ThemeSource.systemNeutral;
+    _themeSource = ThemeSource.darkNeutral;
   }
 
   Future<void> setMovingBackdrop(bool enabled) async {

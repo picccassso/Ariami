@@ -60,24 +60,20 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Top Icon should be white (not black!)
       final icon = tester.widget<Icon>(find.byIcon(Icons.dns_rounded));
-      expect(icon.color, equals(Colors.white));
+      expect(icon.color, equals(PlayerColors.dark.textPrimary));
 
       final title = tester.widget<Text>(find.text('Connect manually'));
-      expect(title.style?.color, equals(AppTheme.setup().colorScheme.onSurface));
+      expect(title.style?.color, equals(PlayerColors.dark.textPrimary));
 
-      // Description should be white with alpha
       final desc = tester.widget<Text>(find.textContaining('Enter your server address'));
-      expect(desc.style?.color, equals(AppTheme.setup().colorScheme.onSurface.withValues(alpha: 0.7)));
+      expect(desc.style?.color, equals(PlayerColors.dark.textSecondary));
 
       final textFields = tester.widgetList<TextField>(find.byType(TextField));
       expect(textFields.isNotEmpty, isTrue);
 
       for (final field in textFields) {
-        expect(field.style?.color, equals(Colors.white));
-        expect(field.decoration?.filled, isTrue);
-        expect(field.decoration?.fillColor, equals(const Color(0xFF1E1E1E)));
+        expect(field.style?.color, equals(PlayerColors.dark.textPrimary));
       }
     });
 
@@ -106,15 +102,13 @@ void main() {
       await tester.pumpAndSettle();
 
       final title = tester.widget<Text>(find.text('Welcome Back'));
-      expect(title.style?.color, equals(AppTheme.setup().colorScheme.onSurface));
+      expect(title.style?.color, equals(PlayerColors.dark.textPrimary));
 
       final textFields = tester.widgetList<TextField>(find.byType(TextField));
       expect(textFields.length, equals(2));
 
       for (final field in textFields) {
-        expect(field.style?.color, equals(Colors.white));
-        expect(field.decoration?.filled, isTrue);
-        expect(field.decoration?.fillColor, equals(const Color(0xFF1E1E1E)));
+        expect(field.style?.color, equals(PlayerColors.dark.textPrimary));
       }
     });
 
@@ -143,15 +137,13 @@ void main() {
       await tester.pumpAndSettle();
 
       final title = tester.widget<Text>(find.text('Create Account').first);
-      expect(title.style?.color, equals(AppTheme.setup().colorScheme.onSurface));
+      expect(title.style?.color, equals(PlayerColors.dark.textPrimary));
 
       final textFields = tester.widgetList<TextField>(find.byType(TextField));
       expect(textFields.length, equals(3));
 
       for (final field in textFields) {
-        expect(field.style?.color, equals(Colors.white));
-        expect(field.decoration?.filled, isTrue);
-        expect(field.decoration?.fillColor, equals(const Color(0xFF1E1E1E)));
+        expect(field.style?.color, equals(PlayerColors.dark.textPrimary));
       }
     });
   });

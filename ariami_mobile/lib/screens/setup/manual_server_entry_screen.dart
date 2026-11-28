@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../models/server_info.dart';
 import '../../services/api/api_client.dart';
 import '../../services/api/connection_service.dart';
+import '../../utils/constants.dart';
 import '../../utils/responsive.dart';
 import '../../utils/server_address_parser.dart';
 import '../../utils/setup_error_messages.dart';
@@ -132,200 +133,119 @@ class _ManualServerEntryScreenState extends State<ManualServerEntryScreen> {
   @override
   Widget build(BuildContext context) {
     return SetupDarkTheme(
-      builder: (context) => Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          title: const Text('Manual entry'),
+      builder: (context) {
+        final colors = context.colors;
+        return Scaffold(
           backgroundColor: Colors.transparent,
-          elevation: 0,
-          foregroundColor: Colors.white,
-        ),
-        body: SafeArea(
-          child: AuthCard(
-            maxWidth: kSetupContentMaxWidth,
-            child: Form(
-              key: _formKey,
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const AuthBadge(
-                    icon: Icons.dns_rounded,
-                  ),
-                  const SizedBox(height: 24),
-                      Text(
-                        'Connect manually',
-                        style: Theme.of(context)
-                            .textTheme
-                            .headlineMedium
-                            ?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              color: Theme.of(context).colorScheme.onSurface,
-                            ),
+          appBar: AppBar(title: const Text('Manual entry')),
+          body: SafeArea(
+            child: AuthCard(
+              maxWidth: kSetupContentMaxWidth,
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const AuthBadge(icon: Icons.dns_rounded),
+                    const SizedBox(height: 20),
+                    Text(
+                      'Connect manually',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context)
+                          .textTheme
+                          .headlineMedium
+                          ?.copyWith(color: colors.textPrimary),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Enter your server address. You can include or omit '
+                      'http:// or https://. Secure public servers default to '
+                      'port 443; private servers default to 8080.',
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodyMedium
+                          ?.copyWith(color: colors.textSecondary),
+                    ),
+                    const SizedBox(height: 24),
+                    if (_errorMessage != null)
+                      AuthErrorBanner(message: _errorMessage!),
+                    TextFormField(
+                      controller: _addressController,
+                      style: TextStyle(color: colors.textPrimary, fontSize: 15),
+                      decoration: const InputDecoration(
+                        labelText: 'Server address',
+                        hintText: '192.168.1.50:8080',
+                        prefixIcon: Icon(Icons.link),
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Enter your server address. You can include or omit '
-                        'http:// or https://. Secure public servers default to '
-                        'port 443; private servers default to 8080.',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurface
-                                  .withValues(alpha: 0.7),
-                            ),
-                      ),
-                      const SizedBox(height: 32),
-
-                      if (_errorMessage != null)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(12),
-                          margin: const EdgeInsets.only(bottom: 16),
-                          decoration: BoxDecoration(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .error
-                                .withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .error
-                                  .withValues(alpha: 0.3),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.error_outline,
-                                color: Theme.of(context).colorScheme.error,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _errorMessage!,
-                                  style: TextStyle(
-                                    color: Theme.of(context).colorScheme.error,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      keyboardType: TextInputType.url,
+                      textInputAction: TextInputAction.go,
+                      onFieldSubmitted: (_) => _handleConnect(),
+                      validator: (value) {
+                        if (value == null || value.trim().isEmpty) {
+                          return 'Please enter the server address';
+                        }
+                        return null;
+                      },
+                    ),
+                    if (!_showInviteField)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () =>
+                              setState(() => _showInviteField = true),
+                          icon: const Icon(Icons.vpn_key_outlined, size: 18),
+                          label: const Text('Have an invite code?'),
                         ),
-
+                      )
+                    else ...[
+                      const SizedBox(height: 14),
                       TextFormField(
-                        controller: _addressController,
+                        controller: _inviteCodeController,
                         style:
-                            const TextStyle(color: Colors.white, fontSize: 16),
-                        decoration: InputDecoration(
-                          labelText: 'Server address',
-                          hintText: '192.168.1.50:8080',
-                          prefixIcon: const Icon(Icons.link),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          filled: true,
-                          fillColor: const Color(0xFF1E1E1E),
+                            TextStyle(color: colors.textPrimary, fontSize: 15),
+                        decoration: const InputDecoration(
+                          labelText: 'Invite code (optional)',
+                          hintText: '4F9K-2QX7',
+                          helperText:
+                              'From the server owner, to create a new account',
+                          prefixIcon: Icon(Icons.vpn_key_outlined),
                         ),
                         autocorrect: false,
                         enableSuggestions: false,
-                        keyboardType: TextInputType.url,
+                        textCapitalization: TextCapitalization.characters,
                         textInputAction: TextInputAction.go,
                         onFieldSubmitted: (_) => _handleConnect(),
-                        validator: (value) {
-                          if (value == null || value.trim().isEmpty) {
-                            return 'Please enter the server address';
-                          }
-                          return null;
-                        },
-                      ),
-
-                      // Optional invite code (to create a new account on a server
-                      // that already has users). Hidden behind a toggle to keep the
-                      // common path clean.
-                      if (!_showInviteField)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            onPressed: () =>
-                                setState(() => _showInviteField = true),
-                            icon: const Icon(Icons.vpn_key_outlined, size: 18),
-                            label: const Text('Have an invite code?'),
-                          ),
-                        )
-                      else ...[
-                        const SizedBox(height: 16),
-                        TextFormField(
-                          controller: _inviteCodeController,
-                          style: const TextStyle(
-                              color: Colors.white, fontSize: 16),
-                          decoration: InputDecoration(
-                            labelText: 'Invite code (optional)',
-                            hintText: '4F9K-2QX7',
-                            helperText:
-                                'From the server owner, to create a new account',
-                            prefixIcon: const Icon(Icons.vpn_key_outlined),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            filled: true,
-                            fillColor: const Color(0xFF1E1E1E),
-                          ),
-                          autocorrect: false,
-                          enableSuggestions: false,
-                          textCapitalization: TextCapitalization.characters,
-                          textInputAction: TextInputAction.go,
-                          onFieldSubmitted: (_) => _handleConnect(),
-                        ),
-                      ],
-                      const SizedBox(height: 32),
-
-                      SizedBox(
-                        width: double.infinity,
-                        height: 56,
-                        child: ElevatedButton(
-                          onPressed: _isConnecting ? null : _handleConnect,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor:
-                                Theme.of(context).colorScheme.primary,
-                            foregroundColor:
-                                Theme.of(context).colorScheme.onPrimary,
-                            elevation: 8,
-                            shadowColor: Theme.of(context)
-                                .colorScheme
-                                .primary
-                                .withValues(alpha: 0.3),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(28),
-                            ),
-                          ),
-                          child: _isConnecting
-                              ? SizedBox(
-                                  width: 24,
-                                  height: 24,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.5,
-                                    color:
-                                        Theme.of(context).colorScheme.onPrimary,
-                                  ),
-                                )
-                              : const Text(
-                                  'Connect',
-                                  style: TextStyle(
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                        ),
                       ),
                     ],
-                  ),
+                    const SizedBox(height: 24),
+                    SizedBox(
+                      height: 48,
+                      child: ElevatedButton(
+                        onPressed: _isConnecting ? null : _handleConnect,
+                        child: _isConnecting
+                            ? SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color:
+                                      Theme.of(context).colorScheme.onPrimary,
+                                ),
+                              )
+                            : const Text('Connect'),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
         );
+      },
+    );
   }
 }

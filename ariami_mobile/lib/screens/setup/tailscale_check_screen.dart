@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'dart:io';
 import 'package:url_launcher/url_launcher.dart';
 import '../../services/mobile_tailscale_service.dart';
+import '../../utils/constants.dart';
 import '../../utils/responsive.dart';
+import '../../widgets/common/auth_card.dart';
 import '../../widgets/common/setup_dark_theme.dart';
 
 class TailscaleCheckScreen extends StatefulWidget {
@@ -46,142 +48,131 @@ class _TailscaleCheckScreenState extends State<TailscaleCheckScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // The hard-coded white body text below requires the dark palette.
     return SetupDarkTheme(
-      builder: (context) => Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          title: const Text('Connect to Your Server'),
+      builder: (context) {
+        final colors = context.colors;
+        return Scaffold(
           backgroundColor: Colors.transparent,
-          elevation: 0,
-        ),
-        body: SafeArea(
-          child: Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24.0),
-              child: ConstrainedBox(
-                constraints:
-                    const BoxConstraints(maxWidth: kSetupContentMaxWidth),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.04),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.08)),
-                      ),
-                      child: const Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Local network',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
+          appBar: AppBar(title: const Text('Connect to Your Server')),
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24.0),
+                child: ConstrainedBox(
+                  constraints:
+                      const BoxConstraints(maxWidth: kSetupContentMaxWidth),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceHigh,
+                          borderRadius:
+                              BorderRadius.circular(AppTheme.panelRadius),
+                          border: Border.all(color: colors.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Local network',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: colors.textPrimary,
+                              ),
                             ),
-                          ),
-                          SizedBox(height: 6),
-                          Text(
-                            'If your phone is on the same Wi-Fi as your desktop, you can connect directly with no extra setup.',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: Colors.white70,
-                              height: 1.4,
+                            const SizedBox(height: 4),
+                            Text(
+                              'If your phone is on the same Wi-Fi as your desktop, you can connect directly with no extra setup.',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                color: colors.textSecondary,
+                                height: 1.45,
+                              ),
                             ),
-                          ),
-                          SizedBox(height: 16),
-                          Text(
-                            'Remote access',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
+                            const SizedBox(height: 14),
+                            Text(
+                              'Remote access',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: colors.textPrimary,
+                              ),
                             ),
-                          ),
-                          SizedBox(height: 6),
-                          Text(
-                            'To use Ariami away from home, install and connect Tailscale on both your desktop and phone.',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: Colors.white70,
-                              height: 1.4,
+                            const SizedBox(height: 4),
+                            Text(
+                              'To use Ariami away from home, install and connect Tailscale on both your desktop and phone.',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                color: colors.textSecondary,
+                                height: 1.45,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 32),
-                    _buildStatusIcon(),
-                    const SizedBox(height: 32),
-
-                    Text(
-                      _getStatusTitle(),
-                      style: const TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
+                      const SizedBox(height: 28),
+                      _buildStatusIcon(colors),
+                      const SizedBox(height: 20),
+                      Text(
+                        _getStatusTitle(),
+                        style: Theme.of(context)
+                            .textTheme
+                            .headlineMedium
+                            ?.copyWith(color: colors.textPrimary),
+                        textAlign: TextAlign.center,
                       ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 16),
-
-                    Text(
-                      _getStatusDescription(),
-                      style: const TextStyle(
-                        fontSize: 16,
-                        color: Colors.white70,
-                        height: 1.5,
+                      const SizedBox(height: 8),
+                      Text(
+                        _getStatusDescription(),
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              color: colors.textSecondary,
+                              height: 1.5,
+                            ),
+                        textAlign: TextAlign.center,
                       ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 32),
-
-                    if (_status != TailscaleStatus.connected &&
-                        _status != TailscaleStatus.checking)
-                      _buildInstructions(),
-
-                    const SizedBox(height: 32),
-
-                    _buildActionButtons(),
-                  ],
+                      if (_status != TailscaleStatus.connected &&
+                          _status != TailscaleStatus.checking) ...[
+                        const SizedBox(height: 24),
+                        _buildInstructions(colors),
+                      ],
+                      const SizedBox(height: 28),
+                      _buildActionButtons(),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
-  Widget _buildStatusIcon() {
+  Widget _buildStatusIcon(PlayerColors colors) {
     switch (_status) {
       case TailscaleStatus.connected:
         return Icon(
-          Icons.check_circle,
-          size: 120,
-          color: Colors.green[600],
+          Icons.check_circle_outline_rounded,
+          size: 56,
+          color: Colors.green[400],
         );
       case TailscaleStatus.notDetected:
-        return Icon(
-          Icons.info_outline_rounded,
-          size: 120,
-          color: Colors.blue[300],
-        );
+        return const AuthBadge(icon: Icons.info_outline_rounded);
       case TailscaleStatus.installedNotConnected:
         return Icon(
-          Icons.warning,
-          size: 120,
-          color: Colors.orange[600],
+          Icons.warning_amber_rounded,
+          size: 56,
+          color: Colors.orange[400],
         );
       case TailscaleStatus.checking:
         return const SizedBox(
-          width: 120,
-          height: 120,
-          child: CircularProgressIndicator(
-            strokeWidth: 6,
-          ),
+          width: 48,
+          height: 48,
+          child: CircularProgressIndicator(strokeWidth: 3),
         );
     }
   }
@@ -212,40 +203,45 @@ class _TailscaleCheckScreenState extends State<TailscaleCheckScreen> {
     }
   }
 
-  Widget _buildInstructions() {
+  Widget _buildInstructions(PlayerColors colors) {
     final instructions = _tailscaleService.getSetupInstructions();
 
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.blue[900]!.withValues(alpha: 0.3),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.blue[700]!, width: 1),
+        color: colors.surfaceHigh,
+        borderRadius: BorderRadius.circular(AppTheme.panelRadius),
+        border: Border.all(color: colors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Remote Access Setup:',
+            'Remote Access Setup',
             style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: Colors.blue[100],
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: colors.textPrimary,
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           ...instructions.map((instruction) => Padding(
-                padding: const EdgeInsets.only(bottom: 8.0),
+                padding: const EdgeInsets.only(bottom: 6.0),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text('• ',
-                        style: TextStyle(fontSize: 16, color: Colors.white70)),
+                    Text('• ',
+                        style: TextStyle(
+                            fontSize: 14, color: colors.textSecondary)),
                     Expanded(
                       child: Text(
                         instruction,
-                        style: const TextStyle(
-                            fontSize: 14, color: Colors.white70),
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          color: colors.textSecondary,
+                          height: 1.4,
+                        ),
                       ),
                     ),
                   ],
@@ -267,18 +263,12 @@ class _TailscaleCheckScreenState extends State<TailscaleCheckScreen> {
       actions.add(
         SizedBox(
           width: double.infinity,
-          height: 56,
-          child: ElevatedButton.icon(
+          height: 48,
+          child: OutlinedButton.icon(
             onPressed: _openTailscaleStore,
-            icon: const Icon(Icons.download),
+            icon: const Icon(Icons.download, size: 18),
             label: Text(
               Platform.isAndroid ? 'Open Play Store' : 'Open App Store',
-              style: const TextStyle(fontSize: 18),
-            ),
-            style: ElevatedButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
             ),
           ),
         ),
@@ -288,38 +278,24 @@ class _TailscaleCheckScreenState extends State<TailscaleCheckScreen> {
     actions.addAll([
       SizedBox(
         width: double.infinity,
-        height: 56,
+        height: 48,
         child: OutlinedButton.icon(
           onPressed: _checkTailscale,
-          icon: const Icon(Icons.refresh),
-          label: const Text(
-            'Check Again',
-            style: TextStyle(fontSize: 18),
-          ),
-          style: OutlinedButton.styleFrom(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
+          icon: const Icon(Icons.refresh, size: 18),
+          label: const Text('Check Again'),
         ),
       ),
       SizedBox(
         width: double.infinity,
-        height: 56,
+        height: 48,
         child: ElevatedButton(
           onPressed: () {
             Navigator.pushNamed(context, '/setup/scanner');
           },
-          style: ElevatedButton.styleFrom(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
           child: Text(
             _status == TailscaleStatus.connected
                 ? 'Continue to Scanner'
                 : 'Continue with Local Setup',
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
           ),
         ),
       ),
@@ -329,7 +305,7 @@ class _TailscaleCheckScreenState extends State<TailscaleCheckScreen> {
       children: [
         for (final action in actions) ...[
           action,
-          if (action != actions.last) const SizedBox(height: 16),
+          if (action != actions.last) const SizedBox(height: 12),
         ],
       ],
     );

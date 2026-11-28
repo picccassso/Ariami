@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../../services/permissions_service.dart';
+import '../../utils/constants.dart';
 import '../../utils/responsive.dart';
+import '../../widgets/common/auth_card.dart';
 import '../../widgets/common/setup_dark_theme.dart';
 
 class PermissionsScreen extends StatefulWidget {
@@ -140,12 +142,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     return SetupDarkTheme(
       builder: (context) => Scaffold(
         backgroundColor: Colors.transparent,
-        appBar: AppBar(
-          title: const Text('Setup Permissions'),
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          foregroundColor: Colors.white,
-        ),
+        appBar: AppBar(title: const Text('Setup Permissions')),
         body: SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(24.0),
@@ -153,13 +150,35 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
               maxWidth: kSetupContentMaxWidth,
               child: Column(
                 children: [
-                  _buildProgressIndicator(),
-                  const SizedBox(height: 32),
-
+                  _buildProgressIndicator(context),
+                  const SizedBox(height: 28),
                   Expanded(
                     child: _currentStep == 0
-                        ? _buildNotificationPermissionScreen()
-                        : _buildStoragePermissionScreen(),
+                        ? _buildPermissionStep(
+                            context,
+                            icon: Icons.notifications_active_outlined,
+                            title: 'Notification Permission',
+                            subtitle:
+                                'Show playback controls in notification panel',
+                            reasons:
+                                '• Control playback without opening the app\n'
+                                '• See what\'s currently playing\n'
+                                '• Quick access to pause/play, skip tracks',
+                            allowText: 'Allow Notifications',
+                            onAllow: _requestNotificationPermission,
+                          )
+                        : _buildPermissionStep(
+                            context,
+                            icon: Icons.download_for_offline_outlined,
+                            title: 'Storage Permission',
+                            subtitle: 'Download music for offline playback',
+                            reasons:
+                                '• Download songs for offline listening\n'
+                                '• Save mobile data\n'
+                                '• Listen without internet connection',
+                            allowText: 'Allow Storage Access',
+                            onAllow: _requestStoragePermission,
+                          ),
                   ),
                 ],
               ),
@@ -170,233 +189,106 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     );
   }
 
-  Widget _buildProgressIndicator() {
+  Widget _buildProgressIndicator(BuildContext context) {
     final totalSteps = _permissionsService.isStoragePermissionNeeded() ? 2 : 1;
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Text(
-          'Step ${_currentStep + 1} of $totalSteps',
-          style: const TextStyle(
-            fontSize: 16,
-            color: Colors.white70,
-          ),
-        ),
-      ],
+    return Text(
+      'Step ${_currentStep + 1} of $totalSteps',
+      style: TextStyle(fontSize: 14, color: context.colors.textSecondary),
     );
   }
 
-  Widget _buildNotificationPermissionScreen() {
-    return SingleChildScrollView(
-      child: Column(
-        children: [
-          const SizedBox(height: 16),
-          Icon(
-            Icons.notifications_active,
-            size: 100,
-            color: Theme.of(context).primaryColor,
-          ),
-          const SizedBox(height: 24),
-
-          const Text(
-            'Notification Permission',
-            style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.bold,
-              color: Colors.white,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 12),
-
-          const Text(
-            'Show playback controls in notification panel',
-            style: TextStyle(
-              fontSize: 16,
-              color: Colors.white70,
-              height: 1.5,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 24),
-
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.06),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.12),
-              ),
-            ),
-            child: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Why we need this:',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                ),
-                SizedBox(height: 8),
-                Text(
-                  '• Control playback without opening the app\n'
-                  '• See what\'s currently playing\n'
-                  '• Quick access to pause/play, skip tracks',
-                  style: TextStyle(
-                    fontSize: 14,
-                    height: 1.5,
-                    color: Colors.white70,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 32),
-
-          _buildActionButtons(
-            onAllow: _requestNotificationPermission,
-            onSkip: _skipCurrentStep,
-            allowText: 'Allow Notifications',
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStoragePermissionScreen() {
-    return SingleChildScrollView(
-      child: Column(
-        children: [
-          const SizedBox(height: 16),
-          Icon(
-            Icons.download_for_offline,
-            size: 100,
-            color: Theme.of(context).primaryColor,
-          ),
-          const SizedBox(height: 24),
-
-          const Text(
-            'Storage Permission',
-            style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.bold,
-              color: Colors.white,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 12),
-
-          const Text(
-            'Download music for offline playback',
-            style: TextStyle(
-              fontSize: 16,
-              color: Colors.white70,
-              height: 1.5,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 24),
-
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.06),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.12),
-              ),
-            ),
-            child: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Why we need this:',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                ),
-                SizedBox(height: 8),
-                Text(
-                  '• Download songs for offline listening\n'
-                  '• Save mobile data\n'
-                  '• Listen without internet connection',
-                  style: TextStyle(
-                    fontSize: 14,
-                    height: 1.5,
-                    color: Colors.white70,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 32),
-
-          _buildActionButtons(
-            onAllow: _requestStoragePermission,
-            onSkip: _skipCurrentStep,
-            allowText: 'Allow Storage Access',
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildActionButtons({
-    required VoidCallback onAllow,
-    required VoidCallback onSkip,
+  Widget _buildPermissionStep(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required String reasons,
     required String allowText,
+    required VoidCallback onAllow,
   }) {
-    return Column(
-      children: [
-        SizedBox(
-          width: double.infinity,
-          height: 56,
-          child: ElevatedButton(
-            onPressed: _isProcessing ? null : onAllow,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.primary,
-              foregroundColor: Theme.of(context).colorScheme.onPrimary,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(28),
-              ),
+    final colors = context.colors;
+    return SingleChildScrollView(
+      child: Column(
+        children: [
+          const SizedBox(height: 12),
+          AuthBadge(icon: icon),
+          const SizedBox(height: 20),
+          Text(
+            title,
+            style: Theme.of(context)
+                .textTheme
+                .headlineMedium
+                ?.copyWith(color: colors.textPrimary),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            subtitle,
+            style: Theme.of(context)
+                .textTheme
+                .bodyMedium
+                ?.copyWith(color: colors.textSecondary, height: 1.5),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 24),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: colors.surfaceHigh,
+              borderRadius: BorderRadius.circular(AppTheme.panelRadius),
+              border: Border.all(color: colors.border),
             ),
-            child: _isProcessing
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
-                    ),
-                  )
-                : Text(
-                    allowText,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                    ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Why we need this',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: colors.textPrimary,
                   ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  reasons,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.5,
+                    color: colors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(height: 16),
-
-        TextButton(
-          onPressed: _isProcessing ? null : onSkip,
-          style: TextButton.styleFrom(
-            foregroundColor: Colors.white70,
+          const SizedBox(height: 28),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: ElevatedButton(
+              onPressed: _isProcessing ? null : onAllow,
+              child: _isProcessing
+                  ? SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Theme.of(context).colorScheme.onPrimary,
+                      ),
+                    )
+                  : Text(allowText),
+            ),
           ),
-          child: const Text(
-            'Skip',
-            style: TextStyle(fontSize: 16),
+          const SizedBox(height: 12),
+          TextButton(
+            onPressed: _isProcessing ? null : _skipCurrentStep,
+            style: TextButton.styleFrom(foregroundColor: colors.textSecondary),
+            child: const Text('Skip'),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

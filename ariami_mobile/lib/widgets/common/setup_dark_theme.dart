@@ -1,12 +1,7 @@
 import 'package:flutter/material.dart';
-import '../../services/theme_service.dart';
-import '../../utils/constants.dart';
-import 'ambient_backdrop.dart';
 
-/// Forces the setup theme with the ambient navy backdrop over a setup/auth screen.
-///
-/// Pre-connection surfaces use the navy setup palette drawn from the app icon
-/// with frosted glass and an ambient backdrop.
+import '../../utils/constants.dart';
+
 class SetupDarkTheme extends StatelessWidget {
   const SetupDarkTheme({super.key, this.child, this.builder})
       : assert(child != null || builder != null,
@@ -17,26 +12,16 @@ class SetupDarkTheme extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: ThemeService(),
-      builder: (context, _) {
-        final theme = AppTheme.setup();
-        return Theme(
-          data: theme,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              const Positioned.fill(
-                child: AmbientBackdrop(layoutSeed: 0x5E70),
-              ),
-              Builder(
-                builder: (themedContext) =>
-                    builder != null ? builder!(themedContext) : child!,
-              ),
-            ],
-          ),
-        );
-      },
+    final theme = AppTheme.setup();
+    return Theme(
+      data: theme,
+      child: ColoredBox(
+        color: theme.scaffoldBackgroundColor,
+        child: Builder(
+          builder: (themedContext) =>
+              builder != null ? builder!(themedContext) : child!,
+        ),
+      ),
     );
   }
 }

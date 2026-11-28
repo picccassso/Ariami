@@ -318,17 +318,7 @@ class AppTheme {
             : PlayerColors.light,
       );
 
-  /// The pre-connection surfaces: graphite lit in the app icon's navy.
-  static ThemeData setup() {
-    return _buildBaseTheme(
-      brightness: Brightness.dark,
-      colors: PlayerColors.dark.copyWith(
-        glowA: const Color(0xFF2B4C9B),
-        glowB: const Color(0xFF3A2C86),
-        glowC: const Color(0xFF155E75),
-      ),
-    );
-  }
+  static ThemeData setup() => buildNeutralTheme(brightness: Brightness.dark);
 
   /// A dark theme printed in [seedColor]'s tone. [ambient] supplies the
   /// cover's other colours for the duotone and the full player's glow.
