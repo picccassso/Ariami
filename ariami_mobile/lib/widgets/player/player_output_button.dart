@@ -78,6 +78,7 @@ class PlayerOutputButton extends StatefulWidget {
   final Color? connectedColor;
   final Color? disconnectedColor;
   final double iconSize;
+  final bool compact;
 
   const PlayerOutputButton({
     super.key,
@@ -87,6 +88,7 @@ class PlayerOutputButton extends StatefulWidget {
     this.connectedColor,
     this.disconnectedColor,
     this.iconSize = 24,
+    this.compact = false,
   });
 
   @override
@@ -133,9 +135,12 @@ class _PlayerOutputButtonState extends State<PlayerOutputButton> {
             onPressed: _showOutputPicker,
             style: TextButton.styleFrom(
               foregroundColor: foregroundColor,
-              minimumSize: const Size(48, 48),
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              tapTargetSize: MaterialTapTargetSize.padded,
+              minimumSize:
+                  widget.compact ? const Size(36, 36) : const Size(48, 48),
+              padding: EdgeInsets.symmetric(horizontal: widget.compact ? 10 : 12),
+              tapTargetSize: widget.compact
+                  ? MaterialTapTargetSize.shrinkWrap
+                  : MaterialTapTargetSize.padded,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -152,8 +157,8 @@ class _PlayerOutputButtonState extends State<PlayerOutputButton> {
                       deviceName ?? widget.fallbackLabel!,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
+                      style: TextStyle(
+                        fontSize: widget.compact ? 12 : 13,
                         fontWeight: FontWeight.w600,
                       ),
                     ),

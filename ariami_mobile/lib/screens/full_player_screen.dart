@@ -344,8 +344,14 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
             if (isTabletLandscape) {
               return _buildTabletDeck();
             }
-            return isWide
-                ? _buildWidePlayer(themedContext, constraints)
+            if (isWide) {
+              return _buildWidePlayer(themedContext, constraints);
+            }
+            final isCompactPortrait = constraints.maxHeight < 680 ||
+                (constraints.maxHeight < 820 &&
+                    constraints.maxWidth / constraints.maxHeight >= 0.65);
+            return isCompactPortrait
+                ? _buildCompactPortraitPlayer(themedContext)
                 : _buildPortraitPlayer(themedContext);
           },
         ),
@@ -370,6 +376,41 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
               key: const ValueKey('artwork'),
               child: _buildArtwork(),
             ),
+    );
+  }
+
+  Widget _buildCompactPortraitPlayer(BuildContext themedContext) {
+    return Column(
+      children: [
+        PlayerCompactTopBar(
+          playbackManager: _playbackManager,
+          onMinimize: () => Navigator.pop(context),
+          onOpenQueue: _openQueue,
+          onAddToPlaylist: _openAddToPlaylist,
+          onPlayNext: _playCurrentSongNext,
+          onAddToQueue: _addCurrentSongToQueue,
+          isLyricsVisible: _isLyricsVisible,
+          hasLyrics: _currentHasLyrics,
+          onToggleLyrics: _toggleLyrics,
+        ),
+        const SizedBox(height: 8),
+        Expanded(child: _buildArtworkOrLyrics()),
+        const SizedBox(height: 12),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _buildPlayerInfo(compact: true),
+              const SizedBox(height: 8),
+              _buildSeekBar(),
+              const SizedBox(height: 8),
+              _buildMainControls(themedContext, compact: true),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
     );
   }
 
@@ -535,7 +576,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
     );
   }
 
-  Widget _buildPlayerInfo() {
+  Widget _buildPlayerInfo({bool compact = false}) {
     final song = _playbackManager.currentSong!;
     return PlayerInfo(
       song: song,
@@ -543,6 +584,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
       onAlbumTap: _hasAlbum(song) ? _openAlbumPage : null,
       onArtistTap: _openArtistPage,
       onToggleFavorite: _toggleFavorite,
+      compact: compact,
     );
   }
 
@@ -668,7 +710,16 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
     );
   }
 
-  Widget _buildMainControls(BuildContext themedContext) {
+  Widget _buildMainControls(
+    BuildContext themedContext, {
+    bool compact = false,
+  }) {
+    final playSize = compact ? 56.0 : 72.0;
+    final playIconSize = compact ? 30.0 : 42.0;
+    final skipIconSize = compact ? 32.0 : 48.0;
+    final sideIconSize = compact ? 22.0 : 28.0;
+    final loadingSize = compact ? 24.0 : 32.0;
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0),
       child: Row(
@@ -680,7 +731,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
             tooltip: _playbackManager.isShuffleEnabled
                 ? 'Shuffle on'
                 : 'Shuffle off',
-            iconSize: 28,
+            iconSize: sideIconSize,
             color: _playbackManager.isShuffleEnabled
                 ? Theme.of(themedContext).colorScheme.primary
                 : Theme.of(themedContext)
@@ -690,15 +741,15 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
           ),
           IconButton(
             icon: const Icon(LucideIcons.skipBack),
-            iconSize: 48,
+            iconSize: skipIconSize,
             onPressed: _playbackManager.hasPrevious
                 ? _skipPreviousWithArtworkAnimation
                 : null,
             tooltip: 'Previous',
           ),
           Container(
-            width: 72,
-            height: 72,
+            width: playSize,
+            height: playSize,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: Theme.of(themedContext).colorScheme.primary,
@@ -716,8 +767,8 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
             child: _playbackManager.isLoading
                 ? Center(
                     child: SizedBox(
-                      width: 32,
-                      height: 32,
+                      width: loadingSize,
+                      height: loadingSize,
                       child: CircularProgressIndicator(
                         strokeWidth: 3,
                         valueColor: AlwaysStoppedAnimation<Color>(
@@ -733,14 +784,14 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
                           : LucideIcons.play,
                       color: Theme.of(themedContext).colorScheme.onPrimary,
                     ),
-                    iconSize: 42,
+                    iconSize: playIconSize,
                     onPressed: _playbackManager.togglePlayPause,
                     tooltip: _playbackManager.isPlaying ? 'Pause' : 'Play',
                   ),
           ),
           IconButton(
             icon: const Icon(LucideIcons.skipForward),
-            iconSize: 48,
+            iconSize: skipIconSize,
             onPressed:
                 _playbackManager.hasNext ? _skipNextWithArtworkAnimation : null,
             tooltip: 'Next',
@@ -749,7 +800,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
             icon: Icon(_getRepeatIcon(_playbackManager.repeatMode)),
             onPressed: _playbackManager.toggleRepeat,
             tooltip: _getRepeatTooltip(_playbackManager.repeatMode),
-            iconSize: 28,
+            iconSize: sideIconSize,
             color:
                 _playbackManager.repeatMode != playback_repeat.RepeatMode.none
                     ? Theme.of(themedContext).colorScheme.primary

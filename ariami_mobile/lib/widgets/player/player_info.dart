@@ -15,6 +15,8 @@ class PlayerInfo extends StatelessWidget {
   /// Opens the album's page; when null the song title is plain text.
   final VoidCallback? onAlbumTap;
 
+  final bool compact;
+
   const PlayerInfo({
     super.key,
     required this.song,
@@ -22,31 +24,33 @@ class PlayerInfo extends StatelessWidget {
     required this.onToggleFavorite,
     this.onArtistTap,
     this.onAlbumTap,
+    this.compact = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final titleSize = compact ? 30.0 : 34.0;
     final title = AdaptiveMarqueeText(
       key: ValueKey('title-${song.id}-${song.title}'),
       text: song.title,
-      style: AppTheme.display(34, color: context.colors.textPrimary),
-      height: 34,
+      style: AppTheme.display(titleSize, color: context.colors.textPrimary),
+      height: titleSize,
     );
 
     final artist = AdaptiveMarqueeText(
       key: ValueKey('artist-${song.id}-${song.artist}'),
       text: song.artist,
       style: TextStyle(
-        fontSize: 16,
+        fontSize: compact ? 14.5 : 16,
         fontWeight: FontWeight.w500,
         color: context.colors.textSecondary,
       ),
-      height: 24,
+      height: compact ? 20 : 24,
       velocity: 25.0,
     );
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24.0),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 20.0 : 24.0),
       child: Row(
         children: [
           Expanded(
@@ -59,7 +63,7 @@ class PlayerInfo extends StatelessWidget {
                   behavior: HitTestBehavior.opaque,
                   child: title,
                 ),
-                const SizedBox(height: 4),
+                SizedBox(height: compact ? 2 : 4),
                 GestureDetector(
                   onTap: onArtistTap,
                   behavior: HitTestBehavior.opaque,
@@ -68,7 +72,7 @@ class PlayerInfo extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 12),
           IconButton(
             icon: Icon(
               LucideIcons.heart,
@@ -76,7 +80,8 @@ class PlayerInfo extends StatelessWidget {
             ),
             onPressed: onToggleFavorite,
             tooltip: isFavorite ? 'Remove from favorites' : 'Add to favorites',
-            iconSize: 32,
+            iconSize: compact ? 24 : 32,
+            visualDensity: compact ? VisualDensity.compact : null,
           ),
         ],
       ),

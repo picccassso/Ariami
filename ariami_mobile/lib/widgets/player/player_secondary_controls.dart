@@ -67,7 +67,12 @@ class PlayerSecondaryControls extends StatelessWidget {
               if (_hasSongActions)
                 IconButton(
                   icon: const Icon(LucideIcons.listPlus),
-                  onPressed: () => _showOptionsSheet(context),
+                  onPressed: () => showPlayerSongOptionsSheet(
+                    context,
+                    onAddToPlaylist: onAddToPlaylist,
+                    onPlayNext: onPlayNext,
+                    onAddToQueue: onAddToQueue,
+                  ),
                   tooltip: 'Song options',
                   iconSize: 24,
                 ),
@@ -85,39 +90,45 @@ class PlayerSecondaryControls extends StatelessWidget {
     );
   }
 
-  Future<void> _showOptionsSheet(BuildContext context) {
-    return showAriamiSheet<void>(
-      context: context,
-      header: const AriamiSheetHeader(title: 'Song Options'),
-      items: [
-        if (onAddToPlaylist != null)
-          ListTile(
-            leading: const Icon(LucideIcons.listPlus),
-            title: const Text('Add to playlist'),
-            onTap: () {
-              Navigator.pop(context);
-              onAddToPlaylist?.call();
-            },
-          ),
-        if (onPlayNext != null)
-          ListTile(
-            leading: const Icon(Icons.skip_next_rounded),
-            title: const Text('Play next'),
-            onTap: () {
-              Navigator.pop(context);
-              onPlayNext?.call();
-            },
-          ),
-        if (onAddToQueue != null)
-          ListTile(
-            leading: const Icon(Icons.queue_music_rounded),
-            title: const Text('Add to end of queue'),
-            onTap: () {
-              Navigator.pop(context);
-              onAddToQueue?.call();
-            },
-          ),
-      ],
-    );
-  }
+}
+
+Future<void> showPlayerSongOptionsSheet(
+  BuildContext context, {
+  VoidCallback? onAddToPlaylist,
+  VoidCallback? onPlayNext,
+  VoidCallback? onAddToQueue,
+}) {
+  return showAriamiSheet<void>(
+    context: context,
+    header: const AriamiSheetHeader(title: 'Song Options'),
+    items: [
+      if (onAddToPlaylist != null)
+        ListTile(
+          leading: const Icon(LucideIcons.listPlus),
+          title: const Text('Add to playlist'),
+          onTap: () {
+            Navigator.pop(context);
+            onAddToPlaylist();
+          },
+        ),
+      if (onPlayNext != null)
+        ListTile(
+          leading: const Icon(Icons.skip_next_rounded),
+          title: const Text('Play next'),
+          onTap: () {
+            Navigator.pop(context);
+            onPlayNext();
+          },
+        ),
+      if (onAddToQueue != null)
+        ListTile(
+          leading: const Icon(Icons.queue_music_rounded),
+          title: const Text('Add to end of queue'),
+          onTap: () {
+            Navigator.pop(context);
+            onAddToQueue();
+          },
+        ),
+    ],
+  );
 }
