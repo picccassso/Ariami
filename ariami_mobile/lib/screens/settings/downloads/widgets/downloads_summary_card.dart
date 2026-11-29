@@ -50,14 +50,20 @@ class DownloadsSummaryCard extends StatelessWidget {
                           : const Color(0xFFF5F5F5),
                       borderRadius: BorderRadius.circular(AppTheme.tileRadius),
                     ),
-                    child: const Center(
-                      child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.5,
-                        ),
-                      ),
+                    child: Center(
+                      child: value.isPaused
+                          ? const Icon(
+                              Icons.pause_rounded,
+                              size: 20,
+                              color: Color(0xFFFFB300),
+                            )
+                          : const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.5,
+                              ),
+                            ),
                     ),
                   ),
                   const SizedBox(width: 14),
@@ -107,9 +113,10 @@ class DownloadsSummaryCard extends StatelessWidget {
   }
 
   String _headlineText(OverallProgressSummary value) {
+    final prefix = value.isPaused ? 'Paused' : 'Downloading';
     if (value.totalSongs > 0 && value.completedSongs <= value.totalSongs) {
-      return 'Downloading ${value.completedSongs} of ${value.totalSongs}';
+      return '$prefix ${value.completedSongs} of ${value.totalSongs}';
     }
-    return 'Downloading ${value.inProgressSongs}';
+    return '$prefix ${value.inProgressSongs}';
   }
 }

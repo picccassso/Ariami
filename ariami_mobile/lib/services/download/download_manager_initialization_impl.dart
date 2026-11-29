@@ -42,7 +42,9 @@ extension _DownloadManagerInitializationImpl on DownloadManager {
         }
         if (!recoveredCompletedFile &&
             (task.status == DownloadStatus.downloading ||
-                task.status == DownloadStatus.pending)) {
+                task.status == DownloadStatus.pending ||
+                (task.status == DownloadStatus.paused &&
+                    task.errorMessage == backgroundHandoffPauseMessage))) {
           task.status = DownloadStatus.paused;
           task.errorMessage = appClosedDownloadPauseMessage;
         }

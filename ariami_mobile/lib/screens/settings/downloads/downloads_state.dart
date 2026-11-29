@@ -32,6 +32,7 @@ class OverallProgressSummary {
     this.inProgressSongs = 0,
     this.bytesDone = 0,
     this.bytesTotal = 0,
+    this.isPaused = false,
   });
 
   final int totalSongs;
@@ -39,6 +40,7 @@ class OverallProgressSummary {
   final int inProgressSongs;
   final int bytesDone;
   final int bytesTotal;
+  final bool isPaused;
 
   static const empty = OverallProgressSummary();
 

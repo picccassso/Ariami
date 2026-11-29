@@ -246,7 +246,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
               final queue = snapshot.data ?? [];
               _controller.syncVisibleQueueState(queue);
               final state = _controller.state;
-              final bool hasActiveDownloads = state.hasAnyInProgress;
+              final bool hasActiveDownloads = dm.hasActiveOrPendingDownloads;
 
               return CustomScrollView(
                 slivers: [

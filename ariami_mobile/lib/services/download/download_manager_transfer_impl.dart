@@ -610,7 +610,9 @@ extension _DownloadManagerTransferImpl on DownloadManager {
         tasksToPause.add(task);
         continue;
       }
-      if (task.status == DownloadStatus.pending) {
+      if (task.status == DownloadStatus.pending ||
+          (task.status == DownloadStatus.paused &&
+              task.errorMessage == backgroundHandoffPauseMessage)) {
         tasksToPause.add(task);
       }
     }

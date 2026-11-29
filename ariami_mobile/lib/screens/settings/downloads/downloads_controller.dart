@@ -283,8 +283,12 @@ class DownloadsController extends ChangeNotifier {
   void _recomputeOverallProgress() {
     var bytesDone = 0;
     var bytesTotal = 0;
+    var hasRunningOrQueued = false;
 
     for (final album in _state.inProgressAlbums) {
+      if (album.downloadingCount > 0 || album.queuedCount > 0) {
+        hasRunningOrQueued = true;
+      }
       for (final song in album.songs) {
         if (!_sessionTaskIds.contains(song.id)) continue;
         final progress = _latestProgress[song.id];
@@ -305,6 +309,7 @@ class DownloadsController extends ChangeNotifier {
       inProgressSongs: counts.inProgressSongs,
       bytesDone: bytesDone,
       bytesTotal: bytesTotal,
+      isPaused: counts.inProgressSongs > 0 && !hasRunningOrQueued,
     );
   }
 
