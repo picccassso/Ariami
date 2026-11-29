@@ -98,11 +98,7 @@ class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
                         child: compactHeight
                             ? (_activeTab == _InspectorTab.upNext
                                 ? _buildQueueList(context, fullHeight: true)
-                                : _buildCompactNowPlaying(
-                                    context,
-                                    song,
-                                    constraints.maxHeight,
-                                  ))
+                                : _buildCompactNowPlaying(context, song))
                             : _buildCombinedView(
                                 context,
                                 song,
@@ -182,23 +178,25 @@ class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
     );
   }
 
-  Widget _buildCompactNowPlaying(
-    BuildContext context,
-    Song song,
-    double totalHeight,
-  ) {
-    final artworkSize = math.max(
-      116.0,
-      math.min(widget.width - 48.0, totalHeight - 255.0),
-    );
+  Widget _buildCompactNowPlaying(BuildContext context, Song song) {
+    final maxArtworkWidth = widget.width - 48.0;
 
-    return SingleChildScrollView(
+    return Padding(
       padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Center(
-            child: _buildArtwork(context, song, size: artworkSize),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final side = math
+                    .min(maxArtworkWidth, constraints.maxHeight)
+                    .clamp(72.0, maxArtworkWidth);
+                return Center(
+                  child: _buildArtwork(context, song, size: side),
+                );
+              },
+            ),
           ),
           const SizedBox(height: 14),
           _buildTrackInfo(context, song),

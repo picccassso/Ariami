@@ -314,11 +314,16 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
                       color: colors.border,
                     ),
                     Expanded(child: RepaintBoundary(child: content)),
-                    if (canShowSplitPane(context))
-                      _buildAnimatedRightPane(context),
                   ],
                 )
               : content,
+          if (useRail && canShowSplitPane(context))
+            Positioned(
+              top: 0,
+              bottom: 0,
+              right: 0,
+              child: _buildAnimatedRightPane(context),
+            ),
           if (useRail &&
               canShowSplitPane(context) &&
               _playbackManager.currentSong != null)
@@ -402,38 +407,55 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
         _playbackManager.currentSong != null;
   }
 
-  /// Smoothly slides the Now Playing split-pane open and closed from the right
-  /// edge without squishing its inner layout during the width transition.
+  void _setRightPaneCollapsed(bool collapsed) {
+    if (_isRightPaneCollapsed == collapsed) return;
+    setState(() => _isRightPaneCollapsed = collapsed);
+  }
+
+  /// Floating Slide-Over Now Playing panel: slides on a pure GPU transform
+  /// over the right edge so the library grid never reflows or jumps.
   Widget _buildAnimatedRightPane(BuildContext context) {
     final isOpen = _shouldShowRightPane(context);
     final paneWidth = tabletInspectorWidth(context);
+    final colors = context.colors;
+    final radius = BorderRadius.circular(18);
 
-    return ClipRect(
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 360),
-        curve: Curves.easeOutCubic,
-        width: isOpen ? paneWidth : 0.0,
-        child: OverflowBox(
-          alignment: Alignment.centerLeft,
-          minWidth: paneWidth,
-          maxWidth: paneWidth,
-          child: IgnorePointer(
-            ignoring: !isOpen,
-            child: ExcludeFocus(
-              excluding: !isOpen,
-              child: AnimatedOpacity(
-                duration: const Duration(milliseconds: 240),
-                curve: Curves.easeOut,
-                opacity: isOpen ? 1.0 : 0.0,
-                child: TickerMode(
-                  enabled: isOpen,
-                  child: TabletNowPlayingPane(
-                    playbackManager: _playbackManager,
-                    width: paneWidth,
-                    onOpenFullPlayer: _openFullPlayer,
-                    onCollapse: () {
-                      setState(() => _isRightPaneCollapsed = true);
-                    },
+    return IgnorePointer(
+      ignoring: !isOpen,
+      child: ExcludeFocus(
+        excluding: !isOpen,
+        child: AnimatedSlide(
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+          offset: isOpen ? Offset.zero : const Offset(1.15, 0.0),
+          child: SafeArea(
+            left: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(0, 10, 10, 10),
+              child: RepaintBoundary(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: radius,
+                    border: Border.all(color: colors.border, width: 0.75),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.45),
+                        blurRadius: 24,
+                        offset: const Offset(-4, 6),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: radius,
+                    child: TickerMode(
+                      enabled: isOpen,
+                      child: TabletNowPlayingPane(
+                        playbackManager: _playbackManager,
+                        width: paneWidth,
+                        onOpenFullPlayer: _openFullPlayer,
+                        onCollapse: () => _setRightPaneCollapsed(true),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -449,11 +471,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     return IgnorePointer(
       ignoring: !showHandle,
       child: AnimatedSlide(
-        duration: const Duration(milliseconds: 340),
+        duration: const Duration(milliseconds: 260),
         curve: Curves.easeOutCubic,
         offset: showHandle ? Offset.zero : const Offset(1.15, 0),
         child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 220),
+          duration: const Duration(milliseconds: 180),
           curve: Curves.easeOut,
           opacity: showHandle ? 1.0 : 0.0,
           child: _buildCollapsedRightPaneHandle(context),
@@ -474,7 +496,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     return GestureDetector(
       onHorizontalDragEnd: (details) {
         if ((details.primaryVelocity ?? 0) < -120) {
-          setState(() => _isRightPaneCollapsed = false);
+          _setRightPaneCollapsed(false);
         }
       },
       child: Tooltip(
@@ -488,7 +510,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
           child: InkWell(
             key: const ValueKey('tablet-right-handle-expand'),
             borderRadius: radius,
-            onTap: () => setState(() => _isRightPaneCollapsed = false),
+            onTap: () => _setRightPaneCollapsed(false),
             child: Container(
               padding: const EdgeInsets.fromLTRB(6, 7, 10, 7),
               decoration: BoxDecoration(
