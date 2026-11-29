@@ -163,7 +163,8 @@ class PlaylistsSection extends StatelessWidget {
       );
     }
 
-    int itemCount = 1; // Create New
+    final showCreateCard = !isExpandedWidth(context);
+    int itemCount = showCreateCard ? 1 : 0; // Create New (phone only; tablet uses AppBar)
     if (hasServerPlaylists) itemCount++; // Import from Server
     if (likedSongsPlaylist != null && likedSongsPlaylist.songIds.isNotEmpty) {
       itemCount++; // Liked Songs
@@ -178,13 +179,16 @@ class PlaylistsSection extends StatelessWidget {
         gridDelegate: responsiveCardGridDelegate(),
         itemCount: itemCount,
         itemBuilder: (context, index) {
-          if (index == 0) {
-            return CreatePlaylistCard(
-              onTap: onCreatePlaylist,
-            );
-          }
+          int currentIndex = 0;
 
-          int currentIndex = 1;
+          if (showCreateCard) {
+            if (index == currentIndex) {
+              return CreatePlaylistCard(
+                onTap: onCreatePlaylist,
+              );
+            }
+            currentIndex++;
+          }
 
           if (hasServerPlaylists && index == currentIndex) {
             return ImportFromServerCard(

@@ -18,6 +18,7 @@ import '../playlist/server_playlist_detail_screen.dart';
 import 'library/library.dart';
 import '../../utils/song_from_model.dart';
 import '../../utils/constants.dart';
+import '../../utils/responsive.dart';
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key});
@@ -470,6 +471,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final isOffline = _controller.offlineService.isOffline;
+    final isTablet = isExpandedWidth(context);
 
     return PopScope(
       canPop: !_controller.isSelectionModeActive,
@@ -507,9 +509,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
               )
             : AppBar(
                 automaticallyImplyLeading: false,
-                titleTextStyle:
-                    AppTheme.display(36, color: context.colors.textPrimary),
-                toolbarHeight: 68,
+                centerTitle: !isTablet,
+                titleTextStyle: AppTheme.display(
+                  isTablet ? 28 : 36,
+                  color: context.colors.textPrimary,
+                ),
+                toolbarHeight: isTablet ? 56 : 68,
                 title: FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
@@ -605,6 +610,29 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
                 ),
                 actions: [
+                  if (isTablet)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: TextButton.icon(
+                        key: const ValueKey('tablet-new-playlist-button'),
+                        onPressed: _createNewPlaylist,
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('New playlist'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: context.colors.textPrimary,
+                          backgroundColor: context.colors.surfaceHigh,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          shape: const StadiumBorder(),
+                          textStyle: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
                   IconButton(
                     icon: _controller.state.showDownloadedOnly
                         ? Badge(

@@ -10,16 +10,20 @@ import 'main/search_navigator.dart';
 import 'main/settings_navigator.dart';
 import '../widgets/player/mini_player.dart';
 import '../widgets/player/player_output_button.dart';
-import '../widgets/player/sidebar_now_playing_card.dart';
+import '../widgets/player/tablet_now_playing_pane.dart';
+import '../widgets/common/cached_artwork.dart';
 import '../widgets/download/download_progress_bar.dart';
 import '../widgets/common/bottom_chrome_metrics.dart';
 import '../screens/full_player_screen.dart';
+import '../screens/settings/downloads/downloads_screen.dart';
 import '../services/cast/chrome_cast_service.dart';
 import '../services/playback_manager.dart';
 import '../services/theme_service.dart';
 import '../widgets/common/ambient_backdrop.dart';
 import '../services/ariami_connect_controller.dart';
+import '../utils/artwork_url.dart';
 import '../utils/constants.dart';
+import '../utils/responsive.dart';
 import '../widgets/common/queue_action_confirmation.dart';
 
 class MainNavigationScreen extends StatefulWidget {
@@ -38,6 +42,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   final AriamiConnectController _connect = AriamiConnectController();
   final ValueNotifier<int> _searchTabReselections = ValueNotifier<int>(0);
   bool _refreshConnectOnResume = false;
+  bool _isRightPaneCollapsed = false;
   StreamSubscription<Future<void> Function()>? _queueReplacedSubscription;
 
   void _selectTab(int index) {
@@ -302,16 +307,30 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
           useRail
               ? Row(
                   children: [
-                    _buildNavigationSidebar(context),
+                    _buildNavigationRail(context),
                     VerticalDivider(
                       width: 0.5,
                       thickness: 0.5,
                       color: colors.border,
                     ),
                     Expanded(child: content),
+                    if (canShowSplitPane(context))
+                      _buildAnimatedRightPane(context),
                   ],
                 )
               : content,
+          if (useRail &&
+              canShowSplitPane(context) &&
+              _playbackManager.currentSong != null)
+            Positioned(
+              right: 0,
+              bottom: 24,
+              child: SafeArea(
+                left: false,
+                top: false,
+                child: _buildAnimatedCollapsedRightHandle(context),
+              ),
+            ),
         ],
       ),
       bottomNavigationBar: useRail
@@ -371,72 +390,267 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     );
   }
 
-  /// Vertical now-playing card for the sidebar. The horizontal MiniPlayer
-  /// bar is phone-only — squeezed into 240px it clips its text and icons.
-  Widget _buildSidebarNowPlaying() {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        SidebarNowPlayingCard(
-          currentSong: _playbackManager.currentSong,
-          isPlaying: _playbackManager.isPlaying,
-          onTap: _openFullPlayer,
-          onPlayPause: _playbackManager.togglePlayPause,
-          onSkipNext: _playbackManager.skipNext,
-          onSkipPrevious: _playbackManager.skipPrevious,
-          hasNext: _playbackManager.hasNext,
-          hasPrevious: _playbackManager.hasPrevious,
+  bool _shouldShowRightPane(BuildContext context) {
+    return canShowSplitPane(context) &&
+        !_isRightPaneCollapsed &&
+        _playbackManager.currentSong != null;
+  }
+
+  bool _shouldShowCollapsedRightHandle(BuildContext context) {
+    return canShowSplitPane(context) &&
+        _isRightPaneCollapsed &&
+        _playbackManager.currentSong != null;
+  }
+
+  /// Smoothly slides the Now Playing split-pane open and closed from the right
+  /// edge without squishing its inner layout during the width transition.
+  Widget _buildAnimatedRightPane(BuildContext context) {
+    final isOpen = _shouldShowRightPane(context);
+    final paneWidth = tabletInspectorWidth(context);
+
+    return ClipRect(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 360),
+        curve: Curves.easeOutCubic,
+        width: isOpen ? paneWidth : 0.0,
+        child: OverflowBox(
+          alignment: Alignment.centerLeft,
+          minWidth: paneWidth,
+          maxWidth: paneWidth,
+          child: IgnorePointer(
+            ignoring: !isOpen,
+            child: ExcludeFocus(
+              excluding: !isOpen,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOut,
+                opacity: isOpen ? 1.0 : 0.0,
+                child: TabletNowPlayingPane(
+                  playbackManager: _playbackManager,
+                  width: paneWidth,
+                  onOpenFullPlayer: _openFullPlayer,
+                  onCollapse: () {
+                    setState(() => _isRightPaneCollapsed = true);
+                  },
+                ),
+              ),
+            ),
+          ),
         ),
-        const DownloadProgressBar(),
-      ],
+      ),
     );
   }
 
-  /// Extended navigation sidebar for wide layouts: destinations on top, the
-  /// now-playing card docked at the bottom (Spotify-style).
-  Widget _buildNavigationSidebar(BuildContext context) {
+  Widget _buildAnimatedCollapsedRightHandle(BuildContext context) {
+    final showHandle = _shouldShowCollapsedRightHandle(context);
+    return IgnorePointer(
+      ignoring: !showHandle,
+      child: AnimatedSlide(
+        duration: const Duration(milliseconds: 340),
+        curve: Curves.easeOutCubic,
+        offset: showHandle ? Offset.zero : const Offset(1.15, 0),
+        child: AnimatedOpacity(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+          opacity: showHandle ? 1.0 : 0.0,
+          child: _buildCollapsedRightPaneHandle(context),
+        ),
+      ),
+    );
+  }
+
+  /// Right-edge pull tab shown when the Now Playing split-pane is collapsed,
+  /// so the pane reappears from the same right side it hid into.
+  Widget _buildCollapsedRightPaneHandle(BuildContext context) {
+    final song = _playbackManager.currentSong;
+    if (song == null) return const SizedBox.shrink();
+    final colors = context.colors;
+    final artwork = resolveSongArtwork(songId: song.id, albumId: song.albumId);
+    const radius = BorderRadius.horizontal(left: Radius.circular(16));
+
+    return GestureDetector(
+      onHorizontalDragEnd: (details) {
+        if ((details.primaryVelocity ?? 0) < -120) {
+          setState(() => _isRightPaneCollapsed = false);
+        }
+      },
+      child: Tooltip(
+        message: 'Show Now Playing pane',
+        child: Material(
+          color: colors.popover,
+          elevation: 6,
+          shadowColor: Colors.black.withValues(alpha: 0.45),
+          borderRadius: radius,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: const ValueKey('tablet-right-handle-expand'),
+            borderRadius: radius,
+            onTap: () => setState(() => _isRightPaneCollapsed = false),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(6, 7, 10, 7),
+              decoration: BoxDecoration(
+                borderRadius: radius,
+                border: Border(
+                  top: BorderSide(color: colors.border),
+                  left: BorderSide(color: colors.border),
+                  bottom: BorderSide(color: colors.border),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.chevron_left_rounded,
+                    size: 20,
+                    color: colors.textSecondary,
+                  ),
+                  const SizedBox(width: 2),
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: _playbackManager.isPlaying
+                            ? Theme.of(context).colorScheme.primary
+                            : colors.border,
+                        width: 1.5,
+                      ),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: CachedArtwork(
+                      albumId: artwork.cacheId,
+                      artworkUrl: artwork.url,
+                      fit: BoxFit.cover,
+                      fallback: Container(
+                        color: colors.surfaceHigh,
+                        child: Icon(
+                          Icons.music_note_rounded,
+                          color: colors.textSecondary,
+                          size: 18,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Slim icon navigation rail for tablet layouts, leaving room for the main
+  /// library content and the right-hand Now Playing split-pane.
+  Widget _buildNavigationRail(BuildContext context) {
+    final song = _playbackManager.currentSong;
+    // On narrow portrait tablets (600–719dp) there is no right split-pane, so
+    // keep a quick artwork launcher in the rail to open the full player.
+    final showNarrowRailPlayerButton =
+        song != null && !canShowSplitPane(context);
+    final colors = context.colors;
+
     return SafeArea(
       right: false,
       child: SizedBox(
-        width: 240,
+        width: kTabletRailWidth,
         child: Column(
           children: [
             Expanded(
               child: NavigationRail(
                 selectedIndex: _currentIndex,
                 onDestinationSelected: _onTabTapped,
-                extended: true,
-                minExtendedWidth: 240,
+                extended: false,
+                minWidth: kTabletRailWidth,
+                labelType: NavigationRailLabelType.all,
                 backgroundColor: Colors.transparent,
                 destinations: const [
                   NavigationRailDestination(
-                    icon: Icon(Icons.library_music),
+                    icon: Icon(Icons.library_music_outlined),
+                    selectedIcon: Icon(Icons.library_music),
                     label: Text('Library'),
                   ),
                   NavigationRailDestination(
-                    icon: Icon(Icons.search),
+                    icon: Icon(Icons.search_rounded),
                     label: Text('Search'),
                   ),
                   NavigationRailDestination(
-                    icon: Icon(Icons.settings),
+                    icon: Icon(Icons.settings_outlined),
+                    selectedIcon: Icon(Icons.settings),
                     label: Text('Settings'),
                   ),
                 ],
               ),
             ),
+            if (showNarrowRailPlayerButton)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Tooltip(
+                  message: 'Open full player',
+                  child: InkWell(
+                    key: const ValueKey('tablet-rail-expand-player'),
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: _openFullPlayer,
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: _playbackManager.isPlaying
+                              ? Theme.of(context).colorScheme.primary
+                              : colors.border,
+                          width: 1.5,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Builder(
+                        builder: (context) {
+                          final artwork = resolveSongArtwork(
+                            songId: song.id,
+                            albumId: song.albumId,
+                          );
+                          return CachedArtwork(
+                            albumId: artwork.cacheId,
+                            artworkUrl: artwork.url,
+                            fit: BoxFit.cover,
+                            fallback: Container(
+                              color: colors.surfaceHigh,
+                              child: Icon(
+                                Icons.music_note_rounded,
+                                color: colors.textSecondary,
+                                size: 20,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            // Clear circular download progress ring + percentage when downloads
+            // are active; tapping opens the Downloads screen directly.
+            RailDownloadIndicator(
+              onTap: () {
+                _currentNavigatorKey.currentState?.push(
+                  MaterialPageRoute(
+                    builder: (_) => const DownloadsScreen(),
+                  ),
+                );
+              },
+            ),
             // Standing Ariami Connect entry — reachable without opening the
             // full player, and visible even when nothing is playing.
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: PlayerOutputButton(
-                  playbackManager: _playbackManager,
-                  fallbackLabel: 'Ariami Connect',
-                ),
+              padding: const EdgeInsets.only(bottom: 8),
+              child: PlayerOutputButton(
+                playbackManager: _playbackManager,
+                showDeviceName: false,
+                iconSize: 22,
               ),
             ),
-            _buildSidebarNowPlaying(),
           ],
         ),
       ),
