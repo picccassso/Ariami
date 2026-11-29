@@ -20,6 +20,7 @@ import '../widgets/player/player_info.dart';
 import '../widgets/player/player_seek_bar.dart';
 import '../widgets/player/player_secondary_controls.dart';
 import '../widgets/player/player_output_button.dart';
+import '../widgets/player/tablet_turntable_deck.dart';
 import '../widgets/common/artist_picker_sheet.dart';
 import '../widgets/common/ambient_backdrop.dart';
 import '../widgets/common/blurred_cover.dart';
@@ -336,9 +337,13 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
       child: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
-            // In landscape the portrait column doesn't have the vertical room
-            // for artwork above controls, so lay them out side by side.
             final isWide = constraints.maxWidth > constraints.maxHeight;
+            final isTabletLandscape = isWide &&
+                constraints.maxWidth >= 680 &&
+                constraints.maxHeight >= 460;
+            if (isTabletLandscape) {
+              return _buildTabletDeck();
+            }
             return isWide
                 ? _buildWidePlayer(themedContext, constraints)
                 : _buildPortraitPlayer(themedContext);
@@ -488,6 +493,48 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
     );
   }
 
+  Widget _buildTabletDeck() {
+    final song = _playbackManager.currentSong!;
+    return TabletTurntableDeck(
+      playbackManager: _playbackManager,
+      song: song,
+      isFavorite: _isFavorite,
+      hasLyrics: _currentHasLyrics,
+      onMinimize: () => Navigator.pop(context),
+      onToggleFavorite: _toggleFavorite,
+      onAddToPlaylist: _openAddToPlaylist,
+      onSkipPrevious: () => unawaited(_playbackManager.skipPrevious()),
+      onSkipNext: () => unawaited(_playbackManager.skipNext()),
+      onAlbumTap: _hasAlbum(song) ? _openAlbumPage : null,
+      onArtistTap: _openArtistPage,
+    );
+  }
+
+  Future<void> _toggleFavorite() async {
+    final currentSong = _playbackManager.currentSong;
+    if (currentSong == null) return;
+    await _playlistService.toggleLikedSong(
+      currentSong.id,
+      currentSong.albumId,
+      title: currentSong.title,
+      artist: currentSong.artist,
+      duration: currentSong.duration.inSeconds,
+    );
+  }
+
+  void _openAddToPlaylist() {
+    final song = _playbackManager.currentSong;
+    if (song == null) return;
+    AddToPlaylistScreen.showForSong(
+      context,
+      song.id,
+      albumId: song.albumId,
+      title: song.title,
+      artist: song.artist,
+      duration: song.duration.inSeconds,
+    );
+  }
+
   Widget _buildPlayerInfo() {
     final song = _playbackManager.currentSong!;
     return PlayerInfo(
@@ -495,18 +542,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
       isFavorite: _isFavorite,
       onAlbumTap: _hasAlbum(song) ? _openAlbumPage : null,
       onArtistTap: _openArtistPage,
-      onToggleFavorite: () async {
-        final currentSong = _playbackManager.currentSong;
-        if (currentSong != null) {
-          await _playlistService.toggleLikedSong(
-            currentSong.id,
-            currentSong.albumId,
-            title: currentSong.title,
-            artist: currentSong.artist,
-            duration: currentSong.duration.inSeconds,
-          );
-        }
-      },
+      onToggleFavorite: _toggleFavorite,
     );
   }
 
@@ -628,19 +664,7 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
       isLyricsVisible: _isLyricsVisible,
       hasLyrics: _currentHasLyrics,
       onToggleLyrics: _toggleLyrics,
-      onAddToPlaylist: () {
-        final song = _playbackManager.currentSong;
-        if (song != null) {
-          AddToPlaylistScreen.showForSong(
-            context,
-            song.id,
-            albumId: song.albumId,
-            title: song.title,
-            artist: song.artist,
-            duration: song.duration.inSeconds,
-          );
-        }
-      },
+      onAddToPlaylist: _openAddToPlaylist,
     );
   }
 
