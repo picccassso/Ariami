@@ -193,18 +193,22 @@ class AlbumGridItem extends StatelessWidget {
                         ),
                       ),
                       if (genre != null)
-                        Text(
-                          ' · $genre',
-                          style: _subtitleStyle(context),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        Flexible(
+                          child: Text(
+                            ' · $genre',
+                            style: _subtitleStyle(context),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       if (isOfflineCopy)
-                        Text(
-                          ' · Offline copy',
-                          style: _subtitleStyle(context),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        Flexible(
+                          child: Text(
+                            ' · Offline copy',
+                            style: _subtitleStyle(context),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                     ],
                   ),
