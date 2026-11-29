@@ -16,11 +16,13 @@ void main() {
     expect(tester.binding.hasScheduledFrame, isFalse);
 
     await tester.pumpWidget(backdrop(moving: true));
-    await tester.pump(const Duration(seconds: 30));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.binding.delayed(const Duration(milliseconds: 50));
     expect(tester.binding.hasScheduledFrame, isTrue);
 
     await tester.pumpWidget(backdrop(moving: false));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    await tester.binding.delayed(const Duration(milliseconds: 100));
     expect(tester.binding.hasScheduledFrame, isFalse);
   });
 

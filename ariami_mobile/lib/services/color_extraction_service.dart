@@ -76,8 +76,8 @@ class ColorExtractionService extends ChangeNotifier {
       GradientColors? colors;
 
       final cachedPath = await _cacheManager.getArtworkPathWithFallback(
-        cacheId,
-        song.albumId != null ? '${song.albumId}_thumb' : null,
+        song.albumId != null ? '${song.albumId}_thumb' : cacheId,
+        song.albumId != null ? cacheId : null,
       );
 
       if (cachedPath != null) {
@@ -147,8 +147,8 @@ class ColorExtractionService extends ChangeNotifier {
       GradientColors? colors;
 
       final cachedPath = await _cacheManager.getArtworkPathWithFallback(
-        cacheId,
-        albumId != null ? '${albumId}_thumb' : null,
+        albumId != null ? '${albumId}_thumb' : cacheId,
+        albumId != null ? cacheId : null,
       );
 
       if (cachedPath != null) {
@@ -185,7 +185,7 @@ class ColorExtractionService extends ChangeNotifier {
       }
 
       final palette = await PaletteGenerator.fromImageProvider(
-        FileImage(file),
+        ResizeImage.resizeIfNeeded(120, null, FileImage(file)),
         size: const Size(120, 120),
         maximumColorCount: 16,
       );
@@ -199,8 +199,14 @@ class ColorExtractionService extends ChangeNotifier {
 
   Future<GradientColors?> _extractFromUrl(String url) async {
     try {
+      final separator = url.contains('?') ? '&' : '?';
+      final thumbUrl = '$url${separator}size=thumbnail';
       final palette = await PaletteGenerator.fromImageProvider(
-        NetworkImage(url, headers: _connectionService.authHeaders),
+        ResizeImage.resizeIfNeeded(
+          120,
+          null,
+          NetworkImage(thumbUrl, headers: _connectionService.authHeaders),
+        ),
         size: const Size(120, 120),
         maximumColorCount: 16,
       );

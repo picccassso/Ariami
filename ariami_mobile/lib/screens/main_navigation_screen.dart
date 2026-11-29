@@ -313,7 +313,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
                       thickness: 0.5,
                       color: colors.border,
                     ),
-                    Expanded(child: content),
+                    Expanded(child: RepaintBoundary(child: content)),
                     if (canShowSplitPane(context))
                       _buildAnimatedRightPane(context),
                   ],
@@ -425,13 +425,16 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
                 duration: const Duration(milliseconds: 240),
                 curve: Curves.easeOut,
                 opacity: isOpen ? 1.0 : 0.0,
-                child: TabletNowPlayingPane(
-                  playbackManager: _playbackManager,
-                  width: paneWidth,
-                  onOpenFullPlayer: _openFullPlayer,
-                  onCollapse: () {
-                    setState(() => _isRightPaneCollapsed = true);
-                  },
+                child: TickerMode(
+                  enabled: isOpen,
+                  child: TabletNowPlayingPane(
+                    playbackManager: _playbackManager,
+                    width: paneWidth,
+                    onOpenFullPlayer: _openFullPlayer,
+                    onCollapse: () {
+                      setState(() => _isRightPaneCollapsed = true);
+                    },
+                  ),
                 ),
               ),
             ),
@@ -521,7 +524,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
                     child: CachedArtwork(
                       albumId: artwork.cacheId,
                       artworkUrl: artwork.url,
+                      width: 36,
+                      height: 36,
                       fit: BoxFit.cover,
+                      sizeHint: ArtworkSizeHint.thumbnail,
                       fallback: Container(
                         color: colors.surfaceHigh,
                         child: Icon(
@@ -614,7 +620,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
                           return CachedArtwork(
                             albumId: artwork.cacheId,
                             artworkUrl: artwork.url,
+                            width: 44,
+                            height: 44,
                             fit: BoxFit.cover,
+                            sizeHint: ArtworkSizeHint.thumbnail,
                             fallback: Container(
                               color: colors.surfaceHigh,
                               child: Icon(

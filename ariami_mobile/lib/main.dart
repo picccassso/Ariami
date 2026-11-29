@@ -40,8 +40,9 @@ AriamiAudioHandler? audioHandler;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Cap decoded-image memory below Flutter's 100 MB default.
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 64 << 20;
+  PaintingBinding.instance.imageCache
+    ..maximumSizeBytes = 32 << 20
+    ..maximumSize = 200;
 
   print('[Main] ========================================');
   print('[Main] Starting AudioService initialization...');
@@ -252,6 +253,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
   @override
+  void didHaveMemoryPressure() {
+    PaintingBinding.instance.imageCache
+      ..clear()
+      ..clearLiveImages();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Persist any queued listening events before the OS may kill the app.
     if (state != AppLifecycleState.resumed) {
@@ -279,6 +287,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     // restart it moments later causes a queue-update storm. Only a real
     // background transition (`paused`) touches downloads.
     if (state == AppLifecycleState.paused) {
+      PaintingBinding.instance.imageCache.clear();
       _downloadManager.setAppInForeground(false);
       if (_canContinueDownloadsInBackground()) {
         // Android: hand active transfers to the WorkManager backend so the

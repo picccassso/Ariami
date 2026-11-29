@@ -377,11 +377,23 @@ class AriamiAudioHandler extends BaseAudioHandler
 
     final playing = _player.playing;
     final processingState = _player.processingState;
-
     final audioServiceState = _mapProcessingState(processingState, playing);
+    final position = _player.position;
+    final bufferedPosition = _player.bufferedPosition;
+    final speed = _player.speed;
+    final queueIndex = _player.currentIndex ?? 0;
+
+    final prev = playbackState.value;
+    if (prev.playing == playing &&
+        prev.processingState == audioServiceState &&
+        prev.speed == speed &&
+        prev.queueIndex == queueIndex &&
+        (position - prev.position).abs() < const Duration(milliseconds: 1500)) {
+      return;
+    }
 
     playbackState.add(
-      playbackState.value.copyWith(
+      prev.copyWith(
         controls: [
           MediaControl.skipToPrevious,
           if (playing) MediaControl.pause else MediaControl.play,
@@ -399,10 +411,10 @@ class AriamiAudioHandler extends BaseAudioHandler
         ], // Previous, Play/Pause, Next
         processingState: audioServiceState,
         playing: playing,
-        updatePosition: _player.position,
-        bufferedPosition: _player.bufferedPosition,
-        speed: _player.speed,
-        queueIndex: _player.currentIndex ?? 0,
+        updatePosition: position,
+        bufferedPosition: bufferedPosition,
+        speed: speed,
+        queueIndex: queueIndex,
       ),
     );
   }
@@ -419,8 +431,17 @@ class AriamiAudioHandler extends BaseAudioHandler
         ? AudioProcessingState.buffering
         : AudioProcessingState.ready;
 
+    final prev = playbackState.value;
+    if (prev.playing == isPlaying &&
+        prev.processingState == processingState &&
+        prev.speed == 1.0 &&
+        prev.queueIndex == 0 &&
+        (position - prev.position).abs() < const Duration(milliseconds: 1500)) {
+      return;
+    }
+
     playbackState.add(
-      playbackState.value.copyWith(
+      prev.copyWith(
         controls: [
           MediaControl.skipToPrevious,
           if (isPlaying) MediaControl.pause else MediaControl.play,

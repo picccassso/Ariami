@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// Animated equalizer bars for the album or playlist that owns the queue.
@@ -25,33 +27,31 @@ class PlayingBars extends StatefulWidget {
 }
 
 class _PlayingBarsState extends State<PlayingBars>
-    with TickerProviderStateMixin, WidgetsBindingObserver {
-  late final AnimationController _controller;
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   // 1 while dancing, 0 while settled. Cross-fading between the two shapes
   // stops the bars jumping when playback is paused or resumed.
   late final AnimationController _blend;
+  final ValueNotifier<double> _phase = ValueNotifier<double>(0);
+  Timer? _timer;
   late final List<double> _phases;
   late final List<double> _cycles;
   bool _foreground = true;
+  bool _tickerEnabled = true;
 
   static const Duration _blendDuration = Duration(milliseconds: 260);
+  static const int _cycleMs = 4000;
+  // ~24 fps via Timer (not a 60 fps Ticker) so Flutter skips compositeFrame()
+  // and lets Impeller sleep between bar updates.
+  static const Duration _frameInterval = Duration(milliseconds: 42);
 
   @override
   void initState() {
     super.initState();
     final random = Random(widget.barCount * 7 + 13);
     _phases = List.generate(widget.barCount, (_) => random.nextDouble());
-    // Whole sine cycles per controller period. A fractional count would leave
-    // each bar part-way through its wave when the controller wraps back to 0,
-    // jumping every bar to a new height once a period. Three to six cycles
-    // across four seconds keeps the per-bar rhythm at 0.75-1.5 Hz.
     _cycles = List.generate(
       widget.barCount,
       (_) => (3 + random.nextInt(4)).toDouble(),
-    );
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 4),
     );
     WidgetsBinding.instance.addObserver(this);
     final lifecycleState = WidgetsBinding.instance.lifecycleState;
@@ -65,7 +65,16 @@ class _PlayingBarsState extends State<PlayingBars>
     _syncAnimation();
   }
 
-  bool get _shouldDance => widget.playing && _foreground;
+  bool get _shouldDance => widget.playing && _foreground && _tickerEnabled;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.of(context);
+    if (_tickerEnabled == enabled) return;
+    _tickerEnabled = enabled;
+    _syncAnimation(fade: false);
+  }
 
   @override
   void didUpdateWidget(PlayingBars oldWidget) {
@@ -78,14 +87,14 @@ class _PlayingBarsState extends State<PlayingBars>
     final foreground = state == AppLifecycleState.resumed;
     if (_foreground == foreground) return;
     _foreground = foreground;
-    // Nobody can see a fade the app is no longer showing, and leaving one
-    // running would keep a repaint loop alive off-screen.
     _syncAnimation(fade: foreground);
   }
 
   void _syncAnimation({bool fade = true}) {
     if (_shouldDance) {
-      if (!_controller.isAnimating) _controller.repeat();
+      _timer ??= Timer.periodic(_frameInterval, (_) {
+        _phase.value = (_phase.value + _frameInterval.inMilliseconds / _cycleMs) % 1;
+      });
       if (fade) {
         _blend.forward();
       } else {
@@ -94,9 +103,8 @@ class _PlayingBarsState extends State<PlayingBars>
       return;
     }
 
-    // The wave freezes where it stopped and the settled shape grows out of
-    // that exact frame, so the hand-off has no seam in either direction.
-    _controller.stop();
+    _timer?.cancel();
+    _timer = null;
     if (fade) {
       _blend.reverse();
     } else {
@@ -106,9 +114,10 @@ class _PlayingBarsState extends State<PlayingBars>
 
   @override
   void dispose() {
+    _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _blend.dispose();
-    _controller.dispose();
+    _phase.dispose();
     super.dispose();
   }
 
@@ -119,7 +128,7 @@ class _PlayingBarsState extends State<PlayingBars>
       child: RepaintBoundary(
         child: CustomPaint(
           painter: _BarsPainter(
-            animation: _controller,
+            animation: _phase,
             blend: _blend,
             phases: _phases,
             cycles: _cycles,
@@ -140,7 +149,7 @@ class _BarsPainter extends CustomPainter {
     required this.color,
   }) : super(repaint: Listenable.merge([animation, blend]));
 
-  final Animation<double> animation;
+  final ValueListenable<double> animation;
   final Animation<double> blend;
   final List<double> phases;
   final List<double> cycles;

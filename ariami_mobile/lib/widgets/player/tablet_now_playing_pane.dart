@@ -447,7 +447,10 @@ class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
                     child: CachedArtwork(
                       albumId: artwork.cacheId,
                       artworkUrl: artwork.url,
+                      width: 34,
+                      height: 34,
                       fit: BoxFit.cover,
+                      sizeHint: ArtworkSizeHint.thumbnail,
                       borderRadius: BorderRadius.circular(5),
                       fallback: Container(
                         color: colors.surfaceHigh,

@@ -1,8 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 
 import '../../services/audio/audio_level_meter.dart';
 import '../../services/playback_manager.dart';
@@ -73,65 +73,103 @@ class AmbientBackdrop extends StatefulWidget {
 }
 
 class _AmbientBackdropState extends State<AmbientBackdrop>
-    with SingleTickerProviderStateMixin {
-  late final Ticker _ticker;
+    with WidgetsBindingObserver {
   final _drift = ValueNotifier(_Drift.still);
-  Duration _last = Duration.zero;
+  Timer? _timer;
   AudioLevelMeter? _metering;
+  bool _foreground = true;
+  bool _tickerEnabled = true;
+
+  // 30 fps via Timer (not a 60 fps Ticker) so Flutter skips compositeFrame()
+  // between frames, halving full-screen GPU shading work.
+  static const _frameInterval = Duration(milliseconds: 33);
+  static const double _dt = 0.033;
+
+  bool get _active => _foreground && _tickerEnabled;
 
   @override
   void initState() {
     super.initState();
-    _ticker = createTicker(_tick);
-    if (widget.moving) _ticker.start();
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    if (widget.moving && _active) _startTimer();
+    _syncMetering();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.of(context);
+    if (_tickerEnabled == enabled) return;
+    _tickerEnabled = enabled;
+    _syncTimer();
+    _syncMetering();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground == foreground) return;
+    _foreground = foreground;
+    _syncTimer();
     _syncMetering();
   }
 
   @override
   void didUpdateWidget(AmbientBackdrop old) {
     super.didUpdateWidget(old);
-    if (widget.moving && !_ticker.isActive) {
-      _last = Duration.zero;
-      _ticker.start();
-    }
+    _syncTimer();
     _syncMetering();
   }
 
-  // Holds the meter only while moving, so nothing is metered otherwise.
+  void _syncTimer() {
+    if (!_active) {
+      _stopTimer();
+      return;
+    }
+    if ((widget.moving || _drift.value.amount >= 0.001) && _timer == null) {
+      _startTimer();
+    }
+  }
+
+  void _startTimer() {
+    _timer = Timer.periodic(_frameInterval, (_) => _tick());
+  }
+
+  void _stopTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
   void _syncMetering() {
-    final wanted = widget.moving ? widget.levels : null;
+    final wanted = (widget.moving && _active) ? widget.levels : null;
     if (wanted == _metering) return;
     _metering?.release();
     _metering = wanted?..acquire();
   }
 
-  // Eases the drift in and out rather than snapping, and stops the ticker
-  // once it has fully settled back so a paused player costs no frames.
-  void _tick(Duration elapsed) {
-    final dt = (elapsed - _last).inMicroseconds / 1e6;
-    _last = elapsed;
+  void _tick() {
     final d = _drift.value;
     final target = widget.moving ? 1.0 : 0.0;
-    final amount = d.amount + (target - d.amount) * (1 - math.exp(-dt / 0.8));
-    // Kicks snap the pulse on instantly, then it falls away quickly — the
-    // "slap" — rather than swelling in and out.
+    final amount = d.amount + (target - d.amount) * (1 - math.exp(-_dt / 0.8));
     final pulse = math.max(
-      d.pulse * math.exp(-dt / 0.16),
+      d.pulse * math.exp(-_dt / 0.16),
       _metering?.sample() ?? 0,
     );
     if (!widget.moving && amount < 0.001) {
-      _ticker.stop();
+      _stopTimer();
       _drift.value = _Drift(d.time, 0, 0);
       return;
     }
-    // Beats briefly speed the drift up, so the glows lurch with the music.
-    _drift.value = _Drift(d.time + dt * (1 + 0.75 * pulse), amount, pulse);
+    _drift.value = _Drift(d.time + _dt * (1 + 0.75 * pulse), amount, pulse);
   }
 
   @override
   void dispose() {
+    _stopTimer();
+    WidgetsBinding.instance.removeObserver(this);
     _metering?.release();
-    _ticker.dispose();
     _drift.dispose();
     super.dispose();
   }
@@ -272,7 +310,8 @@ class _AmbientPainter extends CustomPainter {
     final d = drift.value;
     final beat = d.pulse * d.amount;
     if (flash && beat < 0.01) return;
-    if (!flash) canvas.drawRect(bounds, Paint()..color = colors.base);
+    final paint = Paint();
+    if (!flash) canvas.drawRect(bounds, paint..color = colors.base);
 
     final glows = [colors.glowA, colors.glowB, colors.glowC];
     for (var i = 0; i < 3; i++) {
@@ -293,36 +332,32 @@ class _AmbientPainter extends CustomPainter {
       final alpha = flash
           ? _strength[i] * _flashGlow * beat
           : math.min(1.0, _strength[i] * (1 + _pulseGlow * beat));
-      canvas.drawRect(
-        bounds,
-        Paint()
-          ..shader = RadialGradient(
-            colors: [
-              color.withValues(alpha: alpha),
-              color.withValues(alpha: alpha * 0.4),
-              color.withValues(alpha: 0),
-            ],
-            stops: const [0, 0.45, 1],
-          ).createShader(Rect.fromCircle(center: center, radius: radius)),
-      );
+      paint
+        ..color = const Color(0xFFFFFFFF)
+        ..shader = RadialGradient(
+          colors: [
+            color.withValues(alpha: alpha),
+            color.withValues(alpha: alpha * 0.4),
+            color.withValues(alpha: 0),
+          ],
+          stops: const [0, 0.45, 1],
+        ).createShader(Rect.fromCircle(center: center, radius: radius));
+      canvas.drawRect(bounds, paint);
     }
     if (flash) return;
 
     // Settle the lower edge back toward the base so bottom controls always
     // sit on calm ground, whatever the glows are doing.
-    canvas.drawRect(
-      bounds,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            colors.base.withValues(alpha: 0),
-            colors.base.withValues(alpha: 0.55),
-          ],
-          stops: const [0.55, 1],
-        ).createShader(bounds),
-    );
+    paint.shader = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        colors.base.withValues(alpha: 0),
+        colors.base.withValues(alpha: 0.55),
+      ],
+      stops: const [0.55, 1],
+    ).createShader(bounds);
+    canvas.drawRect(bounds, paint);
   }
 
   @override

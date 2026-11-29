@@ -192,17 +192,20 @@ void main() {
         home: PlayingBars(playing: true, color: Colors.blue),
       ),
     );
-    expect(tester.hasRunningAnimations, isTrue);
+    await tester.binding.delayed(const Duration(milliseconds: 50));
+    expect(tester.binding.hasScheduledFrame, isTrue);
 
     tester.binding.handleAppLifecycleStateChanged(
       AppLifecycleState.paused,
     );
     await tester.pump();
-    expect(tester.hasRunningAnimations, isFalse);
+    await tester.binding.delayed(const Duration(milliseconds: 100));
+    expect(tester.binding.hasScheduledFrame, isFalse);
 
     tester.binding.handleAppLifecycleStateChanged(
       AppLifecycleState.resumed,
     );
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('pausing settles the bars over a fade instead of snapping',
