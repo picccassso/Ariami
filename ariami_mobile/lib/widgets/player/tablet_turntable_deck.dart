@@ -160,6 +160,7 @@ class _TabletTurntableDeckState extends State<TabletTurntableDeck>
                         children: [
                           _buildTopBar(context),
                           Expanded(child: _buildStage(context)),
+                          _buildBottomConsole(context),
                         ],
                       ),
                     ),
@@ -167,7 +168,6 @@ class _TabletTurntableDeckState extends State<TabletTurntableDeck>
                   ],
                 ),
               ),
-              _buildBottomConsole(context),
             ],
           ),
           if (_isIdle)
@@ -278,8 +278,9 @@ class _TabletTurntableDeckState extends State<TabletTurntableDeck>
         final baseSide = math
             .min(constraints.maxHeight * 0.78, constraints.maxWidth * 0.36)
             .clamp(160.0, 320.0);
-        final sleeveSize =
-            _isIdle ? math.min(baseSide * 1.14, constraints.maxHeight * 0.84) : baseSide;
+        final sleeveSize = _isIdle
+            ? math.min(baseSide * 1.14, constraints.maxHeight * 0.84)
+            : baseSide;
         final discSize = sleeveSize * 0.94;
         final discPeek = sleeveSize * 0.22;
         final titleSize = (_isIdle ? 54.0 : 46.0) * (compact ? 0.78 : 1.0);
@@ -425,155 +426,142 @@ class _TabletTurntableDeckState extends State<TabletTurntableDeck>
       alignment: Alignment.bottomCenter,
       child: _isIdle
           ? const SizedBox(width: double.infinity, height: 0)
-          : DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.26),
-                border: Border(
-                  top: BorderSide(
-                    color: colors.textPrimary.withValues(alpha: 0.12),
-                  ),
-                ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 10, 24, 14),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ValueListenableBuilder<Duration>(
-                      valueListenable: pm.positionNotifier,
-                      builder: (context, _, __) => PlayerSeekBar(
-                        position: pm.position,
-                        duration: pm.duration ?? Duration.zero,
-                        onSeek: pm.seek,
-                      ),
+          : Padding(
+              padding: const EdgeInsets.fromLTRB(24, 10, 24, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ValueListenableBuilder<Duration>(
+                    valueListenable: pm.positionNotifier,
+                    builder: (context, _, __) => PlayerSeekBar(
+                      position: pm.position,
+                      duration: pm.duration ?? Duration.zero,
+                      onSeek: pm.seek,
                     ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Row(
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.shuffle_rounded, size: 22),
-                                onPressed: pm.toggleShuffle,
-                                color: pm.isShuffleEnabled
-                                    ? primary
-                                    : colors.textPrimary.withValues(alpha: 0.78),
-                                tooltip: pm.isShuffleEnabled
-                                    ? 'Shuffle on'
-                                    : 'Shuffle off',
-                              ),
-                              IconButton(
-                                icon: Icon(_repeatIcon(pm.repeatMode), size: 22),
-                                onPressed: pm.toggleRepeat,
-                                color: pm.repeatMode !=
-                                        playback_repeat.RepeatMode.none
-                                    ? primary
-                                    : colors.textPrimary.withValues(alpha: 0.78),
-                                tooltip: _repeatTooltip(pm.repeatMode),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Row(
                           children: [
                             IconButton(
-                              icon: const Icon(LucideIcons.skipBack, size: 28),
-                              color: colors.textPrimary,
-                              onPressed: pm.hasPrevious
-                                  ? widget.onSkipPrevious
-                                  : null,
-                              tooltip: 'Previous',
+                              icon: const Icon(Icons.shuffle_rounded, size: 22),
+                              onPressed: pm.toggleShuffle,
+                              color: pm.isShuffleEnabled
+                                  ? primary
+                                  : colors.textPrimary.withValues(alpha: 0.78),
+                              tooltip: pm.isShuffleEnabled
+                                  ? 'Shuffle on'
+                                  : 'Shuffle off',
                             ),
-                            const SizedBox(width: 14),
-                            SizedBox(
-                              width: 52,
-                              height: 52,
-                              child: Material(
-                                color: primary,
-                                shape: const CircleBorder(),
-                                elevation: 6,
-                                child: InkWell(
-                                  customBorder: const CircleBorder(),
-                                  onTap: pm.isLoading ? null : pm.togglePlayPause,
-                                  child: Center(
-                                    child: pm.isLoading
-                                        ? SizedBox(
-                                            width: 22,
-                                            height: 22,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2.5,
-                                              valueColor:
-                                                  AlwaysStoppedAnimation<Color>(
-                                                onPrimary,
-                                              ),
-                                            ),
-                                          )
-                                        : Icon(
-                                            pm.isPlaying
-                                                ? LucideIcons.pause
-                                                : LucideIcons.play,
-                                            color: onPrimary,
-                                            size: 26,
-                                          ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 14),
                             IconButton(
-                              icon:
-                                  const Icon(LucideIcons.skipForward, size: 28),
-                              color: colors.textPrimary,
-                              onPressed: pm.hasNext ? widget.onSkipNext : null,
-                              tooltip: 'Next',
+                              icon: Icon(_repeatIcon(pm.repeatMode), size: 22),
+                              onPressed: pm.toggleRepeat,
+                              color: pm.repeatMode !=
+                                      playback_repeat.RepeatMode.none
+                                  ? primary
+                                  : colors.textPrimary.withValues(alpha: 0.78),
+                              tooltip: _repeatTooltip(pm.repeatMode),
                             ),
                           ],
                         ),
-                        Expanded(
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
-                              IconButton(
-                                icon: Icon(
-                                  Icons.lyrics_outlined,
-                                  size: 21,
-                                  color: !widget.hasLyrics
-                                      ? colors.textSecondary
-                                          .withValues(alpha: 0.35)
-                                      : _drawer == _DeckDrawer.lyrics
-                                          ? primary
-                                          : colors.textPrimary
-                                              .withValues(alpha: 0.78),
-                                ),
-                                onPressed: widget.hasLyrics
-                                    ? () => _toggleDrawer(_DeckDrawer.lyrics)
-                                    : null,
-                                tooltip: widget.hasLyrics
-                                    ? 'Lyrics'
-                                    : 'No lyrics available',
-                              ),
-                              IconButton(
-                                icon: Icon(
-                                  LucideIcons.listMusic,
-                                  size: 21,
-                                  color: _drawer == _DeckDrawer.queue
-                                      ? primary
-                                      : colors.textPrimary
-                                          .withValues(alpha: 0.78),
-                                ),
-                                onPressed: () =>
-                                    _toggleDrawer(_DeckDrawer.queue),
-                                tooltip: 'Up Next',
-                              ),
-                            ],
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(LucideIcons.skipBack, size: 28),
+                            color: colors.textPrimary,
+                            onPressed:
+                                pm.hasPrevious ? widget.onSkipPrevious : null,
+                            tooltip: 'Previous',
                           ),
+                          const SizedBox(width: 14),
+                          SizedBox(
+                            width: 52,
+                            height: 52,
+                            child: Material(
+                              color: primary,
+                              shape: const CircleBorder(),
+                              elevation: 6,
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: pm.isLoading ? null : pm.togglePlayPause,
+                                child: Center(
+                                  child: pm.isLoading
+                                      ? SizedBox(
+                                          width: 22,
+                                          height: 22,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.5,
+                                            valueColor:
+                                                AlwaysStoppedAnimation<Color>(
+                                              onPrimary,
+                                            ),
+                                          ),
+                                        )
+                                      : Icon(
+                                          pm.isPlaying
+                                              ? LucideIcons.pause
+                                              : LucideIcons.play,
+                                          color: onPrimary,
+                                          size: 26,
+                                        ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          IconButton(
+                            icon: const Icon(LucideIcons.skipForward, size: 28),
+                            color: colors.textPrimary,
+                            onPressed: pm.hasNext ? widget.onSkipNext : null,
+                            tooltip: 'Next',
+                          ),
+                        ],
+                      ),
+                      Expanded(
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            IconButton(
+                              icon: Icon(
+                                Icons.lyrics_outlined,
+                                size: 21,
+                                color: !widget.hasLyrics
+                                    ? colors.textSecondary
+                                        .withValues(alpha: 0.35)
+                                    : _drawer == _DeckDrawer.lyrics
+                                        ? primary
+                                        : colors.textPrimary
+                                            .withValues(alpha: 0.78),
+                              ),
+                              onPressed: widget.hasLyrics
+                                  ? () => _toggleDrawer(_DeckDrawer.lyrics)
+                                  : null,
+                              tooltip: widget.hasLyrics
+                                  ? 'Lyrics'
+                                  : 'No lyrics available',
+                            ),
+                            IconButton(
+                              icon: Icon(
+                                LucideIcons.listMusic,
+                                size: 21,
+                                color: _drawer == _DeckDrawer.queue
+                                    ? primary
+                                    : colors.textPrimary
+                                        .withValues(alpha: 0.78),
+                              ),
+                              onPressed: () => _toggleDrawer(_DeckDrawer.queue),
+                              tooltip: 'Up Next',
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ],
-                ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
     );
@@ -589,16 +577,8 @@ class _TabletTurntableDeckState extends State<TabletTurntableDeck>
       alignment: Alignment.centerRight,
       child: !open
           ? const SizedBox.shrink()
-          : Container(
+          : SizedBox(
               width: 340,
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.24),
-                border: Border(
-                  left: BorderSide(
-                    color: colors.textPrimary.withValues(alpha: 0.12),
-                  ),
-                ),
-              ),
               child: Column(
                 children: [
                   Padding(
