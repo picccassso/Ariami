@@ -33,6 +33,7 @@ class NestedTabNavigator extends StatefulWidget {
     this.onBackAtRoot,
     this.initialRoute = '/',
     this.isActive = true,
+    this.onCanPopChanged,
   });
 
   /// Key for the nested [Navigator] so tab taps can pop it to its root.
@@ -43,6 +44,11 @@ class NestedTabNavigator extends StatefulWidget {
   /// Called when the system back gesture fires while the nested navigator is
   /// already at its root route.
   final VoidCallback? onBackAtRoot;
+
+  /// Notified with the nested navigator's real pop-ability (a route above the
+  /// root is showing). Reported here rather than re-dispatched upward, since
+  /// the re-dispatched [NavigationNotification] below always claims true.
+  final ValueChanged<bool>? onCanPopChanged;
 
   final String initialRoute;
   final bool isActive;
@@ -87,6 +93,7 @@ class _NestedTabNavigatorState extends State<NestedTabNavigator> {
                   notification.canHandlePop;
           if (effectiveCanPop != _nestedCanPop) {
             setState(() => _nestedCanPop = effectiveCanPop);
+            widget.onCanPopChanged?.call(effectiveCanPop);
           }
           if (!widget.isActive) {
             return true;

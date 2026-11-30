@@ -28,10 +28,12 @@ class SettingsNavigator extends StatelessWidget {
     super.key,
     this.onBackAtRoot,
     this.isActive = true,
+    this.onCanPopChanged,
   });
 
   final VoidCallback? onBackAtRoot;
   final bool isActive;
+  final ValueChanged<bool>? onCanPopChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -39,6 +41,7 @@ class SettingsNavigator extends StatelessWidget {
       navigatorKey: settingsNavigatorKey,
       onBackAtRoot: onBackAtRoot,
       isActive: isActive,
+      onCanPopChanged: onCanPopChanged,
       onGenerateRoute: (settings) {
         Widget page;
 

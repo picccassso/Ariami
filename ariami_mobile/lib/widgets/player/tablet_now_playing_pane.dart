@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:ariami_core/utils/format.dart';
 import 'package:flutter/material.dart';
 
+import '../../models/repeat_mode.dart' as playback_repeat;
 import '../../models/song.dart';
 import '../../services/color_extraction_service.dart';
 import '../../services/playback_manager.dart';
@@ -13,6 +14,10 @@ import '../common/cached_artwork.dart';
 import 'player_output_button.dart';
 
 enum _InspectorTab { nowPlaying, upNext }
+
+/// Corner radius of the pane's outer shell (border + shadow + clip), drawn by
+/// the pane itself so the whole frame moves with a dismiss drag.
+const BorderRadius _kShellRadius = BorderRadius.all(Radius.circular(18));
 
 /// Right-hand Now Playing and Up Next inspector pane for tablet split-pane
 /// layouts.
@@ -25,12 +30,17 @@ class TabletNowPlayingPane extends StatefulWidget {
     super.key,
     required this.playbackManager,
     required this.width,
+    required this.isOpen,
     required this.onOpenFullPlayer,
     required this.onCollapse,
   });
 
   final PlaybackManager playbackManager;
   final double width;
+
+  /// Whether the pane is currently slid in. The pane stays mounted while
+  /// docked, so this is how it knows to reset a dismiss-drag offset on reopen.
+  final bool isOpen;
   final VoidCallback onOpenFullPlayer;
   final VoidCallback onCollapse;
 
@@ -39,7 +49,60 @@ class TabletNowPlayingPane extends StatefulWidget {
 }
 
 class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
+  static const double _kDismissDragFraction = 0.3;
+  static const double _kDismissFlingVelocity = 500.0;
+
   _InspectorTab _activeTab = _InspectorTab.nowPlaying;
+  double _dismissDragDx = 0.0;
+  bool _isDismissingDrag = false;
+
+  @override
+  void didUpdateWidget(covariant TabletNowPlayingPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Reopening slides the pane in from off-screen, so resetting the drag
+    // offset here is invisible and leaves no stale shift behind.
+    if (!oldWidget.isOpen && widget.isOpen) {
+      _dismissDragDx = 0.0;
+      _isDismissingDrag = false;
+    }
+  }
+
+  void _onDismissDragStart(DragStartDetails details) {
+    _isDismissingDrag = true;
+  }
+
+  void _onDismissDragUpdate(DragUpdateDetails details) {
+    if (!_isDismissingDrag) return;
+    final next = (_dismissDragDx + details.delta.dx).clamp(0.0, widget.width);
+    if (next != _dismissDragDx) {
+      setState(() => _dismissDragDx = next);
+    }
+  }
+
+  void _onDismissDragEnd(DragEndDetails details) {
+    if (!_isDismissingDrag) return;
+    final fling = details.primaryVelocity ?? 0;
+    if (_dismissDragDx > widget.width * _kDismissDragFraction ||
+        fling > _kDismissFlingVelocity) {
+      // Leave the offset in place: the parent's slide-out starts from the
+      // current drag position, so the dismiss reads as one continuous motion
+      // instead of snapping back first. didUpdateWidget resets it on reopen.
+      widget.onCollapse();
+    } else {
+      setState(() {
+        _dismissDragDx = 0.0;
+        _isDismissingDrag = false;
+      });
+    }
+  }
+
+  void _onDismissDragCancel() {
+    if (!_isDismissingDrag) return;
+    setState(() {
+      _dismissDragDx = 0.0;
+      _isDismissingDrag = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -51,68 +114,104 @@ class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
     final coverColors = ColorExtractionService();
     final appColors = context.colors;
 
-    return ListenableBuilder(
-      listenable: coverColors,
-      builder: (context, _) {
-        final cover = coverColors.currentColors;
-        final sleeve =
-            PlayerColors.fromSeed(cover.primary, ambient: cover.ambientColors);
-        final topTint = Color.lerp(appColors.base, sleeve.band, 0.35)!;
+    // A rightward drag dismisses the pane into the collapsed edge handle;
+    // interactive children (seek bar, queue list) win the gesture arena.
+    return GestureDetector(
+      onHorizontalDragStart: _onDismissDragStart,
+      onHorizontalDragUpdate: _onDismissDragUpdate,
+      onHorizontalDragEnd: _onDismissDragEnd,
+      onHorizontalDragCancel: _onDismissDragCancel,
+      child: ListenableBuilder(
+        listenable: coverColors,
+        builder: (context, _) {
+          final cover = coverColors.currentColors;
+          final sleeve = PlayerColors.fromSeed(cover.primary,
+              ambient: cover.ambientColors);
+          final topTint = Color.lerp(appColors.base, sleeve.band, 0.35)!;
 
-        return SizedBox(
-          width: widget.width,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [topTint, appColors.base],
-                stops: const [0.0, 0.55],
-              ),
-              border: Border(
-                left: BorderSide(color: appColors.border, width: 0.5),
-              ),
-            ),
-            child: SafeArea(
-              left: false,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final compactHeight = constraints.maxHeight < 600.0;
-                  final queue = widget.playbackManager.queue;
-                  final hasQueue = queue.length > 1;
+          return AnimatedSlide(
+            offset: Offset(_dismissDragDx / widget.width, 0),
+            duration: _isDismissingDrag
+                ? Duration.zero
+                : const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            child: SizedBox(
+              width: widget.width,
+              // The full shell (radius, border, shadow, clip) lives inside the
+              // drag transform so a swipe moves the whole frame, not just the
+              // content — otherwise the empty outline stays behind mid-drag.
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: _kShellRadius,
+                  border: Border.all(color: appColors.border, width: 0.75),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      blurRadius: 24,
+                      offset: const Offset(-4, 6),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: _kShellRadius,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [topTint, appColors.base],
+                        stops: const [0.0, 0.55],
+                      ),
+                      border: Border(
+                        left: BorderSide(color: appColors.border, width: 0.5),
+                      ),
+                    ),
+                    child: SafeArea(
+                      left: false,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final compactHeight = constraints.maxHeight < 600.0;
+                          final queue = widget.playbackManager.queue;
+                          final hasQueue = queue.length > 1;
 
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildHeader(
-                        context,
-                        compactHeight: compactHeight,
-                        queueCount: queue.length,
-                      ),
-                      Divider(
-                        height: 0.5,
-                        thickness: 0.5,
-                        color: appColors.border,
-                      ),
-                      Expanded(
-                        child: compactHeight
-                            ? (_activeTab == _InspectorTab.upNext
-                                ? _buildQueueList(context, fullHeight: true)
-                                : _buildCompactNowPlaying(context, song))
-                            : _buildCombinedView(
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _buildHeader(
                                 context,
-                                song,
-                                hasQueue: hasQueue,
+                                compactHeight: compactHeight,
+                                queueCount: queue.length,
                               ),
+                              Divider(
+                                height: 0.5,
+                                thickness: 0.5,
+                                color: appColors.border,
+                              ),
+                              Expanded(
+                                child: compactHeight
+                                    ? (_activeTab == _InspectorTab.upNext
+                                        ? _buildQueueList(context,
+                                            fullHeight: true)
+                                        : _buildCompactNowPlaying(
+                                            context, song))
+                                    : _buildCombinedView(
+                                        context,
+                                        song,
+                                        hasQueue: hasQueue,
+                                      ),
+                              ),
+                            ],
+                          );
+                        },
                       ),
-                    ],
-                  );
-                },
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
@@ -354,10 +453,21 @@ class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
   Widget _buildTransportControls(BuildContext context) {
     final colors = context.colors;
     final pm = widget.playbackManager;
+    final primary = Theme.of(context).colorScheme.primary;
+    final repeatMode = pm.repeatMode;
 
     return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
+        IconButton(
+          key: const ValueKey('tablet-pane-shuffle'),
+          icon: const Icon(Icons.shuffle_rounded),
+          color: pm.isShuffleEnabled ? primary : colors.textPrimary,
+          onPressed: pm.toggleShuffle,
+          tooltip: pm.isShuffleEnabled ? 'Shuffle on' : 'Shuffle off',
+          iconSize: 20,
+          visualDensity: VisualDensity.compact,
+        ),
         IconButton(
           key: const ValueKey('tablet-pane-prev'),
           icon: const Icon(Icons.skip_previous_rounded),
@@ -366,7 +476,6 @@ class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
           onPressed: pm.hasPrevious ? pm.skipPrevious : null,
           iconSize: 28,
         ),
-        const SizedBox(width: 10),
         Material(
           color: colors.textPrimary,
           shape: const CircleBorder(),
@@ -385,7 +494,6 @@ class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
             ),
           ),
         ),
-        const SizedBox(width: 10),
         IconButton(
           key: const ValueKey('tablet-pane-next'),
           icon: const Icon(Icons.skip_next_rounded),
@@ -393,6 +501,19 @@ class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
           disabledColor: colors.textSecondary.withValues(alpha: 0.45),
           onPressed: pm.hasNext ? pm.skipNext : null,
           iconSize: 28,
+        ),
+        IconButton(
+          key: const ValueKey('tablet-pane-repeat'),
+          icon: Icon(repeatMode == playback_repeat.RepeatMode.one
+              ? Icons.repeat_one_rounded
+              : Icons.repeat_rounded),
+          color: repeatMode != playback_repeat.RepeatMode.none
+              ? primary
+              : colors.textPrimary,
+          onPressed: pm.toggleRepeat,
+          tooltip: 'Repeat: ${repeatMode.displayName}',
+          iconSize: 20,
+          visualDensity: VisualDensity.compact,
         ),
       ],
     );

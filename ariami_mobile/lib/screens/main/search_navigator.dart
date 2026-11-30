@@ -19,6 +19,7 @@ class SearchNavigator extends StatelessWidget {
     this.onBackAtRoot,
     this.reselectionRequests,
     this.isActive = true,
+    this.onCanPopChanged,
   });
 
   final VoidCallback? onBackAtRoot;
@@ -26,6 +27,7 @@ class SearchNavigator extends StatelessWidget {
   /// Changes whenever the already-selected Search destination is tapped.
   final ValueListenable<int>? reselectionRequests;
   final bool isActive;
+  final ValueChanged<bool>? onCanPopChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -33,6 +35,7 @@ class SearchNavigator extends StatelessWidget {
       navigatorKey: searchNavigatorKey,
       onBackAtRoot: onBackAtRoot,
       isActive: isActive,
+      onCanPopChanged: onCanPopChanged,
       onGenerateRoute: (settings) {
         Widget page;
 

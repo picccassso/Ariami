@@ -37,12 +37,27 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     with WidgetsBindingObserver {
   int _currentIndex = 0;
   final List<bool> _visitedTabs = <bool>[true, false, false];
+  // Whether each tab's nested navigator currently shows a route above its
+  // root; while the active tab is pushed, the floating Now Playing pane hides.
+  final List<bool> _tabCanPop = <bool>[false, false, false];
   final PlaybackManager _playbackManager = PlaybackManager();
   final ChromeCastService _castService = ChromeCastService();
   final AriamiConnectController _connect = AriamiConnectController();
   final ValueNotifier<int> _searchTabReselections = ValueNotifier<int>(0);
   bool _refreshConnectOnResume = false;
   bool _isRightPaneCollapsed = false;
+  // True when the pane was docked only because the user left the library tab
+  // (as opposed to a manual collapse), so returning reopens it.
+  bool _paneAutoCollapsed = false;
+  // True while the pane is temporarily docked because the tab content is
+  // being scrolled; it slides back after a spell of inactivity.
+  bool _isPaneHiddenByScroll = false;
+  Timer? _paneScrollHideTimer;
+  static const Duration _kPaneScrollReappearDelay = Duration(seconds: 20);
+  // Slide in/out for the Now Playing pane and its edge handle, shared so they
+  // move as one. Deliberately slower than a snappy sheet: the pane is a large
+  // surface and a quick slide reads as a flick.
+  static const Duration _kPaneSlideDuration = Duration(milliseconds: 450);
   StreamSubscription<Future<void> Function()>? _queueReplacedSubscription;
 
   void _selectTab(int index) {
@@ -51,10 +66,28 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     setState(() {
       _currentIndex = index;
       _visitedTabs[index] = true;
+      _isPaneHiddenByScroll = false;
+      _paneScrollHideTimer?.cancel();
+      if (index == 0) {
+        if (_paneAutoCollapsed) {
+          _isRightPaneCollapsed = false;
+          _paneAutoCollapsed = false;
+        }
+      } else if (!_isRightPaneCollapsed) {
+        // Outside the library the pane docks fully; the edge handle or the
+        // pane's own controls bring it back.
+        _isRightPaneCollapsed = true;
+        _paneAutoCollapsed = true;
+      }
     });
   }
 
   void _goToLibrary() => _selectTab(0);
+
+  void _onTabCanPopChanged(int index, bool canPop) {
+    if (_tabCanPop[index] == canPop) return;
+    setState(() => _tabCanPop[index] = canPop);
+  }
 
   GlobalKey<NavigatorState> get _currentNavigatorKey {
     switch (_currentIndex) {
@@ -127,6 +160,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     WidgetsBinding.instance.removeObserver(this);
     _playbackManager.removeListener(_onPlaybackStateChanged);
     _queueReplacedSubscription?.cancel();
+    _paneScrollHideTimer?.cancel();
     ArtistPageOpener().unregister(_openArtistPage);
     AlbumPageOpener().unregister(_openAlbumPage);
     _searchTabReselections.dispose();
@@ -221,6 +255,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
           LibraryNavigator(
             onBackAtRoot: _exitApp,
             isActive: _currentIndex == 0,
+            onCanPopChanged: (canPop) => _onTabCanPopChanged(0, canPop),
           ),
         ),
         if (_visitedTabs[1])
@@ -230,6 +265,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
               onBackAtRoot: _goToLibrary,
               reselectionRequests: _searchTabReselections,
               isActive: _currentIndex == 1,
+              onCanPopChanged: (canPop) => _onTabCanPopChanged(1, canPop),
             ),
           )
         else
@@ -240,6 +276,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
             SettingsNavigator(
               onBackAtRoot: _goToLibrary,
               isActive: _currentIndex == 2,
+              onCanPopChanged: (canPop) => _onTabCanPopChanged(2, canPop),
             ),
           )
         else
@@ -255,26 +292,29 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     // sidebar (Spotify-style), so the content overlay is phone-only.
     final useRail = useNavigationRail(context);
     final colors = context.colors;
-    final content = Stack(
-      children: [
-        Column(
-          children: [
-            const MusicAvailabilityBanner(),
-            Expanded(child: _buildCurrentScreen()),
-          ],
-        ),
-        // Mini player and download bar - positioned above nav bar.
-        // Hidden while the keyboard is open so it doesn't hover above it.
-        if (!useRail)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: _KeyboardAwareMiniPlayerOverlay(
-              child: _buildMiniPlayerChrome(),
-            ),
+    final content = NotificationListener<ScrollNotification>(
+      onNotification: _onContentScrollNotification,
+      child: Stack(
+        children: [
+          Column(
+            children: [
+              const MusicAvailabilityBanner(),
+              Expanded(child: _buildCurrentScreen()),
+            ],
           ),
-      ],
+          // Mini player and download bar - positioned above nav bar.
+          // Hidden while the keyboard is open so it doesn't hover above it.
+          if (!useRail)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: _KeyboardAwareMiniPlayerOverlay(
+                child: _buildMiniPlayerChrome(),
+              ),
+            ),
+        ],
+      ),
     );
     return Scaffold(
       extendBody: true,
@@ -398,18 +438,60 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   bool _shouldShowRightPane(BuildContext context) {
     return canShowSplitPane(context) &&
         !_isRightPaneCollapsed &&
+        // Hide while the active tab navigates deeper (album/artist/etc.).
+        !_tabCanPop[_currentIndex] &&
+        // Hide while the tab content is being scrolled.
+        !_isPaneHiddenByScroll &&
         _playbackManager.currentSong != null;
   }
 
-  bool _shouldShowCollapsedRightHandle(BuildContext context) {
+  /// Docks the pane while the tab content scrolls and restarts the inactivity
+  /// timer; the pane returns once scrolling has been idle for
+  /// [_kPaneScrollReappearDelay]. The pane's own queue list sits outside this
+  /// listener, so scrolling it never docks the pane.
+  bool _onContentScrollNotification(ScrollNotification notification) {
+    if (!_isPaneHiddenByScroll && !_shouldShowRightPane(context)) {
+      return false;
+    }
+    _paneScrollHideTimer?.cancel();
+    if (!_isPaneHiddenByScroll) {
+      setState(() => _isPaneHiddenByScroll = true);
+    }
+    _paneScrollHideTimer = Timer(_kPaneScrollReappearDelay, () {
+      if (!mounted) return;
+      setState(() => _isPaneHiddenByScroll = false);
+    });
+    return false;
+  }
+
+  /// The edge handle shows whenever the pane is docked but could come back:
+  /// manually collapsed, or temporarily hidden by scrolling. Not while the
+  /// active tab is pushed deeper — the pane returns on its own there.
+  bool _shouldShowRightPaneHandle(BuildContext context) {
     return canShowSplitPane(context) &&
-        _isRightPaneCollapsed &&
+        !_tabCanPop[_currentIndex] &&
+        (_isRightPaneCollapsed || _isPaneHiddenByScroll) &&
         _playbackManager.currentSong != null;
   }
 
   void _setRightPaneCollapsed(bool collapsed) {
     if (_isRightPaneCollapsed == collapsed) return;
+    _paneAutoCollapsed = false;
+    _isPaneHiddenByScroll = false;
+    _paneScrollHideTimer?.cancel();
     setState(() => _isRightPaneCollapsed = collapsed);
+  }
+
+  /// Brings a docked pane back and keeps it open (clears any scroll-hide).
+  void _bringBackPane() {
+    _paneAutoCollapsed = false;
+    _isPaneHiddenByScroll = false;
+    _paneScrollHideTimer?.cancel();
+    if (!_isRightPaneCollapsed) {
+      setState(() {});
+      return;
+    }
+    setState(() => _isRightPaneCollapsed = false);
   }
 
   /// Floating Slide-Over Now Playing panel: slides on a pure GPU transform
@@ -417,45 +499,32 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   Widget _buildAnimatedRightPane(BuildContext context) {
     final isOpen = _shouldShowRightPane(context);
     final paneWidth = tabletInspectorWidth(context);
-    final colors = context.colors;
-    final radius = BorderRadius.circular(18);
 
     return IgnorePointer(
       ignoring: !isOpen,
       child: ExcludeFocus(
         excluding: !isOpen,
         child: AnimatedSlide(
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
+          duration: _kPaneSlideDuration,
+          curve: Curves.easeInOutCubic,
           offset: isOpen ? Offset.zero : const Offset(1.15, 0.0),
           child: SafeArea(
             left: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(0, 10, 10, 10),
               child: RepaintBoundary(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: radius,
-                    border: Border.all(color: colors.border, width: 0.75),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.45),
-                        blurRadius: 24,
-                        offset: const Offset(-4, 6),
-                      ),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: radius,
-                    child: TickerMode(
-                      enabled: isOpen,
-                      child: TabletNowPlayingPane(
-                        playbackManager: _playbackManager,
-                        width: paneWidth,
-                        onOpenFullPlayer: _openFullPlayer,
-                        onCollapse: () => _setRightPaneCollapsed(true),
-                      ),
-                    ),
+                // The pane draws its own shell (border/shadow/clip) so the
+                // dismiss drag moves the whole frame with the content.
+                child: TickerMode(
+                  enabled: isOpen,
+                  child: TabletNowPlayingPane(
+                    // Kept mounted while docked; the pane resets its
+                    // dismiss-drag offset itself when isOpen flips back.
+                    isOpen: isOpen,
+                    playbackManager: _playbackManager,
+                    width: paneWidth,
+                    onOpenFullPlayer: _openFullPlayer,
+                    onCollapse: () => _setRightPaneCollapsed(true),
                   ),
                 ),
               ),
@@ -467,16 +536,16 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   }
 
   Widget _buildAnimatedCollapsedRightHandle(BuildContext context) {
-    final showHandle = _shouldShowCollapsedRightHandle(context);
+    final showHandle = _shouldShowRightPaneHandle(context);
     return IgnorePointer(
       ignoring: !showHandle,
       child: AnimatedSlide(
-        duration: const Duration(milliseconds: 260),
-        curve: Curves.easeOutCubic,
+        duration: _kPaneSlideDuration,
+        curve: Curves.easeInOutCubic,
         offset: showHandle ? Offset.zero : const Offset(1.15, 0),
         child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeInOut,
           opacity: showHandle ? 1.0 : 0.0,
           child: _buildCollapsedRightPaneHandle(context),
         ),
@@ -496,7 +565,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     return GestureDetector(
       onHorizontalDragEnd: (details) {
         if ((details.primaryVelocity ?? 0) < -120) {
-          _setRightPaneCollapsed(false);
+          _bringBackPane();
         }
       },
       child: Tooltip(
@@ -510,7 +579,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
           child: InkWell(
             key: const ValueKey('tablet-right-handle-expand'),
             borderRadius: radius,
-            onTap: () => _setRightPaneCollapsed(false),
+            onTap: _bringBackPane,
             child: Container(
               padding: const EdgeInsets.fromLTRB(6, 7, 10, 7),
               decoration: BoxDecoration(
@@ -724,7 +793,8 @@ class _KeyboardAwareMiniPlayerOverlayState
       return const SizedBox.shrink();
     }
     return Padding(
-      padding: EdgeInsets.only(bottom: getBottomNavigationBarTotalHeight(context)),
+      padding:
+          EdgeInsets.only(bottom: getBottomNavigationBarTotalHeight(context)),
       child: widget.child,
     );
   }
