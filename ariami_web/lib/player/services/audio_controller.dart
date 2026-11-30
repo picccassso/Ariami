@@ -25,6 +25,15 @@ part 'audio_controller/audio_controller_queue_undo.dart';
 
 enum PlayerRepeatMode { off, all, one }
 
+enum UnplayableTrackReason { missing, corrupted }
+
+class UnplayableTrackEvent {
+  const UnplayableTrackEvent(this.track, this.reason);
+
+  final Track track;
+  final UnplayableTrackReason reason;
+}
+
 /// Puts back what a queue action changed (see
 /// [AudioController.queueReplacedStream] and
 /// [AudioController.removeUpcomingAll]).
@@ -277,6 +286,7 @@ class AudioController extends ChangeNotifier {
   bool _pendingAutoplay = false;
   bool _loadInFlight = false;
   String? _errorRecoveryTrackId;
+  DateTime? _errorRecoveryAt;
   ProcessingState _lastLocalProcessingState = ProcessingState.idle;
   Duration _position = Duration.zero;
   Duration _bufferedPosition = Duration.zero;
@@ -319,13 +329,13 @@ class AudioController extends ChangeNotifier {
   // library. Reset whenever a track actually starts; caps the skip chain so a
   // queue made entirely of stale ids stops instead of cycling forever.
   int _unplayableSkipStreak = 0;
-  final StreamController<Track> _unplayableTrackController =
-      StreamController<Track>.broadcast();
+  final StreamController<UnplayableTrackEvent> _unplayableTrackController =
+      StreamController<UnplayableTrackEvent>.broadcast();
 
-  /// Tracks that were auto-skipped because they no longer exist in the server
-  /// library (stale playlist/queue ids). The shell listens and surfaces a
-  /// snackbar naming the track.
-  Stream<Track> get unplayableTrackStream => _unplayableTrackController.stream;
+  /// Tracks that were auto-skipped because they are missing or unreadable.
+  /// The shell listens and surfaces a snackbar naming the track.
+  Stream<UnplayableTrackEvent> get unplayableTrackStream =>
+      _unplayableTrackController.stream;
 
   final StreamController<QueueUndo> _queueReplacedController =
       StreamController<QueueUndo>.broadcast();
@@ -1651,6 +1661,7 @@ class AudioController extends ChangeNotifier {
     _loadGeneration++;
     _loadInFlight = false;
     _errorRecoveryTrackId = null;
+    _errorRecoveryAt = null;
     _autoplayBlocked = false;
     if (isCastActive) {
       await _castService?.pause();

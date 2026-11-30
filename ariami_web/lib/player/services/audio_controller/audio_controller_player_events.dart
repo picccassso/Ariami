@@ -8,9 +8,6 @@ extension _AudioControllerPlayerEvents on AudioController {
         _lastLocalProcessingState = state.processingState;
         _isPlaying = state.playing;
         if (state.playing) _autoplayBlocked = false;
-        if (state.playing && state.processingState == ProcessingState.ready) {
-          _errorRecoveryTrackId = null;
-        }
         _isLoading = state.processingState == ProcessingState.loading ||
             state.processingState == ProcessingState.buffering;
         _observeLocalPlayerState(state.playing, state.processingState);
@@ -30,7 +27,17 @@ extension _AudioControllerPlayerEvents on AudioController {
     _player.positionStream.listen((p) {
       if (p == _position) return;
       // A seek or track change shows at once; steady playback is coalesced.
-      final jumped = (p - _position).abs() > const Duration(seconds: 1);
+      final delta = p - _position;
+      final jumped = delta.abs() > const Duration(seconds: 1);
+      if (_errorRecoveryTrackId != null &&
+          _errorRecoveryAt != null &&
+          _isPlaying &&
+          _player.processingState == ProcessingState.ready &&
+          DateTime.now().difference(_errorRecoveryAt!) >=
+              const Duration(seconds: 10)) {
+        _errorRecoveryTrackId = null;
+        _errorRecoveryAt = null;
+      }
       _position = p;
       _maybeAppendGaplessTail();
       _notifyProgress(now: jumped);
@@ -114,16 +121,32 @@ extension _AudioControllerPlayerEvents on AudioController {
     final track = _localCurrentTrack;
     if (track == null) return;
 
+    if (_isCorruptedMediaMessage(errorMessage)) {
+      _errorRecoveryTrackId = null;
+      _errorRecoveryAt = null;
+      unawaited(_skipUnplayableLocal(
+        track,
+        autoplay: true,
+        reason: UnplayableTrackReason.corrupted,
+      ));
+      return;
+    }
+
     if (_errorRecoveryTrackId != track.id) {
       _errorRecoveryTrackId = track.id;
+      _errorRecoveryAt = DateTime.now();
+      final resumeAt = _player.processingState == ProcessingState.idle
+          ? _player.position
+          : _position;
       unawaited(_loadCurrent(
         autoplay: true,
-        initialPosition: _position > Duration.zero ? _position : null,
+        initialPosition: resumeAt > Duration.zero ? resumeAt : null,
       ));
       return;
     }
 
     _errorRecoveryTrackId = null;
+    _errorRecoveryAt = null;
     _isPlaying = false;
     _isLoading = false;
     _errorMessage = errorMessage == null || errorMessage.isEmpty

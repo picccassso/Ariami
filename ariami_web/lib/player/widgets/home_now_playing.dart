@@ -115,6 +115,10 @@ class HomeNowPlaying extends StatelessWidget {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                OutlinedButton(
+                  onPressed: () => showFullNowPlaying(context),
+                  child: const Text('Full screen'),
+                ),
                 if (track.albumId != null)
                   OutlinedButton(
                     onPressed: () => context

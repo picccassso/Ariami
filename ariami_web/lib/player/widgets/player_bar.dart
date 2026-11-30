@@ -293,7 +293,6 @@ class _PlayerBarBody extends StatefulWidget {
 }
 
 class _PlayerBarBodyState extends State<_PlayerBarBody> {
-  /// Hovering the cover underlines the title, so the pair reads as one link.
   bool _artHover = false;
 
   AudioController get audio => widget.audio;
@@ -321,9 +320,9 @@ class _PlayerBarBodyState extends State<_PlayerBarBody> {
           final medium = constraints.maxWidth < 1050;
           final leftWidth =
               compact ? (track == null ? 0.0 : 52.0) : (medium ? 220.0 : 320.0);
-          // Room for Connect, Lyrics and Up next; wide adds the clock and
-          // volume.
-          final rightWidth = compact ? 152.0 : (medium ? 190.0 : 330.0);
+          // Room for Connect, Lyrics, Up next and Full screen; wide adds the
+          // clock and volume.
+          final rightWidth = compact ? 196.0 : (medium ? 200.0 : 400.0);
           return Row(
             children: [
               SizedBox(
@@ -349,15 +348,44 @@ class _PlayerBarBodyState extends State<_PlayerBarBody> {
                                     setState(() => _artHover = true),
                                 onExit: (_) =>
                                     setState(() => _artHover = false),
-                                child: GestureDetector(
-                                  onTap: () => showFullNowPlaying(context),
-                                  child: Artwork(
-                                    client: client,
-                                    albumId: track.albumId,
-                                    songId:
-                                        track.albumId == null ? track.id : null,
-                                    size: 48,
-                                    borderRadius: PlayerTheme.coverRadius,
+                                child: Tooltip(
+                                  message: 'Full screen (F)',
+                                  waitDuration:
+                                      const Duration(milliseconds: 500),
+                                  child: GestureDetector(
+                                    onTap: () => showFullNowPlaying(context),
+                                    child: Stack(
+                                      alignment: Alignment.center,
+                                      children: [
+                                        Artwork(
+                                          client: client,
+                                          albumId: track.albumId,
+                                          songId: track.albumId == null
+                                              ? track.id
+                                              : null,
+                                          size: 48,
+                                          borderRadius: PlayerTheme.coverRadius,
+                                        ),
+                                        if (_artHover)
+                                          Positioned.fill(
+                                            child: DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                color: Colors.black
+                                                    .withValues(alpha: 0.48),
+                                                borderRadius:
+                                                    BorderRadius.circular(
+                                                        PlayerTheme
+                                                            .coverRadius),
+                                              ),
+                                              child: const Icon(
+                                                Icons.open_in_full_rounded,
+                                                size: 18,
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -373,7 +401,6 @@ class _PlayerBarBodyState extends State<_PlayerBarBody> {
                                         title: track.title,
                                         albumId: track.albumId,
                                         marquee: true,
-                                        forceUnderline: _artHover,
                                         style: PlayerTheme.heading(16),
                                       ),
                                       const SizedBox(height: 1),
@@ -431,6 +458,14 @@ class _PlayerBarBodyState extends State<_PlayerBarBody> {
                           _toggleRightPanelView(context, lyrics: false),
                     ),
                     if (!medium) VolumeControl(audio: audio, sliderWidth: 96),
+                    IconButton(
+                      tooltip: 'Full screen (F)',
+                      icon: const Icon(Icons.open_in_full_rounded, size: 20),
+                      color: colors.textSecondary,
+                      onPressed: track != null
+                          ? () => showFullNowPlaying(context)
+                          : null,
+                    ),
                   ],
                 ),
               ),

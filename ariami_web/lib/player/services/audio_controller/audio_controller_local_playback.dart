@@ -54,6 +54,7 @@ extension _AudioControllerLocalPlayback on AudioController {
     _loadInFlight = true;
     if (_errorRecoveryTrackId != track.id) {
       _errorRecoveryTrackId = null;
+      _errorRecoveryAt = null;
     }
     _gaplessTailGeneration++;
     _gaplessTailPending = false;
@@ -126,7 +127,19 @@ extension _AudioControllerLocalPlayback on AudioController {
       // The server no longer has this track (stale playlist/queue id): it can
       // never play, so skip past it instead of stalling the queue on it.
       if (e is PlayerApiException && e.code == 'SONG_NOT_FOUND') {
-        await _skipUnplayableLocal(track, autoplay: autoplay);
+        await _skipUnplayableLocal(
+          track,
+          autoplay: autoplay,
+          reason: UnplayableTrackReason.missing,
+        );
+        return;
+      }
+      if (autoplay && _isCorruptedMediaError(e)) {
+        await _skipUnplayableLocal(
+          track,
+          autoplay: true,
+          reason: UnplayableTrackReason.corrupted,
+        );
         return;
       }
       // Covers the drop window before offline mode is flagged: the stream
@@ -229,16 +242,78 @@ extension _AudioControllerLocalPlayback on AudioController {
         text.contains('interact');
   }
 
-  /// Skips past a track that can never play (deleted from the server
-  /// library), notifying the UI which track was skipped. The streak cap stops
-  /// the chain once every remaining queue entry has been tried, so a queue
-  /// made entirely of stale ids halts instead of cycling forever under
-  /// repeat-all.
+  bool _isCorruptedMediaError(Object error) {
+    if (error is PlayerApiException ||
+        error is _TrackUnavailableOffline ||
+        error is StateError) {
+      return false;
+    }
+    return _isCorruptedMediaMessage(error.toString());
+  }
+
+  bool _isCorruptedMediaMessage(String? message) {
+    if (message == null || message.isEmpty) return false;
+    final lower = message.toLowerCase();
+    const nonMediaMarkers = <String>[
+      'timed out',
+      'timeout',
+      'socket',
+      'connection',
+      'network',
+      'dns',
+      'tls',
+      'ssl',
+      'http error',
+      'status 401',
+      'status 403',
+      'status 404',
+      'status 500',
+      'status 502',
+      'status 503',
+      'status 504',
+      'wasapi',
+      'audio driver',
+      'audio device',
+      'stream token',
+    ];
+    for (final marker in nonMediaMarkers) {
+      if (lower.contains(marker)) return false;
+    }
+    const corruptedMarkers = <String>[
+      'failed to recognize file format',
+      'no video or audio streams selected',
+      'invalid data found when processing input',
+      'could not find codec parameters',
+      'error while decoding',
+      'decoding failed',
+      'decode error',
+      'media_err_decode',
+      'media_err_src_not_supported',
+      'moov atom not found',
+      'header missing',
+      'broken frame',
+      'invalid frame',
+      'corrupt',
+      'malformed',
+      'unrecognized format',
+      'unsupported format',
+      'cannot decode',
+      'averrorfileformatnotrecognized',
+      '-11828',
+      '-11829',
+    ];
+    for (final marker in corruptedMarkers) {
+      if (lower.contains(marker)) return true;
+    }
+    return false;
+  }
+
   Future<void> _skipUnplayableLocal(
     Track track, {
     required bool autoplay,
+    UnplayableTrackReason reason = UnplayableTrackReason.missing,
   }) async {
-    _unplayableTrackController.add(track);
+    _unplayableTrackController.add(UnplayableTrackEvent(track, reason));
     _unplayableSkipStreak++;
 
     final exhaustedQueue = _unplayableSkipStreak >= _playOrder.length;

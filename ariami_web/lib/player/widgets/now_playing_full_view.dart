@@ -357,6 +357,15 @@ class _FullNowPlayingViewState extends State<FullNowPlayingView>
           }
           return KeyEventResult.handled;
         }
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.keyF &&
+            !HardwareKeyboard.instance.isControlPressed &&
+            !HardwareKeyboard.instance.isMetaPressed &&
+            !HardwareKeyboard.instance.isAltPressed &&
+            !HardwareKeyboard.instance.isShiftPressed) {
+          Navigator.of(context).maybePop();
+          return KeyEventResult.handled;
+        }
         return handleTransportKey(context.read<AudioController>(), event);
       },
       child: Scaffold(

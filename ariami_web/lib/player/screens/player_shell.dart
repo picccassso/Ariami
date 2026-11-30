@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
-import '../models/player_models.dart';
 import '../services/audio_controller.dart';
 import '../services/connection_controller.dart';
 import '../services/library_controller.dart';
@@ -24,6 +23,7 @@ import '../widgets/debug_overlay.dart';
 import '../widgets/find_in_page.dart';
 import '../widgets/library_sidebar.dart';
 import '../widgets/music_discovery_view.dart';
+import '../widgets/now_playing_full_view.dart';
 import '../widgets/now_playing_panel.dart';
 import '../widgets/playback_helpers.dart';
 import '../widgets/player_bar.dart';
@@ -60,7 +60,7 @@ class _PlayerShellState extends State<PlayerShell> {
   LibraryController? _library;
   String? _promptedOnboardingUserId;
   bool _onboardingDialogOpen = false;
-  StreamSubscription<Track>? _unplayableTrackSubscription;
+  StreamSubscription<UnplayableTrackEvent>? _unplayableTrackSubscription;
   StreamSubscription<QueueUndo>? _queueReplacedSubscription;
 
   @override
@@ -142,12 +142,17 @@ class _PlayerShellState extends State<PlayerShell> {
     );
   }
 
-  void _onUnplayableTrackSkipped(Track track) {
+  void _onUnplayableTrackSkipped(UnplayableTrackEvent event) {
     if (!mounted) return;
-    final label = track.title.isEmpty ? 'a song' : '"${track.title}"';
+    final label =
+        event.track.title.isEmpty ? 'a song' : '"${event.track.title}"';
+    final reason = switch (event.reason) {
+      UnplayableTrackReason.missing => 'it is no longer on the server.',
+      UnplayableTrackReason.corrupted => 'the audio file appears corrupted.',
+    };
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(
-        content: Text('Skipped $label — it is no longer on the server.'),
+        content: Text('Skipped $label — $reason'),
         duration: const Duration(seconds: 4),
       ),
     );
@@ -278,6 +283,20 @@ class _PlayerShellState extends State<PlayerShell> {
         }
         return KeyEventResult.handled;
       }
+    }
+
+    if (key == LogicalKeyboardKey.keyF &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isMetaPressed &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        !HardwareKeyboard.instance.isShiftPressed) {
+      if (context.read<AudioController>().currentTrack == null) {
+        return KeyEventResult.ignored;
+      }
+      if (event is KeyDownEvent) {
+        unawaited(showFullNowPlaying(context));
+      }
+      return KeyEventResult.handled;
     }
 
     return handleTransportKey(context.read<AudioController>(), event);
