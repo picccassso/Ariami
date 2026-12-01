@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -337,15 +336,8 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
       child: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final isWide = constraints.maxWidth > constraints.maxHeight;
-            final isTabletLandscape = isWide &&
-                constraints.maxWidth >= 680 &&
-                constraints.maxHeight >= 460;
-            if (isTabletLandscape) {
+            if (constraints.maxWidth > constraints.maxHeight) {
               return _buildTabletDeck();
-            }
-            if (isWide) {
-              return _buildWidePlayer(themedContext, constraints);
             }
             final isCompactPortrait = constraints.maxHeight < 680 ||
                 (constraints.maxHeight < 820 &&
@@ -445,67 +437,6 @@ class _FullPlayerScreenState extends State<FullPlayerScreen> {
           ),
         ),
         const SizedBox(height: 24),
-      ],
-    );
-  }
-
-  /// Landscape/tablet layout: artwork on the left, info and controls on the
-  /// right. The controls column scrolls if a short landscape phone runs out
-  /// of height.
-  Widget _buildWidePlayer(
-    BuildContext themedContext,
-    BoxConstraints constraints,
-  ) {
-    // Size the artwork explicitly so artwork + controls center together as
-    // one composition, instead of each floating in its own half of the
-    // screen with a dead gap between them.
-    const gap = 48.0;
-    final artExtent = math
-        .min(constraints.maxHeight - 160.0, constraints.maxWidth * 0.42)
-        .clamp(200.0, 480.0);
-    final controlsWidth = math.min(
-      500.0,
-      constraints.maxWidth - artExtent - gap - 64.0,
-    );
-    return Column(
-      children: [
-        PlayerTopBar(
-          onMinimize: () => Navigator.pop(context),
-          onOpenQueue: _openQueue,
-        ),
-        Expanded(
-          child: Center(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: artExtent,
-                  height: artExtent,
-                  child: _buildArtworkOrLyrics(),
-                ),
-                const SizedBox(width: gap),
-                SizedBox(
-                  width: controlsWidth,
-                  child: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _buildPlayerInfo(),
-                        const SizedBox(height: 24),
-                        _buildSeekBar(),
-                        const SizedBox(height: 24),
-                        _buildMainControls(themedContext),
-                        const SizedBox(height: 16),
-                        _buildSecondaryControls(),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
       ],
     );
   }
