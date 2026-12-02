@@ -799,7 +799,7 @@ class AudioController extends ChangeNotifier {
         // just_audio's play() future completes when playback ends, pauses, or
         // stops—not when playback starts. Awaiting it would keep a Connect
         // transfer in "applying" state for the entire first track.
-        unawaited(_player.play());
+        unawaited(_playLocalPlayer());
       case AriamiConnectCommand.pause:
         await _player.pause();
       case AriamiConnectCommand.toggle:
@@ -1357,7 +1357,7 @@ class AudioController extends ChangeNotifier {
       await _loadCurrent(autoplay: true);
       return;
     }
-    await _playLocalPlayer();
+    unawaited(_playLocalPlayer());
   }
 
   /// Always pauses this device's own engine, bypassing the remote mirror.

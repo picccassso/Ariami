@@ -45,6 +45,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   final AriamiConnectController _connect = AriamiConnectController();
   final ValueNotifier<int> _searchTabReselections = ValueNotifier<int>(0);
   bool _refreshConnectOnResume = false;
+  String? _lastConnectError;
   bool _isRightPaneCollapsed = false;
   // True when the pane was docked only because the user left the library tab
   // (as opposed to a manual collapse), so returning reopens it.
@@ -143,6 +144,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     AlbumPageOpener().register(_openAlbumPage);
     _playbackManager.initialize();
     unawaited(_connect.start(_playbackManager));
+    _connect.addListener(_onConnectChanged);
     _playbackManager.addListener(_onPlaybackStateChanged);
     _queueReplacedSubscription =
         _playbackManager.queueReplacedStream.listen((undo) {
@@ -158,6 +160,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _connect.removeListener(_onConnectChanged);
     _playbackManager.removeListener(_onPlaybackStateChanged);
     _queueReplacedSubscription?.cancel();
     _paneScrollHideTimer?.cancel();
@@ -173,6 +176,25 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
 
   void _onPlaybackStateChanged() {
     setState(() {});
+  }
+
+  void _onConnectChanged() {
+    final error = _connect.errorMessage;
+    if (error == null) {
+      _lastConnectError = null;
+      return;
+    }
+    if (error == _lastConnectError || !mounted) return;
+    if (!_playbackManager.isConnectRemoteActive) return;
+    _lastConnectError = error;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(error),
+          duration: const Duration(seconds: 3),
+        ),
+      );
   }
 
   @override

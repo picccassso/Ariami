@@ -22,14 +22,17 @@ class AriamiConnectController extends ChangeNotifier {
   AriamiConnectClient? _client;
   PlaybackManager? _playback;
   StreamSubscription<dynamic>? _serverSubscription;
+  StreamSubscription<bool>? _connectionStateSubscription;
   Timer? _publishTimer;
   Timer? _staleStateTimer;
   String? _lastTrackId;
   bool _lastPlaying = false;
   String? _connectedBaseUrl;
+  String? _connectedSessionToken;
   bool _started = false;
   bool _pendingLocalTakeover = false;
   int _generation = 0;
+  int _connectGeneration = 0;
 
   List<AriamiConnectDevice> get devices =>
       _client?.devices ?? const <AriamiConnectDevice>[];
@@ -53,6 +56,15 @@ class AriamiConnectController extends ChangeNotifier {
       _serverSubscription = _connection.serverInfoStream.listen((_) {
         unawaited(_connectToCurrentEndpoint());
       });
+      _connectionStateSubscription =
+          _connection.connectionStateStream.listen((connected) {
+        if (connected) {
+          unawaited(_onConnectionRestored());
+        } else {
+          _syncRemoteMirror();
+          notifyListeners();
+        }
+      });
       _staleStateTimer = Timer.periodic(
         _staleCheckInterval,
         (_) => _repairStaleSocket(),
@@ -61,20 +73,51 @@ class AriamiConnectController extends ChangeNotifier {
     await _connectToCurrentEndpoint();
   }
 
-  Future<void> _connectToCurrentEndpoint() async {
+  Future<void> _onConnectionRestored() async {
+    final created = await _connectToCurrentEndpoint();
+    if (created) return;
+    final client = _client;
+    if (client == null) return;
+    if (_ownsAudibleSession(client)) {
+      client.probeConnection();
+    } else {
+      await client.refreshState();
+    }
+    notifyListeners();
+  }
+
+  Future<bool> _connectToCurrentEndpoint() async {
     final generation = _generation;
     final playback = _playback;
     final info = _connection.serverInfo;
-    if (playback == null || info == null || !_connection.isConnected) return;
-    if (_connectedBaseUrl == info.baseUrl && _client != null) return;
-    final old = _client;
+    final sessionToken = _connection.sessionToken;
+    if (playback == null || info == null || !_connection.isConnected) {
+      return false;
+    }
+    final existing = _client;
+    if (_connectedBaseUrl == info.baseUrl &&
+        _connectedSessionToken == sessionToken &&
+        existing != null &&
+        !existing.isReconnectSuppressed) {
+      return false;
+    }
+    final connectGen = ++_connectGeneration;
     _client = null;
-    await old?.dispose();
-    if (generation != _generation || _playback == null) return;
-    _connectedBaseUrl = info.baseUrl;
+    _connectedBaseUrl = null;
+    _connectedSessionToken = null;
+    await existing?.dispose();
+    if (generation != _generation ||
+        connectGen != _connectGeneration ||
+        _playback == null) {
+      return false;
+    }
     final deviceId = await _connection.getCurrentDeviceId();
     final deviceName = await _connection.getCurrentDeviceName();
-    if (generation != _generation || _playback == null) return;
+    if (generation != _generation ||
+        connectGen != _connectGeneration ||
+        _playback == null) {
+      return false;
+    }
     if (kDebugMode) {
       AriamiConnectClient.logger =
           (message) => debugPrint('[Connect] $message');
@@ -109,6 +152,8 @@ class AriamiConnectController extends ChangeNotifier {
         );
       },
     );
+    _connectedBaseUrl = info.baseUrl;
+    _connectedSessionToken = sessionToken;
     _client = client;
     if (_pendingLocalTakeover) {
       _pendingLocalTakeover = false;
@@ -116,13 +161,14 @@ class AriamiConnectController extends ChangeNotifier {
     }
     await client.connect(
       baseUrl: info.baseUrl,
-      sessionToken: _connection.sessionToken,
+      sessionToken: sessionToken,
     );
-    if (generation != _generation) {
+    if (generation != _generation || connectGen != _connectGeneration) {
       await client.dispose();
-      return;
+      return false;
     }
     notifyListeners();
+    return true;
   }
 
   void _onPlaybackChanged() {
@@ -201,6 +247,8 @@ class AriamiConnectController extends ChangeNotifier {
     if (playback == null) return;
     final client = _client;
     if (client != null &&
+        _connection.isConnected &&
+        !client.isReconnectSuppressed &&
         !client.isSessionReady &&
         !client.hasPendingLocalTakeover &&
         !client.isApplyingRemoteState) {
@@ -241,17 +289,23 @@ class AriamiConnectController extends ChangeNotifier {
   /// active device republishes on every change and at least once per ping
   /// (20s), so a playing remote that has gone quiet this long is unreachable.
   static const _staleCheckInterval = Duration(seconds: 15);
-  static const _staleStateTimeout = Duration(seconds: 50);
+  static const _staleStateTimeout = Duration(seconds: 30);
 
-  /// Repairs a socket the OS suspended without closing it. Android can freeze a
-  /// backgrounded process's connection with no close event, leaving the client
-  /// "connected" while every state push is lost — the mirrored notification
-  /// would then sit frozen on whatever arrived last.
+  /// Repairs a missing, suppressed, disconnected, or OS-suspended socket.
+  /// Android can freeze a backgrounded process's connection with no close
+  /// event, leaving the client "connected" while every state push is lost.
   void _repairStaleSocket() {
+    if (!_connection.isConnected) return;
     final client = _client;
-    if (client == null || !client.isConnected || client.isThisDeviceActive) {
+    if (client == null || client.isReconnectSuppressed) {
+      unawaited(_connectToCurrentEndpoint());
       return;
     }
+    if (!client.isConnected) {
+      client.probeConnection();
+      return;
+    }
+    if (client.isThisDeviceActive) return;
     // Only a playing remote guarantees a steady stream of updates to miss.
     if (!(client.remoteSnapshot?.isPlaying ?? false)) return;
     final receivedAt = client.remoteSnapshotAt;
@@ -259,17 +313,22 @@ class AriamiConnectController extends ChangeNotifier {
         DateTime.now().difference(receivedAt) < _staleStateTimeout) {
       return;
     }
-    unawaited(client.refreshState());
+    client.probeConnection();
   }
 
   /// Reloads the authoritative Connect session after a foreground resume or
   /// manual refresh. This also repairs sockets left half-open while the mobile
   /// process was suspended in the background.
   Future<void> refresh() async {
-    await _connectToCurrentEndpoint();
+    final created = await _connectToCurrentEndpoint();
+    if (created) return;
     final client = _client;
-    if (client != null && !_ownsAudibleSession(client)) {
-      await client.refreshState();
+    if (client != null) {
+      if (_ownsAudibleSession(client)) {
+        client.probeConnection();
+      } else {
+        await client.refreshState();
+      }
     }
     notifyListeners();
   }
@@ -293,6 +352,7 @@ class AriamiConnectController extends ChangeNotifier {
 
   Future<void> stop({bool stopLocalPlayback = false}) async {
     _generation++;
+    _connectGeneration++;
     _publishTimer?.cancel();
     _publishTimer = null;
     _staleStateTimer?.cancel();
@@ -307,12 +367,16 @@ class AriamiConnectController extends ChangeNotifier {
     _playback = null;
     final serverSubscription = _serverSubscription;
     _serverSubscription = null;
+    final connectionStateSubscription = _connectionStateSubscription;
+    _connectionStateSubscription = null;
     final client = _client;
     _client = null;
     _connectedBaseUrl = null;
+    _connectedSessionToken = null;
     _started = false;
     _pendingLocalTakeover = false;
     final serverStop = serverSubscription?.cancel();
+    final connectionStateStop = connectionStateSubscription?.cancel();
     Future<void>? clientStop;
     if (stopLocalPlayback && localWasPlaying) {
       clientStop = client == null
@@ -323,6 +387,7 @@ class AriamiConnectController extends ChangeNotifier {
     }
     await Future.wait(<Future<void>>[
       if (serverStop != null) serverStop,
+      if (connectionStateStop != null) connectionStateStop,
       if (clientStop != null) clientStop,
     ]);
     notifyListeners();

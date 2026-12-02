@@ -117,7 +117,7 @@ extension _AudioControllerLocalPlayback on AudioController {
       final startPlaying = autoplay || _pendingAutoplay;
       _pendingAutoplay = false;
       if (startPlaying) {
-        await _playLocalPlayer();
+        unawaited(_playLocalPlayer());
       }
     } catch (e) {
       if (generation != _loadGeneration) return;
@@ -217,9 +217,11 @@ extension _AudioControllerLocalPlayback on AudioController {
 
   Future<void> _playLocalPlayer() async {
     _autoplayBlocked = false;
+    final generation = _loadGeneration;
     try {
       await _player.play();
     } catch (e) {
+      if (generation != _loadGeneration) return;
       if (kIsWeb && _isAutoplayPolicyError(e)) {
         try {
           await _player.pause();
@@ -230,7 +232,13 @@ extension _AudioControllerLocalPlayback on AudioController {
         notifyListeners();
         return;
       }
-      rethrow;
+      final track = _localCurrentTrack;
+      if (track != null) {
+        _isPlaying = false;
+        _isLoading = false;
+        _errorMessage = 'Could not play "${track.title}": $e';
+        notifyListeners();
+      }
     }
   }
 

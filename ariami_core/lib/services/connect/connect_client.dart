@@ -109,6 +109,7 @@ class AriamiConnectClient {
   Timer? _pingTimer;
   Timer? _welcomeTimer;
   Timer? _livenessTimer;
+  Timer? _probeTimer;
   Timer? _backoffResetTimer;
   Timer? _progressPublishTimer;
   Future<void>? _refreshFuture;
@@ -177,6 +178,7 @@ class AriamiConnectClient {
 
   bool get isThisDeviceActive => activeDeviceId == deviceId;
   bool get hasPendingLocalTakeover => _takeoverRequested;
+  bool get isReconnectSuppressed => _reconnectSuppressed;
   int get pendingCommandCount => _pendingCommands.length;
   int get negotiatedProtocolVersion => _hubProtocolVersion;
   AriamiConnectDevice? get activeDevice {
@@ -302,6 +304,8 @@ class AriamiConnectClient {
   void _handleRawMessage(WebSocketChannel source, dynamic raw) {
     if (!identical(_channel, source)) return;
     _receivedInboundOnCurrentConnection = true;
+    _probeTimer?.cancel();
+    _probeTimer = null;
     _armLivenessWatchdog(source);
     try {
       if (!isConnectRawMessageWithinLimit(raw)) {
@@ -396,6 +400,7 @@ class AriamiConnectClient {
         case AriamiConnectMessageType.transfer:
           await _runTransfer(data);
         case AriamiConnectMessageType.error:
+          _awaitingQueueFingerprint = null;
           errorCode = data['code'] as String? ?? 'CONNECT_ERROR';
           errorMessage = data['message'] as String? ?? 'Ariami Connect error';
           onChanged?.call();
@@ -1250,6 +1255,7 @@ class AriamiConnectClient {
     );
     _pendingCommands[commandId] = pending;
     _dispatchCommand(commandId, pending);
+    if (!isConnected) probeConnection();
   }
 
   String _newCommandId() {
@@ -1318,8 +1324,42 @@ class AriamiConnectClient {
     });
   }
 
+  /// Sends an immediate ping and replaces the socket if no inbound traffic
+  /// arrives within [timeout]. Safe even on the active playback owner because a
+  /// healthy socket answers with pong and stays untouched.
+  void probeConnection({Duration timeout = const Duration(seconds: 5)}) {
+    if (_closedByUser || _reconnectSuppressed || _baseUrl == null) return;
+    if (!isConnected) {
+      if (!_connecting) {
+        _reconnectAttempt = 0;
+        _reconnectTimer?.cancel();
+        _reconnectTimer = null;
+        unawaited(_open());
+      }
+      return;
+    }
+    final channel = _channel;
+    if (channel == null || (_probeTimer?.isActive ?? false)) return;
+    _probeTimer = timerFactory(timeout, () {
+      _probeTimer = null;
+      if (!identical(_channel, channel) ||
+          !isConnected ||
+          _closedByUser ||
+          _reconnectSuppressed) {
+        return;
+      }
+      _log('No Connect probe response within ${timeout.inSeconds}s; '
+          'replacing the socket');
+      unawaited(refreshState());
+    });
+    _send(PingMessage());
+  }
+
   Future<void> _refreshState() async {
     if (_closedByUser || _reconnectSuppressed || _baseUrl == null) return;
+    _reconnectAttempt = 0;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     if (_connecting) return;
     if (!isConnected) {
       await _open();
@@ -1330,14 +1370,15 @@ class AriamiConnectClient {
       await _restorePreparedTransfer();
     }
 
-    _reconnectTimer?.cancel();
     _pingTimer?.cancel();
     _welcomeTimer?.cancel();
     _livenessTimer?.cancel();
+    _probeTimer?.cancel();
     _backoffResetTimer?.cancel();
     _pingTimer = null;
     _welcomeTimer = null;
     _livenessTimer = null;
+    _probeTimer = null;
     _backoffResetTimer = null;
     _isWelcomed = false;
     _sessionReady = false;
@@ -1490,6 +1531,7 @@ class AriamiConnectClient {
         'COMMAND_RETRY_EXHAUSTED',
         'The playback device did not acknowledge that command.',
       );
+      probeConnection();
     });
   }
 
@@ -1523,10 +1565,12 @@ class AriamiConnectClient {
     _pingTimer?.cancel();
     _welcomeTimer?.cancel();
     _livenessTimer?.cancel();
+    _probeTimer?.cancel();
     _backoffResetTimer?.cancel();
     _pingTimer = null;
     _welcomeTimer = null;
     _livenessTimer = null;
+    _probeTimer = null;
     _backoffResetTimer = null;
     final subscription = _subscription;
     _subscription = null;
@@ -1593,6 +1637,7 @@ class AriamiConnectClient {
     _pingTimer?.cancel();
     _welcomeTimer?.cancel();
     _livenessTimer?.cancel();
+    _probeTimer?.cancel();
     _backoffResetTimer?.cancel();
     _progressPublishTimer?.cancel();
     for (final pending in _pendingCommands.values) {

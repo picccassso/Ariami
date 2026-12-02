@@ -160,6 +160,7 @@ class AriamiConnectController extends ChangeNotifier {
   void transferTo(String deviceId) => _client?.transferTo(deviceId);
   void sendCommand(String command, [Map<String, dynamic>? arguments]) =>
       _client?.sendCommand(command, arguments);
+  void probeConnection() => _client?.probeConnection();
 
   /// Renames this computer across the account: the server persists the name
   /// and pushes the updated device list to every Ariami Connect client.

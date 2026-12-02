@@ -1491,6 +1491,52 @@ void main() {
 
       expect(pauseCalls, 1);
     });
+
+    test('probeConnection replaces a silent socket and error unwedges queue',
+        () async {
+      final clock = _FakeTimerClock();
+      final first = _FakeWebSocketChannel();
+      final second = _FakeWebSocketChannel();
+      final factory =
+          _SocketFactory(clock, <_FakeWebSocketChannel>[first, second]);
+      final client = _client(factory, clock);
+      addTearDown(client.dispose);
+      await client.connect(baseUrl: 'http://ariami.test');
+      first.serverMessage(AriamiConnectMessageType.welcome, <String, dynamic>{
+        ..._authority(epoch: 1, owner: 'fault-client'),
+        'protocolVersion': 3,
+        'queueCounter': 0,
+      });
+      await _pumpTwice();
+
+      client.publishState();
+      first.serverMessage(AriamiConnectMessageType.error, <String, dynamic>{
+        'code': 'INVALID_QUEUE',
+        'message': 'Rejected queue',
+      });
+      await _pumpTwice();
+      final queuesBefore = first.sentMessages
+          .where((m) => m.type == AriamiConnectMessageType.queue)
+          .length;
+      client.publishState();
+      expect(
+        first.sentMessages
+            .where((m) => m.type == AriamiConnectMessageType.queue)
+            .length,
+        greaterThan(queuesBefore),
+      );
+
+      client.probeConnection(timeout: const Duration(seconds: 5));
+      first.serverMessage(WsMessageType.pong, const <String, dynamic>{});
+      clock.elapse(const Duration(seconds: 5));
+      await _pumpTwice();
+      expect(factory.openedAt, hasLength(1));
+
+      client.probeConnection(timeout: const Duration(seconds: 5));
+      clock.elapse(const Duration(seconds: 5));
+      await _pumpTwice();
+      expect(factory.openedAt, hasLength(2));
+    });
   });
 }
 

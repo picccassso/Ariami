@@ -111,6 +111,7 @@ class _PlayerRootState extends State<PlayerRoot> {
     PaintingBinding.instance.imageCache.maximumSize = 2000;
     PaintingBinding.instance.imageCache.maximumSizeBytes = 64 << 20;
     _connection.addListener(_onConnectionChanged);
+    _connection.onWakeFromSleep = _connect.probeConnection;
     _library.addListener(_onLibraryChanged);
     _audio.addListener(_onAudioChanged);
     _mediaControls.start(_audio, backend: host.mediaControlsBackend);

@@ -126,6 +126,9 @@ class ConnectionController extends ChangeNotifier {
   Timer? _wakeWatchTimer;
   DateTime _lastWakeWatchTick = DateTime.now();
 
+  /// Invoked when a wall-clock jump signals the machine just woke from sleep.
+  void Function()? onWakeFromSleep;
+
   /// Upper bound for one reconnect attempt. Every network call inside has its
   /// own timeout, but a hung await (e.g. a keychain write right after wake)
   /// must never leave the in-flight flag set, or no retry would ever run again.
@@ -959,6 +962,7 @@ class ConnectionController extends ChangeNotifier {
       _lastWakeWatchTick = now;
       if (!slept) return;
       debugPrint('[Connection] Woke from sleep (stage: $_stage)');
+      onWakeFromSleep?.call();
       if (_stage == ConnectionStage.connected) {
         unawaited(_checkConnectivity());
       } else {
