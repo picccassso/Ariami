@@ -421,6 +421,105 @@ extension _ListeningStatsQueries on ListeningStatsStore {
     }
     return result;
   }
+
+  WrappedYearsSummary _getAvailableWrappedYears(
+    String userId, {
+    required bool includeImported,
+  }) {
+    final hasSpotifyImport = _db.select(
+      'SELECT 1 FROM listening_events '
+      "WHERE user_id = ? AND event_id GLOB 'spotify:*' LIMIT 1",
+      [userId],
+    ).isNotEmpty;
+
+    final importFilter =
+        includeImported ? '' : " AND event_id NOT GLOB 'spotify:*'";
+    final rows = _db.select('''
+      SELECT
+        CAST(STRFTIME('%Y', (occurred_at / 1000) + (tz_offset_min * 60), 'unixepoch') AS INTEGER) AS yr,
+        SUM(plays) AS plays
+      FROM listening_events
+      WHERE user_id = ?
+        AND event_id NOT LIKE 'baseline:%'
+        $importFilter
+      GROUP BY yr
+      HAVING SUM(plays) > 0
+      ORDER BY yr DESC
+    ''', [userId]);
+
+    final nowYear = DateTime.now().year;
+    final availableYears = <int>[];
+    var currentYearPlays = 0;
+    var allTimePlays = 0;
+    for (final row in rows) {
+      final yr = row['yr'] as int?;
+      final plays = row['plays'] as int? ?? 0;
+      if (yr == null || yr < 1970 || yr > 2100) continue;
+      availableYears.add(yr);
+      allTimePlays += plays;
+      if (yr == nowYear) currentYearPlays = plays;
+    }
+
+    return WrappedYearsSummary(
+      availableYears: availableYears,
+      currentYear: nowYear,
+      currentYearPlays: currentYearPlays,
+      allTimePlays: allTimePlays,
+      hasSpotifyImport: hasSpotifyImport,
+    );
+  }
+
+  List<ListeningEvent> _getEventsForWrapped(
+    String userId, {
+    String? fromDay,
+    String? toDay,
+    required bool includeImported,
+  }) {
+    final where = <String>[
+      'user_id = ?',
+      "event_id NOT LIKE 'baseline:%'",
+      if (!includeImported) "event_id NOT GLOB 'spotify:*'",
+    ];
+    final args = <Object?>[userId];
+    if (fromDay != null && toDay != null) {
+      where.add(
+        "DATE((occurred_at / 1000) + (tz_offset_min * 60), 'unixepoch') BETWEEN ? AND ?",
+      );
+      args
+        ..add(fromDay)
+        ..add(toDay);
+    }
+
+    final rows = _db.select('''
+      SELECT event_id, song_id, play_id, listened_ms, plays,
+             occurred_at, tz_offset_min, song_title, song_artist,
+             album_id, album, album_artist, source_kind, playlist_id, client_kind
+      FROM listening_events
+      WHERE ${where.join(' AND ')}
+      ORDER BY occurred_at ASC
+    ''', args);
+
+    return [
+      for (final row in rows)
+        ListeningEvent(
+          eventId: row['event_id'] as String,
+          songId: row['song_id'] as String,
+          playId: row['play_id'] as String?,
+          listenedMs: row['listened_ms'] as int? ?? 0,
+          plays: row['plays'] as int? ?? 0,
+          occurredAtMs: row['occurred_at'] as int? ?? 0,
+          tzOffsetMinutes: row['tz_offset_min'] as int? ?? 0,
+          songTitle: row['song_title'] as String?,
+          songArtist: row['song_artist'] as String?,
+          albumId: row['album_id'] as String?,
+          album: row['album'] as String?,
+          albumArtist: row['album_artist'] as String?,
+          sourceKind: row['source_kind'] as String?,
+          playlistId: row['playlist_id'] as String?,
+          clientKind: row['client_kind'] as String?,
+        ),
+    ];
+  }
 }
 
 ListeningAlbumRollup _statsAlbumRollup(

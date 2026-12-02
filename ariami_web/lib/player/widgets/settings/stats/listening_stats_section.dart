@@ -23,6 +23,7 @@ import 'widgets/stats_overview.dart';
 import 'widgets/stats_period_selector.dart';
 import 'widgets/stats_share_card.dart';
 import 'widgets/stats_share_dialog.dart';
+import 'wrapped/wrapped_entry_banner.dart';
 
 class ListeningStatsSection extends StatefulWidget {
   const ListeningStatsSection({super.key});
@@ -498,7 +499,8 @@ class _ListeningStatsSectionState extends State<ListeningStatsSection> {
                   ),
                 ],
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 20),
+              const WrappedEntryBanner(),
               StatsOverview(
                 category: _category,
                 stats: stats,

@@ -1,6 +1,7 @@
 import 'package:ariami_core/models/library_curation.dart';
 import 'package:ariami_core/models/music_availability.dart';
 import 'package:ariami_core/models/lyrics_models.dart';
+import 'package:ariami_core/models/wrapped_models.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:ariami_core/services/recommendations/music_discovery_api_key_config.dart';
@@ -323,6 +324,42 @@ class ApiClient {
 
   Future<Map<String, dynamic>> postListeningReset() async {
     return _post('/v2/listening/reset', {});
+  }
+
+  Future<WrappedYearsSummary?> getWrappedYears({
+    bool includeImported = true,
+  }) async {
+    try {
+      final endpoint = _buildEndpointWithQuery(
+        '/v2/listening/wrapped/years',
+        <String, String?>{'includeImported': '$includeImported'},
+      );
+      return WrappedYearsSummary.fromJson(await _get(endpoint));
+    } catch (e) {
+      if (e.toString().contains('404')) return null;
+      rethrow;
+    }
+  }
+
+  Future<WrappedReport?> getWrappedReport({
+    WrappedScope scope = WrappedScope.year,
+    int? year,
+    bool includeImported = true,
+  }) async {
+    try {
+      final endpoint = _buildEndpointWithQuery(
+        '/v2/listening/wrapped',
+        <String, String?>{
+          'scope': scope.wire,
+          if (scope == WrappedScope.year && year != null) 'year': '$year',
+          'includeImported': '$includeImported',
+        },
+      );
+      return WrappedReport.fromJson(await _get(endpoint));
+    } catch (e) {
+      if (e.toString().contains('404')) return null;
+      rethrow;
+    }
   }
 
   Future<List<Map<String, dynamic>>> getPins() async {

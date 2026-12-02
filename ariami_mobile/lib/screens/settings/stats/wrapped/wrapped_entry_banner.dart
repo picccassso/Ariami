@@ -1,0 +1,342 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:ariami_core/models/wrapped_models.dart';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../../../services/api/connection_service.dart';
+import 'wrapped_palettes.dart';
+import 'wrapped_story_screen.dart';
+
+class WrappedEntryBanner extends StatefulWidget {
+  const WrappedEntryBanner({
+    super.key,
+    this.seasonalOnly = false,
+  });
+
+  final bool seasonalOnly;
+
+  @override
+  State<WrappedEntryBanner> createState() => _WrappedEntryBannerState();
+}
+
+class _WrappedEntryBannerState extends State<WrappedEntryBanner>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  WrappedYearsSummary? _years;
+  bool _loaded = false;
+  bool _dismissed = false;
+
+  String get _dismissKey =>
+      'wrapped_home_banner_dismissed_${DateTime.now().year}';
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 9),
+    );
+    unawaited(_load());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disableMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (disableMotion) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      unawaited(_controller.repeat());
+    }
+  }
+
+  Future<void> _load() async {
+    if (widget.seasonalOnly) {
+      if (!isWrappedSeasonNow()) {
+        if (mounted) setState(() => _loaded = true);
+        return;
+      }
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(_dismissKey) ?? false) {
+        if (mounted) {
+          setState(() {
+            _dismissed = true;
+            _loaded = true;
+          });
+        }
+        return;
+      }
+    }
+
+    final client = ConnectionService().apiClient;
+    if (client == null || !ConnectionService().isConnected) {
+      if (mounted) setState(() => _loaded = true);
+      return;
+    }
+    try {
+      final summary = await client.getWrappedYears();
+      if (!mounted) return;
+      setState(() {
+        _years = summary;
+        _loaded = true;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loaded = true);
+    }
+  }
+
+  Future<void> _dismiss() async {
+    setState(() => _dismissed = true);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_dismissKey, true);
+  }
+
+  void _openWrapped() {
+    final years = _years;
+    if (years == null) return;
+    final initialYear = years.availableYears.isNotEmpty
+        ? years.availableYears.first
+        : years.currentYear;
+    unawaited(
+      openAriamiWrapped(
+        context: context,
+        yearsSummary: years,
+        initialScope: years.availableYears.isNotEmpty
+            ? WrappedScope.year
+            : WrappedScope.allTime,
+        initialYear: initialYear,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded || _dismissed) return const SizedBox.shrink();
+    final years = _years;
+    if (years == null) return const SizedBox.shrink();
+    if (widget.seasonalOnly && !years.hasAnyEligible) {
+      return const SizedBox.shrink();
+    }
+
+    final displayYear = years.availableYears.isNotEmpty
+        ? years.availableYears.first
+        : years.currentYear;
+    final isCurrentYear = displayYear == years.currentYear;
+    final subtitle = years.hasAnyEligible
+        ? 'Genre DNA, musical seasons, 24h taste clock & era time machine.'
+        : 'Play ${math.max(1, years.minPlaysThreshold - years.currentYearPlays)} more tracks to unlock $displayYear Wrapped.';
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        widget.seasonalOnly ? 12 : 8,
+        16,
+        widget.seasonalOnly ? 8 : 10,
+      ),
+      child: GestureDetector(
+        onTap: _openWrapped,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFFD92B1C).withValues(alpha: 0.28),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, child) => CustomPaint(
+              painter: _MobileFestivalBannerPainter(_controller.value),
+              child: child,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD6FF3F),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          isCurrentYear && !isWrappedSeasonNow()
+                              ? 'LIVE YEAR IN PROGRESS'
+                              : 'ARIAMI WRAPPED',
+                          style: WrappedType.heading(
+                            10.5,
+                            color: const Color(0xFF14160A),
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      if (widget.seasonalOnly)
+                        GestureDetector(
+                          onTap: _dismiss,
+                          child: const Padding(
+                            padding: EdgeInsets.all(2),
+                            child: Icon(
+                              Icons.close_rounded,
+                              size: 18,
+                              color: Color(0xCCFFFFFF),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '$displayYear GENRE & ERA DNA',
+                              style: WrappedType.poster(
+                                32,
+                                color: const Color(0xFFFFFAF2),
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              subtitle,
+                              style: WrappedType.body(
+                                12.5,
+                                color: const Color(0xFFFFF2E2)
+                                    .withValues(alpha: 0.92),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD6FF3F),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              years.hasAnyEligible ? 'OPEN' : 'VIEW',
+                              style: WrappedType.heading(
+                                13,
+                                color: const Color(0xFF14160A),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            const Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 15,
+                              color: Color(0xFF14160A),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileFestivalBannerPainter extends CustomPainter {
+  _MobileFestivalBannerPainter(this.progress);
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final phase = progress * math.pi * 2;
+
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment(-1 + 0.35 * math.sin(phase), -1),
+          end: Alignment(1, 1 + 0.3 * math.cos(phase)),
+          colors: const [
+            Color(0xFF1A0724),
+            Color(0xFF7B19C7),
+            Color(0xFFD92B1C),
+          ],
+        ).createShader(rect),
+    );
+
+    final ribbon = Path()
+      ..moveTo(size.width * (0.55 + 0.08 * math.sin(phase)), 0)
+      ..lineTo(size.width * (0.82 + 0.06 * math.cos(phase)), 0)
+      ..lineTo(size.width * (0.66 + 0.06 * math.sin(phase)), size.height)
+      ..lineTo(size.width * (0.38 + 0.08 * math.cos(phase)), size.height)
+      ..close();
+    canvas.drawPath(
+      ribbon,
+      Paint()..color = const Color(0xFFFF5C8A).withValues(alpha: 0.34),
+    );
+
+    final orb = Offset(
+      size.width * (0.16 + 0.1 * math.cos(phase)),
+      size.height * (0.25 + 0.2 * math.sin(phase)),
+    );
+    canvas.drawCircle(
+      orb,
+      size.height * 0.7,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            const Color(0xFF4CF4FF).withValues(alpha: 0.28),
+            Colors.transparent,
+          ],
+        ).createShader(Rect.fromCircle(center: orb, radius: size.height * 0.7)),
+    );
+
+    final sweepX = ((progress * 1.6) % 1.6 - 0.3) * size.width;
+    final shimmerRect = Rect.fromLTWH(sweepX - 60, 0, 120, size.height);
+    canvas.drawRect(
+      shimmerRect,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [
+            Colors.transparent,
+            Colors.white.withValues(alpha: 0.11),
+            Colors.transparent,
+          ],
+        ).createShader(shimmerRect),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _MobileFestivalBannerPainter old) =>
+      old.progress != progress;
+}

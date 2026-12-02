@@ -17,6 +17,7 @@ import 'mixed_section.dart';
 import 'playlists_section.dart';
 import 'section_header.dart';
 import 'songs_section.dart';
+import '../../../settings/stats/wrapped/wrapped_entry_banner.dart';
 
 class LibraryBody extends StatelessWidget {
   final LibraryState state;
@@ -202,6 +203,10 @@ class LibraryBody extends StatelessWidget {
       if (state.syncWarningMessage != null)
         SliverToBoxAdapter(
           child: _SyncWarningBanner(message: state.syncWarningMessage!),
+        ),
+      if (!isOffline && !state.isOfflineMode)
+        const SliverToBoxAdapter(
+          child: WrappedEntryBanner(seasonalOnly: true),
         ),
     ];
   }

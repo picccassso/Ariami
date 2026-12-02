@@ -25,6 +25,7 @@ import 'playing_indicator.dart';
 import 'playlist_artwork.dart';
 import 'record_tile.dart';
 import 'scroll_rail.dart';
+import 'settings/stats/wrapped/wrapped_entry_banner.dart';
 
 /// Home view: what's playing, recents/pinned rails, capped playlists and an album
 /// shelf that links out to the full [AlbumsView].
@@ -50,6 +51,7 @@ class BrowseView extends StatelessWidget {
       children: [
         const HomeNowPlaying(),
         const SizedBox(height: 44),
+        const WrappedEntryBanner(seasonalOnly: true),
         const JumpBackInRow(),
         const _PinnedShelf(),
         const HomeMostPlayed(),

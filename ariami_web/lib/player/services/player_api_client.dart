@@ -8,6 +8,7 @@ import 'dart:convert';
 
 import 'package:ariami_core/models/listening_stats_models.dart'
     show SpotifyImportStatus;
+import 'package:ariami_core/models/wrapped_models.dart';
 import 'package:ariami_core/services/recommendations/music_discovery_api_key_config.dart';
 import 'package:ariami_core/services/recommendations/music_recommendation_models.dart';
 import 'package:flutter/foundation.dart';
@@ -701,6 +702,38 @@ class PlayerApiClient {
       return SpotifyImportStatus.fromJson(
         await _getJson('/v2/listening/import-status'),
       );
+    } on PlayerApiException catch (e) {
+      if (e.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  Future<WrappedYearsSummary?> getWrappedYears({
+    bool includeImported = true,
+  }) async {
+    try {
+      final json = await _getJson('/v2/listening/wrapped/years', {
+        'includeImported': '$includeImported',
+      });
+      return WrappedYearsSummary.fromJson(json);
+    } on PlayerApiException catch (e) {
+      if (e.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
+  Future<WrappedReport?> getWrappedReport({
+    WrappedScope scope = WrappedScope.year,
+    int? year,
+    bool includeImported = true,
+  }) async {
+    try {
+      final json = await _getJson('/v2/listening/wrapped', {
+        'scope': scope.wire,
+        if (scope == WrappedScope.year && year != null) 'year': '$year',
+        'includeImported': '$includeImported',
+      });
+      return WrappedReport.fromJson(json);
     } on PlayerApiException catch (e) {
       if (e.statusCode == 404) return null;
       rethrow;

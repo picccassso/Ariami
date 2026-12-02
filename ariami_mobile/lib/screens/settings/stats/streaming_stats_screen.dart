@@ -21,6 +21,7 @@ import '../../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import 'overview_metrics.dart';
 import 'playtime_format.dart';
 import 'widgets/widgets.dart';
+import 'wrapped/wrapped_entry_banner.dart';
 
 /// Screen displaying streaming statistics and listening data.
 ///
@@ -492,6 +493,7 @@ class _StreamingStatsScreenState extends State<StreamingStatsScreen>
             },
             child: Column(
               children: [
+                const WrappedEntryBanner(),
                 _buildOverviewCard(),
 
                 Expanded(

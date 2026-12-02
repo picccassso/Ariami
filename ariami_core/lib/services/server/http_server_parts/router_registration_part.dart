@@ -248,6 +248,16 @@ extension AriamiHttpServerRouterMethods on AriamiHttpServer {
       (Request request) =>
           _handleProtectedV2Request(request, _handleListeningResetPost),
     );
+    router.get(
+      '/api/v2/listening/wrapped/years',
+      (Request request) =>
+          _handleProtectedV2Request(request, _handleListeningWrappedYearsGet),
+    );
+    router.get(
+      '/api/v2/listening/wrapped',
+      (Request request) =>
+          _handleProtectedV2Request(request, _handleListeningWrappedGet),
+    );
   }
 
   void _registerSetupAndStatsRoutes(Router router) {

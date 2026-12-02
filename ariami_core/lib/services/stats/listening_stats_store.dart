@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:ariami_core/models/listening_stats_models.dart';
+import 'package:ariami_core/models/wrapped_models.dart';
 import 'package:ariami_core/services/stats/credited_artist_splitter.dart';
 import 'package:ariami_core/services/stats/song_rollup_merger.dart';
 import 'package:ariami_core/services/stats/stats_local_day.dart';
@@ -146,6 +147,25 @@ class ListeningStatsStore {
   /// they last landed and the span of history they cover.
   SpotifyImportStatus getSpotifyImportStatus(String userId) =>
       _getSpotifyImportStatus(userId);
+
+  WrappedYearsSummary getAvailableWrappedYears(
+    String userId, {
+    bool includeImported = true,
+  }) =>
+      _getAvailableWrappedYears(userId, includeImported: includeImported);
+
+  List<ListeningEvent> getEventsForWrapped(
+    String userId, {
+    String? fromDay,
+    String? toDay,
+    bool includeImported = true,
+  }) =>
+      _getEventsForWrapped(
+        userId,
+        fromDay: fromDay,
+        toDay: toDay,
+        includeImported: includeImported,
+      );
 
   void resetUser(String userId) => _resetUser(userId);
 

@@ -181,6 +181,7 @@ extension AriamiHttpServerListeningStatsMethods on AriamiHttpServer {
     // Wake the account's other online clients so their stats views refresh in
     // real time. The uploading device already knows.
     if (result.accepted > 0) {
+      _invalidateWrappedCache(session.userId);
       _connectHub.sendToUser(
         session.userId,
         WsMessage(
@@ -434,6 +435,7 @@ extension AriamiHttpServerListeningStatsMethods on AriamiHttpServer {
           'Unknown source "${data['source']}"; supported: "spotify"');
     }
 
+    _invalidateWrappedCache(session.userId);
     _connectHub.sendToUser(
       session.userId,
       WsMessage(
@@ -444,5 +446,182 @@ extension AriamiHttpServerListeningStatsMethods on AriamiHttpServer {
     );
 
     return _jsonOk({'success': true, if (deleted != null) 'deleted': deleted});
+  }
+
+  static const int _wrappedCacheTtlMs = 5 * 60 * 1000;
+
+  void _invalidateWrappedCache(String userId) {
+    final prefix = '$userId|';
+    _wrappedCache.removeWhere((key, _) => key.startsWith(prefix));
+  }
+
+  /// GET /api/v2/listening/wrapped/years?includeImported=true|false
+  Future<Response> _handleListeningWrappedYearsGet(Request request) async {
+    final session = request.context['session'] as Session?;
+    if (session == null) return _authRequiredResponse();
+    final store = _statsStoreIfReady;
+    if (store == null) return _statsUnavailable();
+
+    final includeImported =
+        request.url.queryParameters['includeImported'] != 'false';
+    final summary = store.getAvailableWrappedYears(
+      session.userId,
+      includeImported: includeImported,
+    );
+    return _jsonOk(summary.toJson());
+  }
+
+  /// GET /api/v2/listening/wrapped?scope=year|all_time&year=YYYY&includeImported=true|false
+  Future<Response> _handleListeningWrappedGet(Request request) async {
+    final session = request.context['session'] as Session?;
+    if (session == null) return _authRequiredResponse();
+    final store = _statsStoreIfReady;
+    if (store == null) return _statsUnavailable();
+
+    final rawScope = request.url.queryParameters['scope'] ?? 'year';
+    if (rawScope != 'year' && rawScope != 'all_time') {
+      return _invalidParam('scope must be "year" or "all_time"');
+    }
+    final scope = WrappedScope.fromWire(rawScope);
+    final includeImported =
+        request.url.queryParameters['includeImported'] != 'false';
+
+    int? year;
+    if (scope == WrappedScope.year) {
+      final rawYear = request.url.queryParameters['year'];
+      year = rawYear == null ? DateTime.now().year : int.tryParse(rawYear);
+      if (year == null || year < 1970 || year > 2100) {
+        return _invalidParam('year must be a 4-digit calendar year');
+      }
+    }
+
+    final cacheKey = '${session.userId}|${scope.wire}|${year ?? 'all'}|$includeImported';
+    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final cached = _wrappedCache[cacheKey];
+    if (cached != null && (nowMs - cached.cachedAtMs) < _wrappedCacheTtlMs) {
+      return _jsonOk(cached.payload);
+    }
+
+    final fromDay = scope == WrappedScope.year ? '$year-01-01' : null;
+    final toDay = scope == WrappedScope.year ? '$year-12-31' : null;
+    final events = store.getEventsForWrapped(
+      session.userId,
+      fromDay: fromDay,
+      toDay: toDay,
+      includeImported: includeImported,
+    );
+    final hasSpotifyImport =
+        store.getSpotifyImportStatus(session.userId).hasImport;
+    final trackMeta = _buildWrappedTrackMeta();
+    final calculator = WrappedCalculator();
+
+    WrappedPreviousBaseline? previousBaseline;
+    if (scope == WrappedScope.year && year != null) {
+      final prevYear = year - 1;
+      final prevEvents = store.getEventsForWrapped(
+        session.userId,
+        fromDay: '$prevYear-01-01',
+        toDay: '$prevYear-12-31',
+        includeImported: includeImported,
+      );
+      if (prevEvents.isNotEmpty) {
+        previousBaseline = calculator.buildBaseline(
+          events: prevEvents,
+          trackMetaById: trackMeta,
+          includeImported: includeImported,
+        );
+      }
+    }
+
+    final report = calculator.compute(
+      events: events,
+      trackMetaById: trackMeta,
+      scope: scope,
+      year: year,
+      includeImported: includeImported,
+      hasSpotifyImport: hasSpotifyImport,
+      previousBaseline: previousBaseline,
+      nowMs: nowMs,
+    );
+    final payload = report.toJson();
+    _wrappedCache[cacheKey] = (cachedAtMs: nowMs, payload: payload);
+    return _jsonOk(payload);
+  }
+
+  Map<String, WrappedTrackMeta> _buildWrappedTrackMeta() {
+    final result = <String, WrappedTrackMeta>{};
+    final repository = _libraryManager.createCatalogRepository();
+    if (repository != null) {
+      final songs = repository.listSongsPage(limit: 1 << 30).items;
+      final albums = repository.listAlbumsPage(limit: 1 << 30).items;
+      final albumById = {for (final album in albums) album.id: album};
+      final trackCounts = <String, int>{};
+      for (final song in songs) {
+        final albumId = song.albumId;
+        if (albumId != null && albumId.isNotEmpty) {
+          trackCounts.update(albumId, (v) => v + 1, ifAbsent: () => 1);
+        }
+      }
+      final genreIndex = LibraryGenreIndex.build(
+        songs.map((s) => LibraryGenreSource(albumId: s.albumId, genre: s.genre)),
+      );
+      for (final song in songs) {
+        final album = song.albumId == null ? null : albumById[song.albumId!];
+        final rawGenre = song.genre?.trim().isNotEmpty == true
+            ? song.genre
+            : (song.albumId == null
+                ? null
+                : genreIndex.albumGenres[song.albumId!]?.firstOrNull);
+        result[song.id] = WrappedTrackMeta(
+          genre: rawGenre,
+          albumId: song.albumId,
+          albumTitle: album?.title,
+          albumYear: album?.year,
+          albumTrackCount:
+              song.albumId == null ? 0 : (trackCounts[song.albumId!] ?? 0),
+          isPlayable: true,
+        );
+      }
+      return result;
+    }
+
+    final library = _libraryManager.library;
+    if (library == null) return result;
+    for (final album in library.albums.values) {
+      final albumGenres = <String, int>{};
+      for (final song in album.songs) {
+        for (final tag in musicGenreTags(song.genre)) {
+          albumGenres.update(tag, (v) => v + 1, ifAbsent: () => 1);
+        }
+      }
+      String? fallbackGenre;
+      var best = 0;
+      for (final e in albumGenres.entries) {
+        if (e.value > best) {
+          best = e.value;
+          fallbackGenre = e.key;
+        }
+      }
+      for (final song in album.songs) {
+        final id = generateSongId(song.filePath);
+        result[id] = WrappedTrackMeta(
+          genre: song.genre?.trim().isNotEmpty == true ? song.genre : fallbackGenre,
+          albumId: album.id,
+          albumTitle: album.title,
+          albumYear: song.year ?? album.year,
+          albumTrackCount: album.songs.length,
+          isPlayable: true,
+        );
+      }
+    }
+    for (final song in library.standaloneSongs) {
+      final id = generateSongId(song.filePath);
+      result[id] = WrappedTrackMeta(
+        genre: song.genre,
+        albumYear: song.year,
+        isPlayable: true,
+      );
+    }
+    return result;
   }
 }

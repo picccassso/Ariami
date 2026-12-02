@@ -55,7 +55,11 @@ import 'package:ariami_core/app_version.dart';
 import 'package:ariami_core/services/setup/music_folder_path_helper.dart';
 import 'package:ariami_core/services/reset/reset_service.dart' show ResetScope;
 import 'package:ariami_core/models/listening_stats_models.dart';
+import 'package:ariami_core/models/wrapped_models.dart';
+import 'package:ariami_core/services/library/album_identity.dart';
+import 'package:ariami_core/services/library/library_genre_index.dart';
 import 'package:ariami_core/services/stats/listening_stats_store.dart';
+import 'package:ariami_core/services/stats/wrapped/wrapped_calculator.dart';
 import 'package:ariami_core/models/hidden_item.dart';
 import 'package:ariami_core/models/library_curation.dart';
 import 'package:ariami_core/models/pinned_item.dart';
@@ -164,6 +168,8 @@ class AriamiHttpServer {
   /// [initializeAuth] next to the auth stores; stays open for the process
   /// lifetime so server restarts within one run don't churn the database.
   ListeningStatsStore? _listeningStatsStore;
+  final Map<String, ({int cachedAtMs, Map<String, dynamic> payload})>
+      _wrappedCache = {};
 
   /// Account-scoped album/playlist shortcuts. This database is deliberately
   /// separate from the catalog so a library rescan cannot remove user data.
