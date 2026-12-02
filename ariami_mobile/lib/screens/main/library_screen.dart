@@ -524,31 +524,40 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       const Text('Library'),
                       if (isOffline) ...[
                         const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurface
-                                .withValues(alpha: 0.08),
+                        Tooltip(
+                          message: 'Tap to reconnect',
+                          child: InkWell(
+                            onTap: _handleLibraryRefresh,
                             borderRadius:
                                 BorderRadius.circular(AppTheme.tileRadius),
-                            border: Border.all(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurface
-                                  .withValues(alpha: 0.16),
-                              width: 1,
-                            ),
-                          ),
-                          child: Text(
-                            'Offline',
-                            style: TextStyle(
-                              fontFamily: AppTheme.bodyFamily,
-                              fontSize: 10,
-                              color: Theme.of(context).colorScheme.onSurface,
-                              fontWeight: FontWeight.w600,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurface
+                                    .withValues(alpha: 0.08),
+                                borderRadius:
+                                    BorderRadius.circular(AppTheme.tileRadius),
+                                border: Border.all(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface
+                                      .withValues(alpha: 0.16),
+                                  width: 1,
+                                ),
+                              ),
+                              child: Text(
+                                'Offline',
+                                style: TextStyle(
+                                  fontFamily: AppTheme.bodyFamily,
+                                  fontSize: 10,
+                                  color:
+                                      Theme.of(context).colorScheme.onSurface,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
                             ),
                           ),
                         ),

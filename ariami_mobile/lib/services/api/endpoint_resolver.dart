@@ -102,7 +102,7 @@ class EndpointResolver {
       final socket = await Socket.connect(
         host,
         port,
-        timeout: const Duration(milliseconds: 500),
+        timeout: const Duration(milliseconds: 800),
       );
       await socket.close();
       return true;

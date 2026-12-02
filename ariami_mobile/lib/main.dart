@@ -332,6 +332,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     });
   }
 
+  bool _hasNetworkConnectivity(List<ConnectivityResult> results) =>
+      results.any((result) =>
+          result == ConnectivityResult.wifi ||
+          result == ConnectivityResult.mobile ||
+          result == ConnectivityResult.ethernet ||
+          result == ConnectivityResult.vpn);
+
   Future<void> _attemptResumeReconnect() async {
     if (_isLoading) {
       return;
@@ -342,16 +349,22 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     }
 
     final connectivityResults = await Connectivity().checkConnectivity();
-    final hasNetwork = connectivityResults.any((result) =>
-        result == ConnectivityResult.wifi ||
-        result == ConnectivityResult.mobile ||
-        result == ConnectivityResult.ethernet);
+    final hasNetwork = _hasNetworkConnectivity(connectivityResults);
 
     if (!hasNetwork) {
+      _connectionService.ensureReconnectLoopRunning();
       return;
     }
 
     if (_connectionService.isConnected) {
+      if (_offlineService.isOfflineModeEnabled) {
+        await _offlineService.notifyConnectionRestored();
+      }
+      unawaited(
+        _connectionService.verifyConnectionNow(
+          timeout: const Duration(seconds: 4),
+        ),
+      );
       return;
     }
 
@@ -365,6 +378,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     print('App resumed while disconnected - attempting immediate reconnect...');
     final restored = await _connectionService.tryRestoreConnection();
     if (!restored) {
+      _connectionService.ensureReconnectLoopRunning(resetBackoff: true);
       print(
         'Immediate reconnect on resume failed; automatic retries remain active',
       );
@@ -413,20 +427,22 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
   void _handleNetworkChange(List<ConnectivityResult> results) {
-    final hasNetwork = results.any((result) =>
-        result == ConnectivityResult.wifi ||
-        result == ConnectivityResult.mobile ||
-        result == ConnectivityResult.ethernet);
+    final hasNetwork = _hasNetworkConnectivity(results);
 
     print('Network change detected: $results (hasNetwork: $hasNetwork)');
 
-    if (hasNetwork) {
-      if (!_connectionService.isConnected &&
-          _connectionService.hasServerInfo &&
-          !_offlineService.isManualOfflineModeEnabled) {
+    if (hasNetwork && !_offlineService.isManualOfflineModeEnabled) {
+      if (!_connectionService.isConnected && _connectionService.hasServerInfo) {
         print(
             'Network available and not connected - attempting reconnection...');
-        _connectionService.tryRestoreConnection();
+        _connectionService.ensureReconnectLoopRunning(resetBackoff: true);
+        unawaited(_connectionService.tryRestoreConnection());
+      } else if (_connectionService.isConnected) {
+        unawaited(
+          _connectionService.verifyConnectionNow(
+            timeout: const Duration(seconds: 4),
+          ),
+        );
       }
     }
   }
@@ -479,10 +495,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   /// downloaded content stays usable and the app auto-reconnects when possible.
   Future<void> _restoreConnectionInBackground() async {
     final connectivityResults = await Connectivity().checkConnectivity();
-    final hasNetwork = connectivityResults.any((result) =>
-        result == ConnectivityResult.wifi ||
-        result == ConnectivityResult.mobile ||
-        result == ConnectivityResult.ethernet);
+    final hasNetwork = _hasNetworkConnectivity(connectivityResults);
 
     if (!hasNetwork) {
       _offlineService.notifyConnectionLost();

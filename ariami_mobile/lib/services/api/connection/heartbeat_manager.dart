@@ -11,7 +11,14 @@ import 'connection_state_manager.dart';
 /// - Connection loss detection
 class HeartbeatManager {
   static const int _maxFailures = 3; // Retry 3 times before going offline
-  static const Duration _defaultInterval = Duration(seconds: 30);
+  static const Duration _connectedInterval = Duration(seconds: 30);
+  static const List<Duration> _offlineIntervals = <Duration>[
+    Duration(seconds: 5),
+    Duration(seconds: 5),
+    Duration(seconds: 10),
+    Duration(seconds: 15),
+    Duration(seconds: 30),
+  ];
 
   final ConnectionStateManager _stateManager;
   final Future<ApiClient?> Function() _apiClientProvider;
@@ -22,6 +29,9 @@ class HeartbeatManager {
 
   Timer? _heartbeatTimer;
   int _consecutiveFailures = 0;
+  int _reconnectAttempt = 0;
+  bool _isRunning = false;
+  bool _isTickInFlight = false;
 
   HeartbeatManager({
     required ConnectionStateManager stateManager,
@@ -37,22 +47,57 @@ class HeartbeatManager {
         _tryRestoreConnection = tryRestoreConnection,
         _onConnectionLoss = onConnectionLoss;
 
-  bool get isRunning => _heartbeatTimer != null && _heartbeatTimer!.isActive;
+  bool get isRunning => _isRunning;
 
   int get consecutiveFailures => _consecutiveFailures;
 
   void start() {
     stop();
-    _heartbeatTimer = Timer.periodic(_defaultInterval, (_) => _sendHeartbeat());
+    _isRunning = true;
+    _reconnectAttempt = 0;
+    _scheduleNext();
   }
 
   void stop() {
+    _isRunning = false;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
   }
 
   void resetFailureCount() {
     _consecutiveFailures = 0;
+  }
+
+  /// Resets offline retry backoff (e.g. on foreground resume or network change)
+  /// so the next background retry fires promptly instead of waiting 30s.
+  void resetReconnectBackoff() {
+    _reconnectAttempt = 0;
+    if (_isRunning && !_stateManager.isConnected && !_isTickInFlight) {
+      _scheduleNext();
+    }
+  }
+
+  void _scheduleNext() {
+    if (!_isRunning) return;
+    _heartbeatTimer?.cancel();
+    final delay = _stateManager.isConnected
+        ? _connectedInterval
+        : _offlineIntervals[
+            _reconnectAttempt.clamp(0, _offlineIntervals.length - 1)];
+    _heartbeatTimer = Timer(delay, () => unawaited(_runTick()));
+  }
+
+  Future<void> _runTick() async {
+    if (!_isRunning || _isTickInFlight) return;
+    _isTickInFlight = true;
+    try {
+      await _sendHeartbeat();
+    } finally {
+      _isTickInFlight = false;
+      if (_isRunning) {
+        _scheduleNext();
+      }
+    }
   }
 
   Future<void> _sendHeartbeat() async {
@@ -68,6 +113,7 @@ class HeartbeatManager {
       return;
     }
 
+    _reconnectAttempt = 0;
     final apiClient = await _apiClientProvider();
     if (apiClient == null) return;
 
@@ -91,6 +137,9 @@ class HeartbeatManager {
   Future<void> _handleAutoReconnect() async {
     final restored = await _tryRestoreConnection();
     if (restored) {
+      _reconnectAttempt = 0;
+    } else if (_reconnectAttempt < _offlineIntervals.length - 1) {
+      _reconnectAttempt++;
     }
   }
 

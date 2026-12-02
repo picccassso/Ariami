@@ -332,6 +332,80 @@ void main() {
     expect(connectionService.isAuthenticated, isTrue);
     expect(connectionService.sessionToken, equals('valid-token'));
   });
+
+  test(
+      'tryRestoreConnection probes candidates in parallel and falls back past unreachable LAN',
+      () async {
+    final mockServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final sockets = <WebSocket>[];
+    addTearDown(() async {
+      await ConnectionService().disconnect(isManual: true);
+      for (final ws in sockets) {
+        await ws.close();
+      }
+      await mockServer.close(force: true);
+    });
+    unawaited(
+      mockServer.forEach((request) async {
+        if (request.uri.path == '/api/ws') {
+          final ws = await WebSocketTransformer.upgrade(request);
+          sockets.add(ws);
+          ws.listen((_) {});
+          return;
+        }
+        await utf8.decoder.bind(request).join();
+        if (request.uri.path == '/api/ping') {
+          await _writeJson(request.response, <String, dynamic>{'status': 'ok'});
+        } else if (request.uri.path == '/api/connect') {
+          await _writeJson(request.response, <String, dynamic>{
+            'status': 'connected',
+            'sessionId': 'sess-fallback',
+            'serverVersion': '5.4.0',
+          });
+        } else if (request.uri.path == '/api/server-info') {
+          await _writeJson(request.response, <String, dynamic>{
+            'server': '127.0.0.1',
+            'lanServer': '192.0.2.1',
+            'tailscaleServer': '127.0.0.1',
+            'port': mockServer.port,
+            'name': 'Test Server',
+            'version': '5.4.0',
+            'authRequired': false,
+            'legacyMode': false,
+          });
+        } else {
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+        }
+      }),
+    );
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'server_info',
+      jsonEncode(<String, dynamic>{
+        'server': '192.0.2.1',
+        'lanServer': '192.0.2.1',
+        'tailscaleServer': '127.0.0.1',
+        'port': mockServer.port,
+        'name': 'Test Server',
+        'version': '5.4.0',
+        'authRequired': false,
+        'legacyMode': false,
+      }),
+    );
+
+    final connectionService = ConnectionService();
+    final restored = await HttpOverrides.runZoned(
+      () => connectionService.tryRestoreConnection(),
+      createHttpClient: (context) =>
+          _PassthroughHttpOverrides().createHttpClient(context),
+    );
+
+    expect(restored, isTrue);
+    expect(connectionService.isConnected, isTrue);
+    expect(connectionService.serverInfo?.server, equals('127.0.0.1'));
+  });
 }
 
 Future<HttpServer> _startReconnectFailureServer({

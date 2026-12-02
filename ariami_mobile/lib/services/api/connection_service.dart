@@ -417,13 +417,22 @@ class ConnectionService {
     _stateManager.clearRestoreFailure();
   }
 
+  static const Duration _restoreAttemptWatchdog = Duration(seconds: 12);
+
   Future<bool> tryRestoreConnection() async {
     final inFlight = _restoreConnectionInFlight;
     if (inFlight != null) {
       return inFlight;
     }
 
-    final restoreFuture = _tryRestoreConnectionInternal();
+    final restoreFuture = _tryRestoreConnectionInternal().timeout(
+      _restoreAttemptWatchdog,
+      onTimeout: () async {
+        _lifecycleManager.clearActiveConnection();
+        await _onDisconnected(keepAutoReconnect: true);
+        return false;
+      },
+    );
     _restoreConnectionInFlight = restoreFuture;
 
     try {
@@ -448,7 +457,9 @@ class ConnectionService {
           _authManager.sessionToken == null) {
         await handleSessionExpired();
       } else {
-        await _onDisconnected();
+        await _onDisconnected(
+          keepAutoReconnect: !_stateManager.didLastRestoreFailForAuth,
+        );
       }
     }
 
@@ -472,11 +483,14 @@ class ConnectionService {
   ///
   /// Safe to call repeatedly: it no-ops when already connected, when there is no
   /// saved server, in manual offline mode, or when the loop is already running.
-  void ensureReconnectLoopRunning() {
+  void ensureReconnectLoopRunning({bool resetBackoff = false}) {
     if (_stateManager.isConnected) return;
     if (!_stateManager.hasServerInfo) return;
     if (OfflinePlaybackService().isManualOfflineModeEnabled) return;
-    if (_heartbeatManager.isRunning) return;
+    if (_heartbeatManager.isRunning) {
+      if (resetBackoff) _heartbeatManager.resetReconnectBackoff();
+      return;
+    }
     _heartbeatManager.start();
   }
 
@@ -639,14 +653,20 @@ class ConnectionService {
     }
   }
 
-  Future<void> _onDisconnected() async {
+  Future<void> _onDisconnected({bool keepAutoReconnect = false}) async {
     _stopServerInfoRefreshTimer();
     _endpointSwitchHandler.stopMonitoring();
     _librarySyncEngine.stop();
-    _heartbeatManager.stop();
+    if (!keepAutoReconnect) {
+      _heartbeatManager.stop();
+    }
     _webSocketService.disconnect();
 
     await OfflinePlaybackService().notifyConnectionLost();
+
+    if (keepAutoReconnect) {
+      ensureReconnectLoopRunning();
+    }
 
     // A reconnect attempt can transiently set the API client (and therefore the
     // download scope) before failing back to offline. Re-broadcast the scoped
@@ -689,6 +709,7 @@ class ConnectionService {
       await OfflinePlaybackService().notifyConnectionLost();
       DownloadManager().refreshScopedQueueBroadcast();
       _stateManager.setConnected(false);
+      ensureReconnectLoopRunning(resetBackoff: true);
     }
   }
 
@@ -710,6 +731,7 @@ class ConnectionService {
     await OfflinePlaybackService().notifyConnectionLost();
     DownloadManager().refreshScopedQueueBroadcast();
     _stateManager.setConnected(false);
+    ensureReconnectLoopRunning(resetBackoff: true);
   }
 
   Future<void> _onSyncTokenAdvanced(int latestToken) async {

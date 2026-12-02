@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:ariami_core/models/music_availability.dart';
 import '../../../models/api_models.dart';
 import '../../../models/server_info.dart';
 import '../../../utils/qr_payload_parser.dart';
@@ -174,6 +175,9 @@ class ConnectionLifecycleManager {
     _stateManager.setConnected(false);
   }
 
+  static const Duration _restoreProbeTimeout = Duration(seconds: 4);
+  static const Duration _preferredEndpointGrace = Duration(milliseconds: 200);
+
   Future<bool> tryRestoreConnection({
     String? sessionToken,
     void Function()? onSessionExpired,
@@ -185,34 +189,37 @@ class ConnectionLifecycleManager {
       return false;
     }
 
-    final resolvedServerInfo =
-        await _serverInfoManager.resolvePreferredServerInfo(serverInfo);
-    _onDownloadLimitsChanged?.call(resolvedServerInfo);
+    final deviceId = await _deviceInfoManager.getDeviceId();
+    final deviceName = await _deviceInfoManager.getDeviceName();
 
-    if (!await isServerReachable(resolvedServerInfo)) {
+    final probeWinner = await _findReachableAriamiEndpoint(
+      serverInfo,
+      deviceId: deviceId,
+      deviceName: deviceName,
+      sessionToken: sessionToken,
+    );
+    if (probeWinner == null) {
       _stateManager.setServerInfo(serverInfo);
+      _onDownloadLimitsChanged?.call(serverInfo);
       return false;
     }
+    final resolvedServerInfo = probeWinner.serverInfo;
+    _onDownloadLimitsChanged?.call(resolvedServerInfo);
 
     try {
-      final deviceId = await _deviceInfoManager.getDeviceId();
-      final deviceName = await _deviceInfoManager.getDeviceName();
-
-      // Create API client with shorter timeout for restore
+      // Use the standard request timeout once a candidate has already answered
+      // the fast restore probe so Tailscale requests don't spuriously time out.
       _apiClient = ApiClient(
         serverInfo: resolvedServerInfo,
-        timeout: const Duration(seconds: 3),
         deviceId: deviceId,
         deviceName: deviceName,
         sessionToken: sessionToken,
         onSessionExpired: onSessionExpired,
-      );
+      )..musicAvailability = probeWinner.musicAvailability;
       _onApiClientCreated?.call(_apiClient!);
 
       _stateManager.setServerInfo(resolvedServerInfo);
       _serverInfoManager.setServerInfo(resolvedServerInfo);
-
-      await _apiClient!.ping();
 
       final connectRequest = ConnectRequest(
         deviceId: deviceId,
@@ -260,6 +267,104 @@ class ConnectionLifecycleManager {
       _cleanupConnection();
       return false;
     }
+  }
+
+  /// Probes all candidate endpoints (LAN, active, Tailscale) in parallel using
+  /// `/api/ping`. Prefers earlier candidates (LAN) via a short grace window so
+  /// a dead LAN IP or unrelated port-8080 host never blocks Tailscale recovery.
+  Future<({ServerInfo serverInfo, MusicAvailability musicAvailability})?>
+      _findReachableAriamiEndpoint(
+    ServerInfo serverInfo, {
+    required String deviceId,
+    required String deviceName,
+    String? sessionToken,
+  }) async {
+    final candidates = serverInfo.isSecurePublicConnection
+        ? <ServerInfo>[serverInfo]
+        : <String>{
+            if (serverInfo.lanServer != null &&
+                serverInfo.lanServer!.trim().isNotEmpty)
+              serverInfo.lanServer!.trim(),
+            serverInfo.server.trim(),
+            if (serverInfo.tailscaleServer != null &&
+                serverInfo.tailscaleServer!.trim().isNotEmpty)
+              serverInfo.tailscaleServer!.trim(),
+          }
+            .where((host) => host.isNotEmpty)
+            .map((host) => host == serverInfo.server
+                ? serverInfo
+                : serverInfo.withServer(host))
+            .toList(growable: false);
+    if (candidates.isEmpty) return null;
+
+    final completer = Completer<
+        ({ServerInfo serverInfo, MusicAvailability musicAvailability})?>();
+    final results = List<
+        ({
+          ServerInfo serverInfo,
+          MusicAvailability musicAvailability,
+        })?>.filled(candidates.length, null);
+    final settled = List<bool>.filled(candidates.length, false);
+    Timer? graceTimer;
+
+    void finish(
+      ({ServerInfo serverInfo, MusicAvailability musicAvailability})? chosen,
+    ) {
+      if (completer.isCompleted) return;
+      graceTimer?.cancel();
+      completer.complete(chosen);
+    }
+
+    void evaluate() {
+      if (completer.isCompleted) return;
+      final winnerIndex = results.indexWhere((result) => result != null);
+      if (winnerIndex != -1) {
+        final higherPrioritySettled =
+            settled.take(winnerIndex).every((isSettled) => isSettled);
+        if (higherPrioritySettled) {
+          finish(results[winnerIndex]);
+          return;
+        }
+        graceTimer ??= Timer(_preferredEndpointGrace, () {
+          final bestIndex = results.indexWhere((result) => result != null);
+          finish(bestIndex == -1 ? null : results[bestIndex]);
+        });
+        return;
+      }
+      if (settled.every((isSettled) => isSettled)) {
+        finish(null);
+      }
+    }
+
+    for (var i = 0; i < candidates.length; i++) {
+      final candidate = candidates[i];
+      unawaited(() async {
+        final probeClient = ApiClient(
+          serverInfo: candidate,
+          timeout: _restoreProbeTimeout,
+          deviceId: deviceId,
+          deviceName: deviceName,
+          sessionToken: sessionToken,
+        );
+        try {
+          await probeClient.ping();
+          if (!completer.isCompleted) {
+            results[i] = (
+              serverInfo: candidate,
+              musicAvailability: probeClient.musicAvailability,
+            );
+          }
+        } catch (_) {
+          // Candidate unreachable or not an Ariami server.
+        } finally {
+          probeClient.close();
+          settled[i] = true;
+          evaluate();
+        }
+      }());
+    }
+
+    return completer.future;
   }
 
   /// Check if server is reachable at TCP level
