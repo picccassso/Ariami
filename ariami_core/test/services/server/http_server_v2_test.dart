@@ -227,11 +227,14 @@ void main() {
           forceReinitialize: true,
         );
 
-        // Stream tickets are only issued for songs that exist in the library,
-        // so the token-binding checks below need song-a/song-b to resolve.
+        // Stream tickets are only issued for songs that exist in the library
+        // and on disk, so the token-binding checks below need real stub files.
+        final audioDir = p.join(testDir.path, 'p10_audio');
+        await _writeAudioStub(p.join(audioDir, 'song-a.mp3'));
+        await _writeAudioStub(p.join(audioDir, 'song-b.mp3'));
         final repository = server.libraryManager.createCatalogRepository();
         expect(repository, isNotNull);
-        _seedCatalog(repository!);
+        _seedCatalog(repository!, audioDir: audioDir);
 
         final port = await startHttpTestServer(server);
 
@@ -281,6 +284,21 @@ void main() {
         expect(missingTicketResponse.statusCode, HttpStatus.gone);
         expect(
           (missingTicketResponse.jsonBody['error']
+              as Map<String, dynamic>)['code'],
+          'SONG_NOT_FOUND',
+        );
+
+        // An indexed song whose backing file is missing on disk must also be
+        // rejected at ticket time with SONG_NOT_FOUND.
+        final missingOnDiskResponse = await _sendJsonRequest(
+          method: 'POST',
+          url: Uri.parse('http://127.0.0.1:$port/api/stream-ticket'),
+          headers: <String, String>{'Authorization': 'Bearer $sessionToken'},
+          jsonBody: <String, dynamic>{'songId': 'song-c'},
+        );
+        expect(missingOnDiskResponse.statusCode, HttpStatus.gone);
+        expect(
+          (missingOnDiskResponse.jsonBody['error']
               as Map<String, dynamic>)['code'],
           'SONG_NOT_FOUND',
         );
@@ -346,9 +364,12 @@ void main() {
           forceReinitialize: true,
         );
 
+        final audioDir = p.join(testDir.path, 'p10_info_audio');
+        await _writeAudioStub(p.join(audioDir, 'song-a.mp3'));
+        await _writeAudioStub(p.join(audioDir, 'song-b.mp3'));
         final repository = server.libraryManager.createCatalogRepository();
         expect(repository, isNotNull);
-        _seedCatalog(repository!);
+        _seedCatalog(repository!, audioDir: audioDir);
 
         final port = await startHttpTestServer(server);
 
@@ -924,7 +945,8 @@ void main() {
   });
 }
 
-void _seedCatalog(CatalogRepository repository) {
+void _seedCatalog(CatalogRepository repository, {String? audioDir}) {
+  final songDir = audioDir ?? '/tmp';
   repository.upsertAlbum(
     CatalogAlbumRecord(
       id: 'album-a',
@@ -965,7 +987,7 @@ void _seedCatalog(CatalogRepository repository) {
   repository.upsertSong(
     CatalogSongRecord(
       id: 'song-a',
-      filePath: '/tmp/song-a.mp3',
+      filePath: p.join(songDir, 'song-a.mp3'),
       title: 'Song A',
       artist: 'Artist A',
       albumId: 'album-a',
@@ -981,7 +1003,7 @@ void _seedCatalog(CatalogRepository repository) {
   repository.upsertSong(
     CatalogSongRecord(
       id: 'song-b',
-      filePath: '/tmp/song-b.mp3',
+      filePath: p.join(songDir, 'song-b.mp3'),
       title: 'Song B',
       artist: 'Artist B',
       albumId: 'album-b',
@@ -996,7 +1018,7 @@ void _seedCatalog(CatalogRepository repository) {
   repository.upsertSong(
     CatalogSongRecord(
       id: 'song-c',
-      filePath: '/tmp/song-c.mp3',
+      filePath: p.join(songDir, 'song-c.mp3'),
       title: 'Song C',
       artist: 'Artist C',
       albumId: 'album-c',

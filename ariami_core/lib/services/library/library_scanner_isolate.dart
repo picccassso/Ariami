@@ -386,7 +386,12 @@ class LibraryScannerIsolate {
             }
             updatedCache[result.metadata.filePath] = cacheEntry;
           } else {
-            recordFailure(batch[i], 'metadata extraction failed');
+            recordFailure(
+              batch[i],
+              batch[i].contains('\uFFFD')
+                  ? 'unreadable filename encoding (non-UTF-8)'
+                  : 'metadata extraction failed',
+            );
           }
         }
 
@@ -646,6 +651,10 @@ class LibraryScannerIsolate {
     try {
       final file = File(filePath);
       final stat = await file.stat();
+      if (stat.type == FileSystemEntityType.notFound) {
+        print('[LibraryScannerIsolate] Unreadable or missing file: $filePath');
+        return null;
+      }
       final currentMtime = stat.modified.millisecondsSinceEpoch;
       final currentSize = stat.size;
       final currentSidecarMtime = LyricsExtractor.getSidecarMtime(filePath);

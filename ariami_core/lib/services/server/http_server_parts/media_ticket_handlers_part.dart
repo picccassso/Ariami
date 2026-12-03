@@ -60,7 +60,8 @@ extension AriamiHttpServerMediaTicketHandlersMethods on AriamiHttpServer {
       // here with SONG_NOT_FOUND so they can skip the entry instead of
       // stalling playback on it. 410 rather than 404: the server's Cascade
       // treats handler 404s as unmatched routes and replaces the JSON body.
-      if (_libraryManager.getSongFilePath(songId) == null) {
+      final sourcePath = _libraryManager.getSongFilePath(songId);
+      if (sourcePath == null || !await File(sourcePath).exists()) {
         return _jsonError(HttpStatus.gone, ApiErrorCodes.songNotFound,
             'Song ID not found in library: $songId');
       }
@@ -81,9 +82,8 @@ extension AriamiHttpServerMediaTicketHandlersMethods on AriamiHttpServer {
       // Describe the source file alongside the ticket (cached values only)
       // so clients can show the real streamed bitrate/format, e.g. in a
       // debug overlay. Null when the library hasn't indexed them.
-      final sourcePath = _libraryManager.getSongFilePath(songId);
       final sourceFormat =
-          sourcePath == null ? null : p.extension(sourcePath).replaceFirst('.', '').toLowerCase();
+          p.extension(sourcePath).replaceFirst('.', '').toLowerCase();
 
       return Response.ok(
         jsonEncode(StreamTicketResponse(
