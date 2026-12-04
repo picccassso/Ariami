@@ -220,11 +220,11 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
         ),
         const SizedBox(height: 12),
         Flexible(
-          child: SingleChildScrollView(
+          child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Center(
               child: FittedBox(
-                fit: BoxFit.scaleDown,
+                fit: BoxFit.contain,
                 child: RepaintBoundary(
                   key: _boundaryKey,
                   child: WrappedShareCard(

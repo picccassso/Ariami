@@ -134,6 +134,8 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final handler = widget.shareHandler;
+    final screenH = MediaQuery.sizeOf(context).height;
+    final maxH = (screenH * 0.90).clamp(520.0, 840.0);
 
     return Dialog(
       backgroundColor: colors.popover,
@@ -144,12 +146,12 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
       ),
       clipBehavior: Clip.antiAlias,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 500, maxHeight: 740),
+        constraints: BoxConstraints(maxWidth: 560, maxHeight: maxH),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 12, 10),
+              padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
               child: Row(
                 children: [
                   Text(
@@ -164,21 +166,24 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
                 ],
               ),
             ),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
+            Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: [
-                  for (final k in _availableKinds)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final k in _availableKinds)
+                      ChoiceChip(
                         label: Text(k.label),
                         selected: _kind == k,
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         onSelected: (_) => setState(() => _kind = k),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 10),
@@ -193,17 +198,20 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
                       padding: const EdgeInsets.only(right: 6),
                       child: Tooltip(
                         message: p.name,
-                        child: GestureDetector(
-                          onTap: () => setState(() => _palette = p),
-                          child: Container(
-                            width: 22,
-                            height: 22,
-                            decoration: BoxDecoration(
-                              gradient: p.gradient,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: _palette.id == p.id ? colors.textPrimary : colors.border,
-                                width: _palette.id == p.id ? 2.5 : 1,
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => setState(() => _palette = p),
+                            child: Container(
+                              width: 22,
+                              height: 22,
+                              decoration: BoxDecoration(
+                                gradient: p.gradient,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: _palette.id == p.id ? colors.textPrimary : colors.border,
+                                  width: _palette.id == p.id ? 2.5 : 1,
+                                ),
                               ),
                             ),
                           ),
@@ -229,25 +237,30 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
+            // Fit the entire Poster or 9:16 Story cleanly inside the dialog
+            // while keeping RepaintBoundary at full native export resolution.
             Flexible(
-              child: SingleChildScrollView(
+              child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Center(
-                  child: RepaintBoundary(
-                    key: _boundaryKey,
-                    child: WrappedShareCard(
-                      report: widget.report,
-                      kind: _kind,
-                      palette: _palette,
-                      client: widget.client,
-                      storyFormat: _storyFormat,
+                  child: FittedBox(
+                    fit: BoxFit.contain,
+                    child: RepaintBoundary(
+                      key: _boundaryKey,
+                      child: WrappedShareCard(
+                        report: widget.report,
+                        kind: _kind,
+                        palette: _palette,
+                        client: widget.client,
+                        storyFormat: _storyFormat,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
               child: Row(
