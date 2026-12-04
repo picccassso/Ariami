@@ -925,10 +925,12 @@ class WrappedArtistScratchSlide extends StatefulWidget {
 }
 
 class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
-  final List<Offset> _points = [];
+  final List<Offset?> _points = [];
   final Set<int> _cells = {};
   bool _revealed = false;
   int _selected = 0;
+
+  double get _progress => (_cells.length / 9).clamp(0.0, 1.0);
 
   void _scratch(Offset local, Size boxSize) {
     if (_revealed) return;
@@ -938,10 +940,16 @@ class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
     if (_cells.add(gy * 8 + gx)) {
       HapticFeedback.selectionClick();
     }
-    if (_cells.length >= 10) {
+    if (_cells.length >= 9) {
       _revealNow();
     } else {
       setState(() {});
+    }
+  }
+
+  void _endStroke() {
+    if (!_revealed && _points.isNotEmpty) {
+      _points.add(null);
     }
   }
 
@@ -972,21 +980,30 @@ class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
               style: WrappedType.heading(15, color: p.accent),
             ),
             const SizedBox(height: 12),
-            if (!_revealed)
+            if (!_revealed) ...[
               LayoutBuilder(
                 builder: (_, c) {
                   final boxSize = Size(c.maxWidth, 200);
                   return GestureDetector(
-                    onTap: _revealNow,
-                    onPanUpdate: (d) => _scratch(d.localPosition, boxSize),
-                    child: Container(
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragStart: (_) {},
+                    onHorizontalDragUpdate: (_) {},
+                    onVerticalDragStart: (_) {},
+                    onVerticalDragUpdate: (_) {},
+                    child: Listener(
+                      behavior: HitTestBehavior.opaque,
+                      onPointerDown: (e) => _scratch(e.localPosition, boxSize),
+                      onPointerMove: (e) => _scratch(e.localPosition, boxSize),
+                      onPointerUp: (_) => _endStroke(),
+                      onPointerCancel: (_) => _endStroke(),
+                      child: Container(
                       width: boxSize.width,
                       height: boxSize.height,
                       decoration: BoxDecoration(
-                        color: p.cardSurface,
+                        color: p.bgStart,
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
-                          color: p.accent.withValues(alpha: 0.6),
+                          color: p.accent.withValues(alpha: 0.7),
                           width: 1.5,
                         ),
                       ),
@@ -1020,31 +1037,72 @@ class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
                               ),
                             ),
                           ),
-                          Center(
-                            child: IgnorePointer(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 13,
-                                  vertical: 7,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.55),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  'SCRUB OR TAP TO REVEAL',
-                                  style: WrappedType.heading(12, color: p.accent),
+                          if (_points.isEmpty)
+                            Center(
+                              child: IgnorePointer(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xDD111111),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.auto_awesome_rounded,
+                                        size: 15,
+                                        color: p.accent,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'RUB HERE TO SCRATCH',
+                                        style: WrappedType.heading(
+                                          12,
+                                          color: p.accent,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
                         ],
                       ),
                     ),
+                    ),
                   );
                 },
-              )
-            else ...[
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(99),
+                      child: LinearProgressIndicator(
+                        minHeight: 5,
+                        value: _progress,
+                        backgroundColor: p.ink.withValues(alpha: 0.16),
+                        valueColor: AlwaysStoppedAnimation(p.accent),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  TextButton(
+                    onPressed: _revealNow,
+                    style: TextButton.styleFrom(
+                      foregroundColor: p.accent,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    child: const Text('Reveal now'),
+                  ),
+                ],
+              ),
+            ] else ...[
               Text(artists.first.name.toUpperCase(),
                   style: WrappedType.poster(54, color: p.ink)),
               const SizedBox(height: 4),
@@ -1128,7 +1186,7 @@ class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
 class _MobileScratchFoilPainter extends CustomPainter {
   _MobileScratchFoilPainter({required this.points, required this.palette});
 
-  final List<Offset> points;
+  final List<Offset?> points;
   final WrappedPalette palette;
 
   @override
@@ -1141,11 +1199,7 @@ class _MobileScratchFoilPainter extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            palette.accent.withValues(alpha: 0.92),
-            palette.secondary.withValues(alpha: 0.92),
-            palette.bgEnd.withValues(alpha: 0.95),
-          ],
+          colors: [palette.accent, palette.secondary, palette.bgEnd],
         ).createShader(rect),
     );
     final stripe = Paint()
@@ -1154,11 +1208,25 @@ class _MobileScratchFoilPainter extends CustomPainter {
     for (var x = -size.height; x < size.width + size.height; x += 26) {
       canvas.drawLine(Offset(x, 0), Offset(x + size.height, size.height), stripe);
     }
-    final eraser = Paint()
+    final strokeEraser = Paint()
+      ..blendMode = BlendMode.clear
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 54
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final dotEraser = Paint()
       ..blendMode = BlendMode.clear
       ..style = PaintingStyle.fill;
-    for (final pt in points) {
-      canvas.drawCircle(pt, 28, eraser);
+
+    for (var i = 0; i < points.length; i++) {
+      final curr = points[i];
+      if (curr == null) continue;
+      final prev = i > 0 ? points[i - 1] : null;
+      if (prev != null) {
+        canvas.drawLine(prev, curr, strokeEraser);
+      } else {
+        canvas.drawCircle(curr, 27, dotEraser);
+      }
     }
     canvas.restore();
   }
