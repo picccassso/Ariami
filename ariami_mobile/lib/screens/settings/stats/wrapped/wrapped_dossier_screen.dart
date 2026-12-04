@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:ariami_core/models/wrapped_models.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../../models/api_models.dart';
@@ -31,14 +33,108 @@ class WrappedDossierView extends StatefulWidget {
   State<WrappedDossierView> createState() => _WrappedDossierViewState();
 }
 
-class _WrappedDossierViewState extends State<WrappedDossierView> {
+class _WrappedDossierViewState extends State<WrappedDossierView>
+    with TickerProviderStateMixin {
   String? _selectedBucketKey;
   bool _savingPlaylist = false;
+  late WrappedPalette _palette;
+  late final AnimationController _bgCtrl;
+  late final AnimationController _confettiCtrl;
+  int _confettiSeed = 1;
+  final math.Random _rng = math.Random();
+
+  @override
+  void initState() {
+    super.initState();
+    _palette = WrappedPalettes.byId(widget.report.archetype.paletteId);
+    _bgCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 16),
+    );
+    _confettiCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2200),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _triggerConfetti();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (reduced) {
+      _bgCtrl.stop();
+    } else if (!_bgCtrl.isAnimating) {
+      _bgCtrl.repeat();
+    }
+  }
 
   @override
   void didUpdateWidget(covariant WrappedDossierView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.report != widget.report) _selectedBucketKey = null;
+    if (oldWidget.report != widget.report) {
+      _selectedBucketKey = null;
+      _palette = WrappedPalettes.byId(widget.report.archetype.paletteId);
+    }
+  }
+
+  @override
+  void dispose() {
+    _bgCtrl.dispose();
+    _confettiCtrl.dispose();
+    super.dispose();
+  }
+
+  void _triggerConfetti() {
+    final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    if (reduced) return;
+    HapticFeedback.lightImpact();
+    setState(() => _confettiSeed++);
+    _confettiCtrl.forward(from: 0);
+  }
+
+  void _playSurpriseGem() {
+    final playable =
+        widget.report.obsessions.topSongs.where((s) => s.isPlayable).toList();
+    if (playable.isEmpty) {
+      _toast('No playable tracks found.');
+      return;
+    }
+    final pick = playable[_rng.nextInt(math.min(playable.length, 30))];
+    _playRef(pick);
+    _triggerConfetti();
+    _toast('Playing "${pick.title}" — ${pick.artist} (${pick.plays}×)');
+  }
+
+  List<Color> _auraColors(WrappedReport report) {
+    final dna = report.genreDna;
+    if (dna != null && dna.families.isNotEmpty) {
+      return [
+        for (final f in dna.families.take(3)) WrappedPalettes.genreColor(f.name),
+      ];
+    }
+    return [_palette.accent, _palette.secondary, _palette.bgEnd];
+  }
+
+  ColorScheme _stageScheme(WrappedPalette p) {
+    final isLight = p.id == 'paper';
+    return (isLight ? const ColorScheme.light() : const ColorScheme.dark())
+        .copyWith(
+      surface: p.bgStart,
+      surfaceContainerHigh: isLight
+          ? Colors.white.withValues(alpha: 0.56)
+          : Colors.black.withValues(alpha: 0.30),
+      surfaceContainerHighest: isLight
+          ? Colors.black.withValues(alpha: 0.06)
+          : Colors.white.withValues(alpha: 0.09),
+      onSurface: p.ink,
+      onSurfaceVariant: p.mutedInk,
+      primary: p.accent,
+      onPrimary: p.onAccent,
+      outlineVariant: p.ink.withValues(alpha: 0.18),
+    );
   }
 
   Future<void> _saveWrappedPlaylist() async {
@@ -105,41 +201,98 @@ class _WrappedDossierViewState extends State<WrappedDossierView> {
   @override
   Widget build(BuildContext context) {
     final report = widget.report;
-    final palette = WrappedPalettes.byId(report.archetype.paletteId);
-    final cs = Theme.of(context).colorScheme;
+    final palette = _palette;
+    final cs = _stageScheme(palette);
+    final aura = _auraColors(report);
 
     return Scaffold(
-      backgroundColor: cs.surface,
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(child: _buildHero(report, palette)),
-          if (widget.loading)
-            const SliverToBoxAdapter(
-              child: LinearProgressIndicator(minHeight: 3),
+      backgroundColor: palette.bgStart,
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 450),
+              curve: Curves.easeOutCubic,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    palette.bgStart,
+                    Color.lerp(palette.bgStart, palette.bgEnd, 0.52)!,
+                    palette.bgStart,
+                  ],
+                ),
+              ),
+              child: AnimatedBuilder(
+                animation: _bgCtrl,
+                builder: (_, __) => CustomPaint(
+                  painter: _MobileCelebrationPainter(
+                    palette: palette,
+                    auraColors: aura,
+                    t: _bgCtrl.value,
+                  ),
+                ),
+              ),
             ),
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 18, 16, 40),
-            sliver: SliverList(
-              delegate: SliverChildListDelegate(
-                !report.isEligible
-                    ? [_buildIneligible(report, cs)]
-                    : [
-                        _buildPulseGrid(report, cs),
-                        const SizedBox(height: 16),
-                        _buildGenreSection(report, cs),
-                        const SizedBox(height: 16),
-                        if (report.seasons != null) ...[
-                          _buildSeasonsSection(report, cs),
-                          const SizedBox(height: 16),
-                        ],
-                        if (report.circadian != null) ...[
-                          _buildCircadianSection(report, cs),
-                          const SizedBox(height: 16),
-                        ],
-                        _buildTimeMachineSection(report, cs),
-                        const SizedBox(height: 16),
-                        _buildObsessionsSection(report, cs),
-                      ],
+          ),
+          CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(child: _buildHero(report, palette)),
+              if (widget.loading)
+                SliverToBoxAdapter(
+                  child: LinearProgressIndicator(
+                    minHeight: 3,
+                    valueColor: AlwaysStoppedAnimation(palette.accent),
+                  ),
+                ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 18, 16, 44),
+                sliver: SliverList(
+                  delegate: SliverChildListDelegate(
+                    !report.isEligible
+                        ? [_buildIneligible(report, cs)]
+                        : [
+                            _buildPulseGrid(report, cs),
+                            const SizedBox(height: 16),
+                            _buildGenreSection(report, cs),
+                            const SizedBox(height: 16),
+                            if (report.seasons != null) ...[
+                              _buildSeasonsSection(report, cs),
+                              const SizedBox(height: 16),
+                            ],
+                            if (report.circadian != null) ...[
+                              _buildCircadianSection(report, cs),
+                              const SizedBox(height: 16),
+                            ],
+                            _buildTimeMachineSection(report, cs),
+                            const SizedBox(height: 16),
+                            _buildObsessionsSection(report, cs),
+                          ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _confettiCtrl,
+                builder: (_, __) => _confettiCtrl.value <= 0 ||
+                        _confettiCtrl.value >= 1
+                    ? const SizedBox.shrink()
+                    : CustomPaint(
+                        painter: _MobileConfettiPainter(
+                          progress: _confettiCtrl.value,
+                          seed: _confettiSeed,
+                          colors: [
+                            palette.accent,
+                            palette.secondary,
+                            ...aura,
+                            palette.ink,
+                          ],
+                        ),
+                      ),
               ),
             ),
           ),
@@ -150,11 +303,21 @@ class _WrappedDossierViewState extends State<WrappedDossierView> {
 
   Widget _buildHero(WrappedReport report, WrappedPalette palette) {
     return Container(
-      decoration: BoxDecoration(gradient: palette.gradient),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            palette.bgEnd.withValues(alpha: 0.7),
+            palette.bgEnd.withValues(alpha: 0.18),
+            Colors.transparent,
+          ],
+        ),
+      ),
       child: SafeArea(
         bottom: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 10, 14, 22),
+          padding: const EdgeInsets.fromLTRB(18, 10, 14, 18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -187,9 +350,47 @@ class _WrappedDossierViewState extends State<WrappedDossierView> {
                   ),
                   const Spacer(),
                   IconButton(
+                    onPressed: _triggerConfetti,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.celebration_rounded,
+                        size: 20, color: palette.accent),
+                  ),
+                  IconButton(
                     onPressed: widget.onClose,
+                    visualDensity: VisualDensity.compact,
                     icon: Icon(Icons.close_rounded, color: palette.ink),
                   ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              // Live mobile palette theme switcher!
+              Row(
+                children: [
+                  for (final p in WrappedPalettes.all)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: GestureDetector(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _palette = p);
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          width: _palette.id == p.id ? 24 : 20,
+                          height: _palette.id == p.id ? 24 : 20,
+                          decoration: BoxDecoration(
+                            gradient: p.gradient,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: _palette.id == p.id
+                                  ? palette.accent
+                                  : palette.ink.withValues(alpha: 0.35),
+                              width: _palette.id == p.id ? 2.5 : 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 14),
@@ -256,7 +457,18 @@ class _WrappedDossierViewState extends State<WrappedDossierView> {
                       icon: const Icon(LucideIcons.share2, size: 15),
                       label: const Text('Share'),
                     ),
-                    if (report.playableTopSongIds.isNotEmpty)
+                    if (report.playableTopSongIds.isNotEmpty) ...[
+                      OutlinedButton.icon(
+                        onPressed: _playSurpriseGem,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: palette.ink,
+                          side: BorderSide(
+                            color: palette.ink.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        icon: const Icon(Icons.casino_rounded, size: 16),
+                        label: const Text('Surprise Track'),
+                      ),
                       OutlinedButton.icon(
                         onPressed: _savingPlaylist ? null : _saveWrappedPlaylist,
                         style: OutlinedButton.styleFrom(
@@ -274,6 +486,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView> {
                             : const Icon(Icons.playlist_add_rounded, size: 17),
                         label: const Text('Save Playlist'),
                       ),
+                    ],
                   ],
                 ),
               ],
@@ -765,6 +978,7 @@ class _Card extends StatelessWidget {
       decoration: BoxDecoration(
         color: cs.surfaceContainerHigh,
         borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: cs.outlineVariant),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -776,7 +990,7 @@ class _Card extends StatelessWidget {
               if (onShare != null)
                 IconButton(
                   onPressed: onShare,
-                  icon: const Icon(LucideIcons.share2, size: 16),
+                  icon: Icon(LucideIcons.share2, size: 16, color: cs.primary),
                   visualDensity: VisualDensity.compact,
                 ),
             ],
@@ -787,4 +1001,112 @@ class _Card extends StatelessWidget {
       ),
     );
   }
+}
+
+class _MobileCelebrationPainter extends CustomPainter {
+  _MobileCelebrationPainter({
+    required this.palette,
+    required this.auraColors,
+    required this.t,
+  });
+
+  final WrappedPalette palette;
+  final List<Color> auraColors;
+  final double t;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final phase = t * math.pi * 2;
+    final c1 = auraColors.isNotEmpty ? auraColors[0] : palette.accent;
+    final c2 = auraColors.length > 1 ? auraColors[1] : palette.secondary;
+    final c3 = auraColors.length > 2 ? auraColors[2] : palette.bgEnd;
+
+    void orb(Offset center, double r, Color color, double alpha) {
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [color.withValues(alpha: alpha), Colors.transparent],
+          ).createShader(Rect.fromCircle(center: center, radius: r)),
+      );
+    }
+
+    orb(
+      Offset(
+        size.width * (0.14 + 0.06 * math.cos(phase)),
+        size.height * (0.28 + 0.05 * math.sin(phase)),
+      ),
+      size.shortestSide * 0.65,
+      c1,
+      0.22,
+    );
+    orb(
+      Offset(
+        size.width * (0.86 + 0.05 * math.sin(phase)),
+        size.height * (0.58 + 0.06 * math.cos(phase)),
+      ),
+      size.shortestSide * 0.65,
+      c2,
+      0.2,
+    );
+    orb(
+      Offset(
+        size.width * (0.45 + 0.07 * math.cos(phase + 1.5)),
+        size.height * (0.88 + 0.04 * math.sin(phase)),
+      ),
+      size.shortestSide * 0.6,
+      c3,
+      0.2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _MobileCelebrationPainter old) =>
+      old.t != t || old.palette.id != palette.id;
+}
+
+class _MobileConfettiPainter extends CustomPainter {
+  _MobileConfettiPainter({
+    required this.progress,
+    required this.seed,
+    required this.colors,
+  });
+
+  final double progress;
+  final int seed;
+  final List<Color> colors;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rng = math.Random(seed);
+    final fade = (1.0 - Curves.easeIn.transform(progress)).clamp(0.0, 1.0);
+    for (var i = 0; i < 48; i++) {
+      final startX = size.width * (0.08 + rng.nextDouble() * 0.84);
+      final drift = (rng.nextDouble() - 0.5) * 140;
+      final speed = 0.6 + rng.nextDouble() * 0.9;
+      final x = startX + drift * progress;
+      final y = -20 + (size.height * 0.85) * progress * speed;
+      final rot = rng.nextDouble() * math.pi * 2 + progress * 9 * (i.isEven ? 1 : -1);
+      final w = 5.5 + rng.nextDouble() * 5.0;
+      final h = 3.5 + rng.nextDouble() * 3.5;
+      final color = colors[i % colors.length].withValues(alpha: fade * 0.9);
+
+      canvas.save();
+      canvas.translate(x, y);
+      canvas.rotate(rot);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset.zero, width: w, height: h),
+          const Radius.circular(2),
+        ),
+        Paint()..color = color,
+      );
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MobileConfettiPainter old) =>
+      old.progress != progress || old.seed != seed;
 }

@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../../services/api/connection_service.dart';
 import 'wrapped_dossier_screen.dart';
+import 'wrapped_extra_games.dart';
 import 'wrapped_interactive_slides.dart';
 import 'wrapped_palettes.dart';
 import 'wrapped_preview_audio.dart';
@@ -184,6 +185,7 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
   static const Duration _slideDuration = Duration(seconds: 10);
 
   late final List<_MobileSlide> _slides;
+  late final WrappedSoundtrackDj _dj;
   late final AnimationController _progress;
   final WrappedPreviewAudio _preview = WrappedPreviewAudio();
   int _index = 0;
@@ -193,6 +195,7 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
   @override
   void initState() {
     super.initState();
+    _dj = WrappedSoundtrackDj(widget.report);
     _slides = _buildSlides(widget.report);
     _progress = AnimationController(vsync: this, duration: _slideDuration)
       ..addStatusListener((status) {
@@ -224,6 +227,12 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     if (!track.isPlayable) return;
     setState(() => _livePreviewLabel = '${track.title} — ${track.artist}');
     unawaited(_preview.previewTrack(track.songId));
+  }
+
+  void _shuffleVibe() {
+    HapticFeedback.selectionClick();
+    final next = _dj.nextAny();
+    if (next != null) _previewSpecificTrack(next);
   }
 
   void _next() {
@@ -411,6 +420,16 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
                                   style: WrappedType.body(11.5, color: p.mutedInk),
                                 ),
                               ),
+                              if (_dj.allPlayable.length > 1)
+                                IconButton(
+                                  onPressed: _shuffleVibe,
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(
+                                    Icons.skip_next_rounded,
+                                    size: 18,
+                                    color: p.mutedInk,
+                                  ),
+                                ),
                             ],
                           ),
                         ),
@@ -450,13 +469,52 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
   }
 
   List<_MobileSlide> _buildSlides(WrappedReport r) {
-    final fallback = r.obsessions.topSongs.where((s) => s.isPlayable).firstOrNull;
-    String? songIdOf(WrappedTrackRef? t) =>
-        (t != null && t.isPlayable) ? t.songId : fallback?.songId;
-    String? labelOf(WrappedTrackRef? t) {
-      final chosen = (t != null && t.isPlayable) ? t : fallback;
-      return chosen == null ? null : '${chosen.title} — ${chosen.artist}';
-    }
+    String? labelFor(WrappedTrackRef? t) =>
+        t == null ? null : '${t.title} — ${t.artist}';
+
+    final pulseTrack = _dj.pick(preferred: [
+      r.pulse.biggestDay?.topTrack,
+      if (r.obsessions.topSongs.length > 2) r.obsessions.topSongs[2],
+    ]);
+    final quizTrack = r.obsessions.topSongs.isNotEmpty
+        ? _dj.pick(preferred: [r.obsessions.topSongs.first], allowReuse: true)
+        : null;
+    final top5Track = _dj.pick(preferred: [
+      if (r.obsessions.topSongs.length > 1) r.obsessions.topSongs[1],
+      r.obsessions.topSongs.firstOrNull,
+    ]);
+    final artistTrack = _dj.pick(preferred: [
+      if (r.obsessions.topSongs.length > 3) r.obsessions.topSongs[3],
+    ]);
+    final showdownTrack = _dj.pick(preferred: [
+      if (r.obsessions.topSongs.length > 4) r.obsessions.topSongs[4],
+    ]);
+    final confessionTrack = _dj.pick(preferred: [
+      r.obsessions.lateNightTrack,
+      r.pulse.firstTrack,
+      r.obsessions.repeatAnthem,
+    ]);
+    final wheelTrack = _dj.pick(preferred: [
+      if (r.obsessions.topSongs.length > 5) r.obsessions.topSongs[5],
+    ]);
+    final genreTrack = _dj.pick(preferred: [
+      if (r.genreDna != null) ...r.genreDna!.families.map((f) => f.featuredTrack),
+      if (r.genreDna != null)
+        ...r.genreDna!.topSubGenres.map((s) => s.featuredTrack),
+    ]);
+    final seasonTrack = _dj.pick(preferred: [
+      if (r.seasons != null) ...r.seasons!.buckets.map((b) => b.signatureTrack),
+    ]);
+    final circadianTrack = _dj.pick(preferred: [
+      if (r.circadian != null)
+        ...r.circadian!.windows.map((w) => w.signatureTrack),
+    ]);
+    final eraTrack = _dj.pick();
+    final reportCardTrack = _dj.pick();
+    final finaleTrack = _dj.pick(preferred: [
+      r.archetype.featuredTrack,
+      r.obsessions.topSongs.firstOrNull,
+    ], allowReuse: true);
 
     final slides = <_MobileSlide>[
       _MobileSlide(
@@ -472,8 +530,8 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
       ),
       _MobileSlide(
         palette: WrappedPalettes.cobalt,
-        previewSongId: songIdOf(r.pulse.biggestDay?.topTrack),
-        previewLabel: labelOf(r.pulse.biggestDay?.topTrack),
+        previewSongId: pulseTrack?.songId,
+        previewLabel: labelFor(pulseTrack),
         builder: (_, p) => WrappedPulseSlide(report: r, palette: p),
       ),
     ];
@@ -481,7 +539,7 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     if (r.obsessions.topSongs.length >= 4) {
       slides.add(_MobileSlide(
         palette: WrappedPalettes.magenta,
-        previewSongId: songIdOf(r.obsessions.topSongs.first),
+        previewSongId: quizTrack?.songId,
         previewLabel: 'Mystery audio clue playing…',
         waitForInteraction: true,
         builder: (_, p) => WrappedSongQuizSlide(
@@ -496,8 +554,8 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     if (r.obsessions.topSongs.isNotEmpty) {
       slides.add(_MobileSlide(
         palette: WrappedPalettes.ultraviolet,
-        previewSongId: songIdOf(r.obsessions.topSongs.first),
-        previewLabel: labelOf(r.obsessions.topSongs.first),
+        previewSongId: top5Track?.songId,
+        previewLabel: labelFor(top5Track),
         builder: (_, p) => ListenableBuilder(
           listenable: _preview,
           builder: (_, __) => WrappedTopFiveSongsSlide(
@@ -513,12 +571,27 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     if (r.obsessions.topArtists.isNotEmpty) {
       slides.add(_MobileSlide(
         palette: WrappedPalettes.vermilion,
-        previewSongId: songIdOf(fallback),
-        previewLabel: labelOf(fallback),
+        previewSongId: artistTrack?.songId,
+        previewLabel: labelFor(artistTrack),
         waitForInteraction: true,
         builder: (_, p) => WrappedArtistScratchSlide(
           report: r,
           palette: p,
+          onResolved: _onInteractionResolved,
+        ),
+      ));
+    }
+
+    if (r.obsessions.topSongs.length >= 4) {
+      slides.add(_MobileSlide(
+        palette: WrappedPalettes.emerald,
+        previewSongId: showdownTrack?.songId,
+        previewLabel: labelFor(showdownTrack),
+        waitForInteraction: true,
+        builder: (_, p) => WrappedShowdownSlide(
+          report: r,
+          palette: p,
+          onPreviewTrack: _previewSpecificTrack,
           onResolved: _onInteractionResolved,
         ),
       ));
@@ -531,11 +604,23 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     if (hasConfessions) {
       slides.add(_MobileSlide(
         palette: WrappedPalettes.obsidian,
-        previewSongId:
-            songIdOf(r.obsessions.repeatAnthem ?? r.obsessions.lateNightTrack),
-        previewLabel:
-            labelOf(r.obsessions.repeatAnthem ?? r.obsessions.lateNightTrack),
+        previewSongId: confessionTrack?.songId,
+        previewLabel: labelFor(confessionTrack),
         builder: (_, p) => WrappedConfessionsSlide(
+          report: r,
+          palette: p,
+          onPreviewTrack: _previewSpecificTrack,
+        ),
+      ));
+    }
+
+    if (r.obsessions.topSongs.length >= 3) {
+      slides.add(_MobileSlide(
+        palette: WrappedPalettes.magenta,
+        previewSongId: wheelTrack?.songId,
+        previewLabel: labelFor(wheelTrack),
+        waitForInteraction: true,
+        builder: (_, p) => WrappedSpinWheelSlide(
           report: r,
           palette: p,
           onPreviewTrack: _previewSpecificTrack,
@@ -547,8 +632,8 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
       final dna = r.genreDna!;
       slides.add(_MobileSlide(
         palette: WrappedPalettes.ultraviolet,
-        previewSongId: songIdOf(dna.families.first.featuredTrack),
-        previewLabel: labelOf(dna.families.first.featuredTrack),
+        previewSongId: genreTrack?.songId,
+        previewLabel: labelFor(genreTrack),
         builder: (_, p) => WrappedInteractiveGenreSlide(
           dna: dna,
           palette: p,
@@ -558,14 +643,10 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     }
 
     if (r.seasons != null) {
-      final peak = r.seasons!.buckets.fold<WrappedSeasonBucket>(
-        r.seasons!.buckets.first,
-        (best, b) => b.listenedMs > best.listenedMs ? b : best,
-      );
       slides.add(_MobileSlide(
         palette: WrappedPalettes.cobalt,
-        previewSongId: songIdOf(peak.signatureTrack),
-        previewLabel: labelOf(peak.signatureTrack),
+        previewSongId: seasonTrack?.songId,
+        previewLabel: labelFor(seasonTrack),
         builder: (_, p) => WrappedInteractiveSeasonsSlide(
           seasons: r.seasons!,
           palette: p,
@@ -575,14 +656,10 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     }
 
     if (r.circadian != null) {
-      final topDp = r.circadian!.windows.fold<WrappedDaypart>(
-        r.circadian!.windows.first,
-        (best, w) => w.listenedMs > best.listenedMs ? w : best,
-      );
       slides.add(_MobileSlide(
         palette: WrappedPalettes.obsidian,
-        previewSongId: songIdOf(topDp.signatureTrack),
-        previewLabel: labelOf(topDp.signatureTrack),
+        previewSongId: circadianTrack?.songId,
+        previewLabel: labelFor(circadianTrack),
         builder: (_, p) => WrappedInteractiveCircadianSlide(
           circadian: r.circadian!,
           palette: p,
@@ -594,8 +671,8 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     if (r.timeMachine != null) {
       slides.add(_MobileSlide(
         palette: WrappedPalettes.emerald,
-        previewSongId: songIdOf(fallback),
-        previewLabel: labelOf(fallback),
+        previewSongId: eraTrack?.songId,
+        previewLabel: labelFor(eraTrack),
         builder: (_, p) => WrappedInteractiveEraSlide(
           timeMachine: r.timeMachine!,
           palette: p,
@@ -603,11 +680,18 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
       ));
     }
 
+    slides.add(_MobileSlide(
+      palette: WrappedPalettes.vermilion,
+      previewSongId: reportCardTrack?.songId,
+      previewLabel: labelFor(reportCardTrack),
+      builder: (_, p) => WrappedReportCardSlide(report: r, palette: p),
+    ));
+
     final arch = r.archetype;
     slides.add(_MobileSlide(
       palette: WrappedPalettes.byId(arch.paletteId),
-      previewSongId: songIdOf(arch.featuredTrack),
-      previewLabel: labelOf(arch.featuredTrack),
+      previewSongId: finaleTrack?.songId,
+      previewLabel: labelFor(finaleTrack),
       waitForInteraction: true,
       builder: (ctx, p) => Center(
         child: SingleChildScrollView(
