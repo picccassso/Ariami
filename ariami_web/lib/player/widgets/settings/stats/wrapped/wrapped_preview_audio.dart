@@ -41,12 +41,16 @@ class WrappedPreviewAudio extends ChangeNotifier {
   Future<void> previewTrack(String? songId) async {
     if (_disposed) return;
     if (songId == null || songId.isEmpty) {
-      _activeSongId = null;
+      if (_activeSongId != null) {
+        _activeSongId = null;
+        notifyListeners();
+      }
       await _stopPlayer();
       return;
     }
     if (songId == _activeSongId && !_muted && _player.playing) return;
     _activeSongId = songId;
+    notifyListeners();
     if (_muted) return;
     await _startSong(songId);
   }

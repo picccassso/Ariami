@@ -81,6 +81,7 @@ class WrappedCalculator {
     final buckets = <String, _BucketAcc>{};
     final seasonBuckets = <int, _BucketAcc>{};
     final hourlyMs = List<int>.filled(24, 0);
+    final weekdayMs = List<int>.filled(7, 0);
     final dayparts = <String, _DaypartAcc>{
       'morning': _DaypartAcc('morning', 'Morning', '5 AM – 12 PM'),
       'afternoon': _DaypartAcc('afternoon', 'Afternoon', '12 PM – 5 PM'),
@@ -95,6 +96,19 @@ class WrappedCalculator {
     final decades = <int, _DecadeAcc>{};
     final crossoverCounts = <String, _CrossoverAcc>{};
     final songDayPlays = <String, Map<String, int>>{};
+    final lateNightSongPlays = <String, int>{};
+
+    // First played song of the period & continuous listening sessions.
+    String? firstSongId;
+    String? firstSongDay;
+    int? firstSongOccurredAt;
+    var curSessionMs = 0;
+    var curSessionTracks = 0;
+    String? curSessionDay;
+    int? lastEventOccurredAt;
+    var bestSessionMs = 0;
+    var bestSessionTracks = 0;
+    String? bestSessionDay;
 
     // Track ordered play events for session genre crossovers.
     String? prevSubGenre;
@@ -160,7 +174,37 @@ class WrappedCalculator {
       if (plays > 0) {
         final dayMap = songDayPlays.putIfAbsent(event.songId, () => {});
         dayMap.update(localDay, (v) => v + plays, ifAbsent: () => plays);
+        if (firstSongOccurredAt == null ||
+            event.occurredAtMs < firstSongOccurredAt) {
+          firstSongOccurredAt = event.occurredAtMs;
+          firstSongId = event.songId;
+          firstSongDay = localDay;
+        }
+        if (local.hour < 5) {
+          lateNightSongPlays.update(
+            event.songId,
+            (v) => v + plays,
+            ifAbsent: () => plays,
+          );
+        }
       }
+
+      // Continuous listening sessions (events within 20 min gap)
+      if (lastEventOccurredAt == null ||
+          (event.occurredAtMs - lastEventOccurredAt).abs() > _sessionGapMs) {
+        if (curSessionMs > bestSessionMs) {
+          bestSessionMs = curSessionMs;
+          bestSessionTracks = curSessionTracks;
+          bestSessionDay = curSessionDay;
+        }
+        curSessionMs = ms;
+        curSessionTracks = plays;
+        curSessionDay = localDay;
+      } else {
+        curSessionMs += ms;
+        curSessionTracks += plays;
+      }
+      lastEventOccurredAt = event.occurredAtMs;
 
       // Credited artists
       final credits = _splitter.split(artistDisplay);
@@ -326,6 +370,7 @@ class WrappedCalculator {
       // Circadian & weekday/weekend
       final weight = ms > 0 ? ms : plays * 180000;
       hourlyMs[local.hour] += ms;
+      weekdayMs[local.weekday - 1] += ms;
       final dpKey = _daypartId(local.hour);
       dayparts[dpKey]!.add(
         ms: ms,
@@ -411,6 +456,12 @@ class WrappedCalculator {
             topTrack: _pickTrack(biggestDayAcc.songMs, songRefById),
           );
 
+    if (curSessionMs > bestSessionMs) {
+      bestSessionMs = curSessionMs;
+      bestSessionTracks = curSessionTracks;
+      bestSessionDay = curSessionDay;
+    }
+
     final pulse = WrappedPulse(
       totalListenedMs: totalListenedMs,
       totalPlays: totalPlays,
@@ -422,6 +473,12 @@ class WrappedCalculator {
       biggestDay: biggestDay,
       sourceShares: _normalizeShares(sources),
       clientShares: _normalizeShares(clients),
+      weekdayMs: weekdayMs,
+      longestSessionMs: bestSessionMs,
+      longestSessionTracks: bestSessionTracks,
+      longestSessionDay: bestSessionDay,
+      firstTrack: firstSongId == null ? null : songRefById[firstSongId],
+      firstTrackDay: firstSongDay,
     );
 
     // Genre DNA (only when >=20% of plays carry a genre tag)
@@ -593,11 +650,16 @@ class WrappedCalculator {
 
     // Repeat Anthem (highest single-day play binge, tie-broken by total plays)
     WrappedTrackRef? repeatAnthem;
+    String? repeatAnthemDay;
     var repeatPeakDayPlays = 0;
     for (final entry in songDayPlays.entries) {
       var peak = 0;
-      for (final count in entry.value.values) {
-        if (count > peak) peak = count;
+      String? peakDay;
+      for (final dayEntry in entry.value.entries) {
+        if (dayEntry.value > peak) {
+          peak = dayEntry.value;
+          peakDay = dayEntry.key;
+        }
       }
       if (peak > repeatPeakDayPlays ||
           (peak == repeatPeakDayPlays &&
@@ -605,8 +667,24 @@ class WrappedCalculator {
               (songs[entry.key]?.plays ?? 0) > (repeatAnthem?.plays ?? 0))) {
         repeatPeakDayPlays = peak;
         repeatAnthem = songRefById[entry.key];
+        repeatAnthemDay = peakDay;
       }
     }
+
+    // Late-night confession track (midnight – 5 AM)
+    WrappedTrackRef? lateNightTrack;
+    var lateNightTrackPlays = 0;
+    for (final entry in lateNightSongPlays.entries) {
+      if (entry.value > lateNightTrackPlays) {
+        lateNightTrackPlays = entry.value;
+        lateNightTrack = songRefById[entry.key];
+      }
+    }
+
+    final top5ArtistsShare = topArtists
+        .take(5)
+        .fold<double>(0, (sum, a) => sum + a.share)
+        .clamp(0.0, 1.0);
 
     // YoY Breakouts
     WrappedBreakout? breakoutGenre;
@@ -636,6 +714,10 @@ class WrappedCalculator {
       topAlbums: topAlbums,
       repeatAnthem: repeatPeakDayPlays >= 3 ? repeatAnthem : null,
       repeatAnthemPeakDayPlays: repeatPeakDayPlays >= 3 ? repeatPeakDayPlays : 0,
+      repeatAnthemDay: repeatPeakDayPlays >= 3 ? repeatAnthemDay : null,
+      lateNightTrack: lateNightTrackPlays >= 2 ? lateNightTrack : null,
+      lateNightTrackPlays: lateNightTrackPlays >= 2 ? lateNightTrackPlays : 0,
+      top5ArtistsShare: top5ArtistsShare,
       breakoutGenre: breakoutGenre,
       breakoutArtist: breakoutArtist,
       albumPuristShare: albumPuristShare,

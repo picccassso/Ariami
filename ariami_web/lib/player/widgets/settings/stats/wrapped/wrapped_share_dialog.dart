@@ -16,18 +16,22 @@ Future<void> showWrappedShareDialog({
   required BuildContext context,
   required WrappedReport report,
   required PlayerApiClient? client,
-  WrappedShareCardKind initialKind = WrappedShareCardKind.archetype,
+  WrappedShareCardKind initialKind = WrappedShareCardKind.topPicks,
 }) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   final handler = maybeReadHost(context)?.statsShareHandler;
+  final themeData = Theme.of(context);
   return showDialog<void>(
     context: context,
-    builder: (_) => _WrappedShareDialog(
-      report: report,
-      client: client,
-      initialKind: initialKind,
-      messenger: messenger,
-      shareHandler: handler,
+    builder: (_) => Theme(
+      data: themeData,
+      child: _WrappedShareDialog(
+        report: report,
+        client: client,
+        initialKind: initialKind,
+        messenger: messenger,
+        shareHandler: handler,
+      ),
     ),
   );
 }
@@ -56,15 +60,20 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
   final GlobalKey _shareBtnKey = GlobalKey();
   late WrappedShareCardKind _kind;
   late WrappedPalette _palette;
+  bool _storyFormat = false;
   bool _busy = false;
 
   List<WrappedShareCardKind> get _availableKinds => [
+        WrappedShareCardKind.topPicks,
+        if (widget.report.obsessions.topArtists.isNotEmpty)
+          WrappedShareCardKind.festival,
+        if (widget.report.obsessions.topSongs.isNotEmpty)
+          WrappedShareCardKind.receipt,
         WrappedShareCardKind.archetype,
         if (widget.report.genreDna != null) WrappedShareCardKind.genreDna,
         if (widget.report.seasons != null) WrappedShareCardKind.seasons,
         if (widget.report.circadian != null) WrappedShareCardKind.circadian,
         if (widget.report.timeMachine != null) WrappedShareCardKind.timeMachine,
-        WrappedShareCardKind.topPicks,
       ];
 
   @override
@@ -79,7 +88,8 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
     final token = widget.report.periodLabel
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
-    return 'ariami_wrapped_${token}_${_kind.name}.png';
+    final suffix = _storyFormat ? '_story' : '';
+    return 'ariami_wrapped_${token}_${_kind.name}$suffix.png';
   }
 
   Future<Uint8List?> _capturePng() async {
@@ -177,26 +187,45 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
               child: Row(
                 children: [
                   Text('Palette:', style: TextStyle(fontSize: 12, color: colors.textSecondary)),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   for (final p in WrappedPalettes.all)
                     Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: GestureDetector(
-                        onTap: () => setState(() => _palette = p),
-                        child: Container(
-                          width: 22,
-                          height: 22,
-                          decoration: BoxDecoration(
-                            gradient: p.gradient,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: _palette.id == p.id ? colors.textPrimary : colors.border,
-                              width: _palette.id == p.id ? 2.5 : 1,
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Tooltip(
+                        message: p.name,
+                        child: GestureDetector(
+                          onTap: () => setState(() => _palette = p),
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            decoration: BoxDecoration(
+                              gradient: p.gradient,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: _palette.id == p.id ? colors.textPrimary : colors.border,
+                                width: _palette.id == p.id ? 2.5 : 1,
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
+                  const Spacer(),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Poster')),
+                      ButtonSegment(value: true, label: Text('Story 9:16')),
+                    ],
+                    selected: {_storyFormat},
+                    showSelectedIcon: false,
+                    style: SegmentedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      textStyle: const TextStyle(fontSize: 11.5),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onSelectionChanged: (v) =>
+                        setState(() => _storyFormat = v.first),
+                  ),
                 ],
               ),
             ),
@@ -212,6 +241,7 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
                       kind: _kind,
                       palette: _palette,
                       client: widget.client,
+                      storyFormat: _storyFormat,
                     ),
                   ),
                 ),

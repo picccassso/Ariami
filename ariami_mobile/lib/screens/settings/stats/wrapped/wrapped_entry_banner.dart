@@ -96,17 +96,12 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   void _openWrapped() {
     final years = _years;
     if (years == null) return;
-    final initialYear = years.availableYears.isNotEmpty
-        ? years.availableYears.first
-        : years.currentYear;
     unawaited(
       openAriamiWrapped(
         context: context,
         yearsSummary: years,
-        initialScope: years.availableYears.isNotEmpty
-            ? WrappedScope.year
-            : WrappedScope.allTime,
-        initialYear: initialYear,
+        initialScope: WrappedScope.year,
+        initialYear: years.currentYear,
       ),
     );
   }
@@ -122,16 +117,13 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     if (!_loaded || _dismissed) return const SizedBox.shrink();
     final years = _years;
     if (years == null) return const SizedBox.shrink();
-    if (widget.seasonalOnly && !years.hasAnyEligible) {
+    final displayYear = years.currentYear;
+    final hasThisYear = years.currentYearPlays >= years.minPlaysThreshold;
+    if (widget.seasonalOnly && !hasThisYear) {
       return const SizedBox.shrink();
     }
-
-    final displayYear = years.availableYears.isNotEmpty
-        ? years.availableYears.first
-        : years.currentYear;
-    final isCurrentYear = displayYear == years.currentYear;
-    final subtitle = years.hasAnyEligible
-        ? 'Genre DNA, musical seasons, 24h taste clock & era time machine.'
+    final subtitle = hasThisYear
+        ? 'Quizzes, confessions, Genre DNA, Top 5 & IG posters.'
         : 'Play ${math.max(1, years.minPlaysThreshold - years.currentYearPlays)} more tracks to unlock $displayYear Wrapped.';
 
     return Padding(
@@ -168,6 +160,15 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
                 children: [
                   Row(
                     children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: Image.asset(
+                          'assets/Ariami_icon.png',
+                          width: 18,
+                          height: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 7),
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
@@ -178,9 +179,9 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
-                          isCurrentYear && !isWrappedSeasonNow()
-                              ? 'LIVE YEAR IN PROGRESS'
-                              : 'ARIAMI WRAPPED',
+                          isWrappedSeasonNow()
+                              ? 'ARIAMI WRAPPED'
+                              : 'ARIAMI WRAPPED · LIVE',
                           style: WrappedType.heading(
                             10.5,
                             color: const Color(0xFF14160A),
@@ -211,7 +212,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '$displayYear GENRE & ERA DNA',
+                              'UNWRAP YOUR $displayYear',
                               style: WrappedType.poster(
                                 32,
                                 color: const Color(0xFFFFFAF2),
@@ -243,7 +244,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              years.hasAnyEligible ? 'OPEN' : 'VIEW',
+                              hasThisYear ? 'UNWRAP' : 'VIEW',
                               style: WrappedType.heading(
                                 13,
                                 color: const Color(0xFF14160A),

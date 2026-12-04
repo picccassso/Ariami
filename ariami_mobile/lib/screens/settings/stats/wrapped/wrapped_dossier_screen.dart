@@ -17,19 +17,13 @@ class WrappedDossierView extends StatefulWidget {
   const WrappedDossierView({
     super.key,
     required this.report,
-    required this.yearsSummary,
     required this.loading,
-    required this.onSelectPeriod,
-    required this.onToggleIncludeImported,
     required this.onReplayStory,
     required this.onClose,
   });
 
   final WrappedReport report;
-  final WrappedYearsSummary yearsSummary;
   final bool loading;
-  final void Function(WrappedScope scope, int? year) onSelectPeriod;
-  final ValueChanged<bool> onToggleIncludeImported;
   final VoidCallback onReplayStory;
   final VoidCallback onClose;
 
@@ -167,65 +161,38 @@ class _WrappedDossierViewState extends State<WrappedDossierView> {
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
+                    padding: const EdgeInsets.fromLTRB(4, 3, 9, 3),
                     decoration: BoxDecoration(
                       color: palette.accent,
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(6),
                     ),
-                    child: Text(
-                      'ARIAMI WRAPPED',
-                      style: WrappedType.heading(11, color: palette.onAccent),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: Image.asset(
+                            'assets/Ariami_icon.png',
+                            width: 16,
+                            height: 16,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'ARIAMI WRAPPED ${report.year ?? DateTime.now().year}',
+                          style: WrappedType.heading(11, color: palette.onAccent),
+                        ),
+                      ],
                     ),
                   ),
                   const Spacer(),
-                  if (report.hasSpotifyImport)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: _MobileChip(
-                        label: report.includeImported ? 'All History' : 'Ariami Only',
-                        selected: !report.includeImported,
-                        palette: palette,
-                        onTap: () => widget
-                            .onToggleIncludeImported(!report.includeImported),
-                      ),
-                    ),
                   IconButton(
                     onPressed: widget.onClose,
                     icon: Icon(Icons.close_rounded, color: palette.ink),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final yr in widget.yearsSummary.availableYears)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: _MobileChip(
-                          label: '$yr',
-                          selected: report.scope == WrappedScope.year &&
-                              report.year == yr,
-                          palette: palette,
-                          onTap: () =>
-                              widget.onSelectPeriod(WrappedScope.year, yr),
-                        ),
-                      ),
-                    _MobileChip(
-                      label: 'All-Time DNA',
-                      selected: report.scope == WrappedScope.allTime,
-                      palette: palette,
-                      onTap: () =>
-                          widget.onSelectPeriod(WrappedScope.allTime, null),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 14),
               Text(
                 '${report.periodLabel.toUpperCase()} · ARCHETYPE',
                 style: WrappedType.kicker(palette.accent),
@@ -817,42 +784,6 @@ class _Card extends StatelessWidget {
           const SizedBox(height: 10),
           child,
         ],
-      ),
-    );
-  }
-}
-
-class _MobileChip extends StatelessWidget {
-  const _MobileChip({
-    required this.label,
-    required this.selected,
-    required this.palette,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final WrappedPalette palette;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? palette.ink : palette.cardSurface,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: palette.ink.withValues(alpha: 0.28)),
-        ),
-        child: Text(
-          label,
-          style: WrappedType.heading(
-            12,
-            color: selected ? palette.bgStart : palette.ink,
-          ),
-        ),
       ),
     );
   }

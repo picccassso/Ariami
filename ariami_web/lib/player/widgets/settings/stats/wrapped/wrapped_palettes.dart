@@ -115,6 +115,19 @@ class WrappedPalettes {
     onAccent: Color(0xFF061C1B),
   );
 
+  static const paper = WrappedPalette(
+    id: 'paper',
+    name: 'Vinyl Paper',
+    bgStart: Color(0xFFF4EDE2),
+    bgEnd: Color(0xFFE6DCCB),
+    accent: Color(0xFFD92B1C),
+    secondary: Color(0xFF1F4AE0),
+    ink: Color(0xFF151412),
+    mutedInk: Color(0xFF5D564E),
+    cardSurface: Color(0x14000000),
+    onAccent: Color(0xFFFFFBF5),
+  );
+
   static const List<WrappedPalette> all = [
     vermilion,
     ultraviolet,
@@ -122,6 +135,7 @@ class WrappedPalettes {
     obsidian,
     emerald,
     magenta,
+    paper,
   ];
 
   static WrappedPalette byId(String? id) => all.firstWhere(
@@ -218,6 +232,26 @@ String formatWrappedDate(String localDay) {
   final dt = DateTime.tryParse(localDay);
   if (dt == null) return localDay;
   return '${formatWrappedMonth(dt.month)} ${dt.day}, ${dt.year}';
+}
+
+String formatWrappedShortDate(String localDay) {
+  final dt = DateTime.tryParse(localDay);
+  if (dt == null) return localDay;
+  const short = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  return '${short[dt.month - 1]} ${dt.day}';
+}
+
+String formatWrappedNumber(int value) {
+  final s = value.toString();
+  final buf = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 == 0) buf.write(',');
+    buf.write(s[i]);
+  }
+  return buf.toString();
 }
 
 bool isWrappedSeasonNow([DateTime? now]) {

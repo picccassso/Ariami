@@ -102,17 +102,12 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   void _openWrapped() {
     final years = _years;
     if (years == null) return;
-    final initialYear = years.availableYears.isNotEmpty
-        ? years.availableYears.first
-        : years.currentYear;
     unawaited(
       showAriamiWrapped(
         context: context,
         yearsSummary: years,
-        initialScope: years.availableYears.isNotEmpty
-            ? WrappedScope.year
-            : WrappedScope.allTime,
-        initialYear: initialYear,
+        initialScope: WrappedScope.year,
+        initialYear: years.currentYear,
       ),
     );
   }
@@ -128,17 +123,14 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     if (!_loaded || _dismissed) return const SizedBox.shrink();
     final years = _years;
     if (years == null) return const SizedBox.shrink();
-    if (widget.seasonalOnly && !years.hasAnyEligible) {
+    final displayYear = years.currentYear;
+    final hasThisYear = years.currentYearPlays >= years.minPlaysThreshold;
+    if (widget.seasonalOnly && !hasThisYear) {
       return const SizedBox.shrink();
     }
-
-    final displayYear = years.availableYears.isNotEmpty
-        ? years.availableYears.first
-        : years.currentYear;
-    final isCurrentYear = displayYear == years.currentYear;
-    final subtitle = years.hasAnyEligible
-        ? 'Explore your Genre DNA, musical seasons, 24-hour taste clock & era time machine.'
-        : 'Listen to ${math.max(1, years.minPlaysThreshold - years.currentYearPlays)} more tracks to unlock your full $displayYear Genre & Era DNA.';
+    final subtitle = hasThisYear
+        ? 'Quizzes, listening confessions, Genre DNA, Top 5 & Instagram-ready posters.'
+        : 'Listen to ${math.max(1, years.minPlaysThreshold - years.currentYearPlays)} more tracks to unlock your $displayYear Ariami Wrapped.';
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -183,6 +175,15 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
                         children: [
                           Row(
                             children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(5),
+                                child: Image.asset(
+                                  'assets/Ariami_icon.png',
+                                  width: 20,
+                                  height: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 9,
@@ -193,29 +194,20 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
                                   borderRadius: BorderRadius.circular(999),
                                 ),
                                 child: Text(
-                                  isCurrentYear && !isWrappedSeasonNow()
-                                      ? 'LIVE YEAR IN PROGRESS'
-                                      : 'ARIAMI WRAPPED',
+                                  isWrappedSeasonNow()
+                                      ? 'ARIAMI WRAPPED'
+                                      : 'ARIAMI WRAPPED · LIVE',
                                   style: WrappedType.heading(
                                     11,
                                     color: const Color(0xFF14160A),
                                   ),
                                 ),
                               ),
-                              if (years.availableYears.length > 1) ...[
-                                const SizedBox(width: 8),
-                                Text(
-                                  '${years.availableYears.length} YEARS + ALL-TIME',
-                                  style: WrappedType.kicker(
-                                    const Color(0xFFFFF4E6).withValues(alpha: 0.85),
-                                  ),
-                                ),
-                              ],
                             ],
                           ),
                           const SizedBox(height: 10),
                           Text(
-                            '$displayYear GENRE & ERA DNA',
+                            'UNWRAP YOUR $displayYear',
                             style: WrappedType.poster(
                               42,
                               color: const Color(0xFFFFFAF2),
@@ -234,6 +226,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
                     ),
                     const SizedBox(width: 16),
                     Column(
+                      mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.end,
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
@@ -264,7 +257,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                years.hasAnyEligible ? 'OPEN WRAPPED' : 'PREVIEW',
+                                hasThisYear ? 'UNWRAP $displayYear' : 'PREVIEW',
                                 style: WrappedType.heading(
                                   14,
                                   color: const Color(0xFF14160A),

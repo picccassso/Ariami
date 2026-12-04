@@ -265,6 +265,12 @@ class WrappedPulse {
     this.biggestDay,
     this.sourceShares = const {},
     this.clientShares = const {},
+    this.weekdayMs = const [],
+    this.longestSessionMs = 0,
+    this.longestSessionTracks = 0,
+    this.longestSessionDay,
+    this.firstTrack,
+    this.firstTrackDay,
   });
 
   final int totalListenedMs;
@@ -277,6 +283,12 @@ class WrappedPulse {
   final WrappedBiggestDay? biggestDay;
   final Map<String, double> sourceShares;
   final Map<String, double> clientShares;
+  final List<int> weekdayMs;
+  final int longestSessionMs;
+  final int longestSessionTracks;
+  final String? longestSessionDay;
+  final WrappedTrackRef? firstTrack;
+  final String? firstTrackDay;
 
   Map<String, dynamic> toJson() => {
         'totalListenedMs': totalListenedMs,
@@ -289,6 +301,13 @@ class WrappedPulse {
         if (biggestDay != null) 'biggestDay': biggestDay!.toJson(),
         'sourceShares': sourceShares,
         'clientShares': clientShares,
+        if (weekdayMs.isNotEmpty) 'weekdayMs': weekdayMs,
+        if (longestSessionMs > 0) 'longestSessionMs': longestSessionMs,
+        if (longestSessionTracks > 0)
+          'longestSessionTracks': longestSessionTracks,
+        if (longestSessionDay != null) 'longestSessionDay': longestSessionDay,
+        if (firstTrack != null) 'firstTrack': firstTrack!.toJson(),
+        if (firstTrackDay != null) 'firstTrackDay': firstTrackDay,
       };
 
   factory WrappedPulse.fromJson(Map<String, dynamic> json) => WrappedPulse(
@@ -305,6 +324,19 @@ class WrappedPulse {
             : null,
         sourceShares: _doubleMap(json['sourceShares']),
         clientShares: _doubleMap(json['clientShares']),
+        weekdayMs: (json['weekdayMs'] as List<dynamic>? ?? const [])
+            .whereType<num>()
+            .map((n) => n.toInt())
+            .toList(),
+        longestSessionMs: (json['longestSessionMs'] as num?)?.toInt() ?? 0,
+        longestSessionTracks:
+            (json['longestSessionTracks'] as num?)?.toInt() ?? 0,
+        longestSessionDay: json['longestSessionDay'] as String?,
+        firstTrack: json['firstTrack'] is Map<String, dynamic>
+            ? WrappedTrackRef.fromJson(
+                json['firstTrack'] as Map<String, dynamic>)
+            : null,
+        firstTrackDay: json['firstTrackDay'] as String?,
       );
 }
 
@@ -783,6 +815,10 @@ class WrappedObsessions {
     required this.topAlbums,
     this.repeatAnthem,
     this.repeatAnthemPeakDayPlays = 0,
+    this.repeatAnthemDay,
+    this.lateNightTrack,
+    this.lateNightTrackPlays = 0,
+    this.top5ArtistsShare = 0,
     this.breakoutGenre,
     this.breakoutArtist,
     this.albumPuristShare = 0,
@@ -793,6 +829,10 @@ class WrappedObsessions {
   final List<WrappedAlbumStat> topAlbums;
   final WrappedTrackRef? repeatAnthem;
   final int repeatAnthemPeakDayPlays;
+  final String? repeatAnthemDay;
+  final WrappedTrackRef? lateNightTrack;
+  final int lateNightTrackPlays;
+  final double top5ArtistsShare;
   final WrappedBreakout? breakoutGenre;
   final WrappedBreakout? breakoutArtist;
   final double albumPuristShare;
@@ -803,6 +843,10 @@ class WrappedObsessions {
         'topAlbums': topAlbums.map((a) => a.toJson()).toList(),
         if (repeatAnthem != null) 'repeatAnthem': repeatAnthem!.toJson(),
         'repeatAnthemPeakDayPlays': repeatAnthemPeakDayPlays,
+        if (repeatAnthemDay != null) 'repeatAnthemDay': repeatAnthemDay,
+        if (lateNightTrack != null) 'lateNightTrack': lateNightTrack!.toJson(),
+        if (lateNightTrackPlays > 0) 'lateNightTrackPlays': lateNightTrackPlays,
+        if (top5ArtistsShare > 0) 'top5ArtistsShare': top5ArtistsShare,
         if (breakoutGenre != null) 'breakoutGenre': breakoutGenre!.toJson(),
         if (breakoutArtist != null) 'breakoutArtist': breakoutArtist!.toJson(),
         'albumPuristShare': albumPuristShare,
@@ -828,6 +872,14 @@ class WrappedObsessions {
             : null,
         repeatAnthemPeakDayPlays:
             (json['repeatAnthemPeakDayPlays'] as num?)?.toInt() ?? 0,
+        repeatAnthemDay: json['repeatAnthemDay'] as String?,
+        lateNightTrack: json['lateNightTrack'] is Map<String, dynamic>
+            ? WrappedTrackRef.fromJson(
+                json['lateNightTrack'] as Map<String, dynamic>)
+            : null,
+        lateNightTrackPlays:
+            (json['lateNightTrackPlays'] as num?)?.toInt() ?? 0,
+        top5ArtistsShare: (json['top5ArtistsShare'] as num?)?.toDouble() ?? 0,
         breakoutGenre: json['breakoutGenre'] is Map<String, dynamic>
             ? WrappedBreakout.fromJson(
                 json['breakoutGenre'] as Map<String, dynamic>)

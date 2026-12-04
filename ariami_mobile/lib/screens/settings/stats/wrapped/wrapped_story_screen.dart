@@ -6,8 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../../services/api/connection_service.dart';
-import 'wrapped_charts.dart';
 import 'wrapped_dossier_screen.dart';
+import 'wrapped_interactive_slides.dart';
 import 'wrapped_palettes.dart';
 import 'wrapped_preview_audio.dart';
 import 'wrapped_share_cards.dart';
@@ -23,24 +23,16 @@ Future<void> openAriamiWrapped({
     MaterialPageRoute<void>(
       fullscreenDialog: true,
       builder: (_) => _MobileWrappedFlowScreen(
-        yearsSummary: yearsSummary,
-        initialScope: initialScope,
-        initialYear: initialYear,
+        year: initialYear ?? yearsSummary.currentYear,
       ),
     ),
   );
 }
 
 class _MobileWrappedFlowScreen extends StatefulWidget {
-  const _MobileWrappedFlowScreen({
-    required this.yearsSummary,
-    required this.initialScope,
-    this.initialYear,
-  });
+  const _MobileWrappedFlowScreen({required this.year});
 
-  final WrappedYearsSummary yearsSummary;
-  final WrappedScope initialScope;
-  final int? initialYear;
+  final int year;
 
   @override
   State<_MobileWrappedFlowScreen> createState() =>
@@ -48,9 +40,6 @@ class _MobileWrappedFlowScreen extends StatefulWidget {
 }
 
 class _MobileWrappedFlowScreenState extends State<_MobileWrappedFlowScreen> {
-  late WrappedScope _scope;
-  int? _year;
-  bool _includeImported = true;
   bool _loading = true;
   bool _storyMode = true;
   String? _error;
@@ -59,15 +48,10 @@ class _MobileWrappedFlowScreenState extends State<_MobileWrappedFlowScreen> {
   @override
   void initState() {
     super.initState();
-    _scope = widget.initialScope;
-    _year = widget.initialYear ??
-        (widget.yearsSummary.availableYears.isNotEmpty
-            ? widget.yearsSummary.availableYears.first
-            : widget.yearsSummary.currentYear);
-    unawaited(_fetchReport(startStory: true));
+    unawaited(_fetchReport());
   }
 
-  Future<void> _fetchReport({required bool startStory}) async {
+  Future<void> _fetchReport() async {
     setState(() {
       _loading = true;
       _error = null;
@@ -81,10 +65,11 @@ class _MobileWrappedFlowScreenState extends State<_MobileWrappedFlowScreen> {
       return;
     }
     try {
+      // Current year only + always include Spotify + Ariami combined.
       final report = await client.getWrappedReport(
-        scope: _scope,
-        year: _scope == WrappedScope.year ? _year : null,
-        includeImported: _includeImported,
+        scope: WrappedScope.year,
+        year: widget.year,
+        includeImported: true,
       );
       if (!mounted) return;
       setState(() {
@@ -92,7 +77,7 @@ class _MobileWrappedFlowScreenState extends State<_MobileWrappedFlowScreen> {
         _loading = false;
         if (report == null) {
           _error = 'Your server needs an update to support Ariami Wrapped.';
-        } else if (startStory) {
+        } else {
           _storyMode = report.isEligible;
         }
       });
@@ -118,7 +103,7 @@ class _MobileWrappedFlowScreenState extends State<_MobileWrappedFlowScreen> {
                     const CircularProgressIndicator(color: Color(0xFFD6FF3F)),
                     const SizedBox(height: 16),
                     Text(
-                      'COMPOSING YOUR GENRE & ERA DNA…',
+                      'COMPOSING YOUR ${widget.year} WRAPPED…',
                       style: WrappedType.kicker(const Color(0xFFD6FF3F)),
                     ),
                   ],
@@ -155,19 +140,7 @@ class _MobileWrappedFlowScreenState extends State<_MobileWrappedFlowScreen> {
 
     return WrappedDossierView(
       report: _report!,
-      yearsSummary: widget.yearsSummary,
       loading: _loading,
-      onSelectPeriod: (scope, year) {
-        setState(() {
-          _scope = scope;
-          _year = year;
-        });
-        unawaited(_fetchReport(startStory: false));
-      },
-      onToggleIncludeImported: (include) {
-        setState(() => _includeImported = include);
-        unawaited(_fetchReport(startStory: false));
-      },
       onReplayStory: () => setState(() => _storyMode = true),
       onClose: () => Navigator.of(context).pop(),
     );
@@ -180,11 +153,13 @@ class _MobileSlide {
     required this.previewSongId,
     required this.previewLabel,
     required this.builder,
+    this.waitForInteraction = false,
   });
 
   final WrappedPalette palette;
   final String? previewSongId;
   final String? previewLabel;
+  final bool waitForInteraction;
   final Widget Function(BuildContext context, WrappedPalette palette) builder;
 }
 
@@ -206,12 +181,14 @@ class _MobileWrappedStoryDeck extends StatefulWidget {
 
 class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     with SingleTickerProviderStateMixin {
-  static const Duration _slideDuration = Duration(seconds: 8);
+  static const Duration _slideDuration = Duration(seconds: 10);
 
   late final List<_MobileSlide> _slides;
   late final AnimationController _progress;
   final WrappedPreviewAudio _preview = WrappedPreviewAudio();
   int _index = 0;
+  bool _paused = false;
+  String? _livePreviewLabel;
 
   @override
   void initState() {
@@ -225,8 +202,28 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
   }
 
   void _startSlide() {
-    _progress.forward(from: 0);
-    unawaited(_preview.previewTrack(_slides[_index].previewSongId));
+    final slide = _slides[_index];
+    _livePreviewLabel = slide.previewLabel;
+    if (slide.waitForInteraction) {
+      _progress.value = 0;
+      _progress.stop();
+    } else if (!_paused) {
+      _progress.forward(from: 0);
+    }
+    if (slide.previewSongId != null) {
+      unawaited(_preview.previewTrack(slide.previewSongId));
+    }
+  }
+
+  void _onInteractionResolved() {
+    if (!mounted) return;
+    if (!_paused) _progress.forward(from: 0);
+  }
+
+  void _previewSpecificTrack(WrappedTrackRef track) {
+    if (!track.isPlayable) return;
+    setState(() => _livePreviewLabel = '${track.title} — ${track.artist}');
+    unawaited(_preview.previewTrack(track.songId));
   }
 
   void _next() {
@@ -242,11 +239,21 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
   void _prev() {
     HapticFeedback.selectionClick();
     if (_index == 0) {
-      _progress.forward(from: 0);
+      _startSlide();
       return;
     }
     setState(() => _index--);
     _startSlide();
+  }
+
+  void _togglePause() {
+    HapticFeedback.selectionClick();
+    setState(() => _paused = !_paused);
+    if (_paused) {
+      _progress.stop();
+    } else if (!_slides[_index].waitForInteraction || _progress.value > 0) {
+      _progress.forward();
+    }
   }
 
   @override
@@ -260,22 +267,21 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
   Widget build(BuildContext context) {
     final slide = _slides[_index];
     final p = slide.palette;
+    final yearText = '${widget.report.year ?? DateTime.now().year}';
 
     return Scaffold(
       backgroundColor: Colors.black,
-      body: AnimatedContainer(
-        duration: const Duration(milliseconds: 420),
-        curve: Curves.easeOutCubic,
-        decoration: BoxDecoration(gradient: p.gradient),
+      body: WrappedStageBackdrop(
+        palette: p,
         child: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 16),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
             child: Column(
               children: [
                 Row(
                   children: [
                     for (var i = 0; i < _slides.length; i++) ...[
-                      if (i > 0) const SizedBox(width: 4),
+                      if (i > 0) const SizedBox(width: 3.5),
                       Expanded(
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(99),
@@ -298,15 +304,36 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
                 const SizedBox(height: 8),
                 Row(
                   children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Image.asset(
+                        'assets/Ariami_icon.png',
+                        width: 17,
+                        height: 17,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
                     Text(
-                      'WRAPPED · ${widget.report.periodLabel.toUpperCase()}',
-                      style: WrappedType.kicker(p.ink),
+                      'Ariami Wrapped $yearText',
+                      style: WrappedType.heading(12.5, color: p.ink),
                     ),
                     const Spacer(),
+                    IconButton(
+                      onPressed: _togglePause,
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        _paused
+                            ? Icons.play_arrow_rounded
+                            : Icons.pause_rounded,
+                        color: p.ink,
+                        size: 20,
+                      ),
+                    ),
                     ListenableBuilder(
                       listenable: _preview,
                       builder: (_, __) => IconButton(
                         onPressed: () => unawaited(_preview.toggleMute()),
+                        visualDensity: VisualDensity.compact,
                         icon: Icon(
                           _preview.muted
                               ? Icons.volume_off_rounded
@@ -318,32 +345,26 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
                     ),
                     TextButton(
                       onPressed: widget.onFinish,
-                      style: TextButton.styleFrom(foregroundColor: p.ink),
+                      style: TextButton.styleFrom(
+                        foregroundColor: p.ink,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
                       child: const Text('Dossier'),
                     ),
                     IconButton(
                       onPressed: widget.onClose,
+                      visualDensity: VisualDensity.compact,
                       icon: Icon(Icons.close_rounded, color: p.ink),
                     ),
                   ],
                 ),
                 Expanded(
                   child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onLongPressStart: (_) => _progress.stop(),
-                    onLongPressEnd: (_) => _progress.forward(),
+                    behavior: HitTestBehavior.translucent,
                     onHorizontalDragEnd: (details) {
                       final v = details.primaryVelocity ?? 0;
                       if (v < -200) _next();
                       if (v > 200) _prev();
-                    },
-                    onTapUp: (details) {
-                      final width = MediaQuery.of(context).size.width;
-                      if (details.localPosition.dx < width * 0.3) {
-                        _prev();
-                      } else {
-                        _next();
-                      }
                     },
                     child: AnimatedSwitcher(
                       duration: const Duration(milliseconds: 320),
@@ -351,7 +372,7 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
                         opacity: anim,
                         child: SlideTransition(
                           position: Tween<Offset>(
-                            begin: const Offset(0, 0.04),
+                            begin: const Offset(0, 0.035),
                             end: Offset.zero,
                           ).animate(CurvedAnimation(
                             parent: anim,
@@ -367,21 +388,59 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
                     ),
                   ),
                 ),
-                if (slide.previewLabel != null)
-                  Row(
-                    children: [
-                      Icon(Icons.graphic_eq_rounded, size: 15, color: p.accent),
-                      const SizedBox(width: 6),
+                Row(
+                  children: [
+                    if (_livePreviewLabel != null)
                       Expanded(
-                        child: Text(
-                          slide.previewLabel!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: WrappedType.body(12, color: p.mutedInk),
+                        child: ListenableBuilder(
+                          listenable: _preview,
+                          builder: (_, __) => Row(
+                            children: [
+                              if (!_preview.muted &&
+                                  _preview.activeSongId != null)
+                                WrappedEqBars(color: p.accent, size: 13)
+                              else
+                                Icon(Icons.graphic_eq_rounded,
+                                    size: 15, color: p.mutedInk),
+                              const SizedBox(width: 7),
+                              Expanded(
+                                child: Text(
+                                  _livePreviewLabel!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: WrappedType.body(11.5, color: p.mutedInk),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
+                      )
+                    else
+                      const Spacer(),
+                    Text('${_index + 1}/${_slides.length}',
+                        style: WrappedType.body(11, color: p.mutedInk)),
+                    IconButton(
+                      onPressed: _index == 0 ? null : _prev,
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        Icons.chevron_left_rounded,
+                        color: _index == 0
+                            ? p.ink.withValues(alpha: 0.3)
+                            : p.ink,
                       ),
-                    ],
-                  ),
+                    ),
+                    IconButton(
+                      onPressed: _next,
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        _index + 1 >= _slides.length
+                            ? Icons.check_circle_rounded
+                            : Icons.chevron_right_rounded,
+                        color: p.accent,
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -402,211 +461,145 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
     final slides = <_MobileSlide>[
       _MobileSlide(
         palette: WrappedPalettes.vermilion,
+        previewSongId: null,
+        previewLabel: null,
+        waitForInteraction: true,
+        builder: (_, p) => WrappedUnwrapCurtain(
+          report: r,
+          palette: p,
+          onUnwrap: _next,
+        ),
+      ),
+      _MobileSlide(
+        palette: WrappedPalettes.cobalt,
         previewSongId: songIdOf(r.pulse.biggestDay?.topTrack),
         previewLabel: labelOf(r.pulse.biggestDay?.topTrack),
-        builder: (_, p) => _frame(p, 'CHAPTER 01 · YOUR RHYTHM', [
-          Text(
-            formatWrappedDuration(r.pulse.totalListenedMs).toUpperCase(),
-            style: WrappedType.poster(76, color: p.accent),
-          ),
-          Text(
-            'ACROSS ${r.pulse.activeDays} LISTENING DAYS',
-            style: WrappedType.heading(20, color: p.ink),
-          ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _badge(p, '${r.pulse.totalPlays}', 'PLAYS'),
-              _badge(p, '${r.pulse.uniqueArtists}', 'ARTISTS'),
-              _badge(p, '${r.pulse.longestStreakDays}D', 'STREAK'),
-            ],
-          ),
-          if (r.pulse.biggestDay != null) ...[
-            const SizedBox(height: 18),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: p.cardSurface,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('BIGGEST DAY', style: WrappedType.kicker(p.accent)),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${formatWrappedDate(r.pulse.biggestDay!.localDay)} · ${formatWrappedDuration(r.pulse.biggestDay!.listenedMs)}',
-                    style: WrappedType.heading(16, color: p.ink),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ]),
+        builder: (_, p) => WrappedPulseSlide(report: r, palette: p),
       ),
     ];
 
-    if (r.genreDna != null) {
-      final dna = r.genreDna!;
-      final top = dna.families.first;
+    if (r.obsessions.topSongs.length >= 4) {
+      slides.add(_MobileSlide(
+        palette: WrappedPalettes.magenta,
+        previewSongId: songIdOf(r.obsessions.topSongs.first),
+        previewLabel: 'Mystery audio clue playing…',
+        waitForInteraction: true,
+        builder: (_, p) => WrappedSongQuizSlide(
+          report: r,
+          palette: p,
+          onResolved: _onInteractionResolved,
+          onPreviewTrack: _previewSpecificTrack,
+        ),
+      ));
+    }
+
+    if (r.obsessions.topSongs.isNotEmpty) {
       slides.add(_MobileSlide(
         palette: WrappedPalettes.ultraviolet,
-        previewSongId: songIdOf(top.featuredTrack),
-        previewLabel: labelOf(top.featuredTrack),
-        builder: (_, p) => _frame(p, 'CHAPTER 02 · GENRE DNA', [
-          Text(top.name.toUpperCase(),
-              style: WrappedType.poster(56, color: p.ink)),
-          Text(
-            '${(top.share * 100).round()}% share · ${dna.diversityTier} (${dna.diversityScore}/100)',
-            style: WrappedType.body(13.5, color: p.mutedInk),
+        previewSongId: songIdOf(r.obsessions.topSongs.first),
+        previewLabel: labelOf(r.obsessions.topSongs.first),
+        builder: (_, p) => ListenableBuilder(
+          listenable: _preview,
+          builder: (_, __) => WrappedTopFiveSongsSlide(
+            report: r,
+            palette: p,
+            activeSongId: _preview.activeSongId,
+            onPreviewTrack: _previewSpecificTrack,
           ),
-          const SizedBox(height: 14),
-          WrappedGenreDnaBar(families: dna.families, height: 18),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final s in dna.topSubGenres.take(6))
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: p.cardSurface,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    '${s.name} ${(s.share * 100).round()}%',
-                    style: WrappedType.heading(12.5, color: p.ink),
-                  ),
-                ),
-            ],
-          ),
-          if (dna.crossovers.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: p.cardSurface,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('SESSION CROSSOVER', style: WrappedType.kicker(p.accent)),
-                  const SizedBox(height: 3),
-                  Text(
-                    '${dna.crossovers.first.fromGenre} ↔ ${dna.crossovers.first.toGenre}',
-                    style: WrappedType.heading(18, color: p.ink),
-                  ),
-                  Text(
-                    '${dna.crossovers.first.transitions} back-to-back genre switches',
-                    style: WrappedType.body(12, color: p.mutedInk),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ]),
+        ),
+      ));
+    }
+
+    if (r.obsessions.topArtists.isNotEmpty) {
+      slides.add(_MobileSlide(
+        palette: WrappedPalettes.vermilion,
+        previewSongId: songIdOf(fallback),
+        previewLabel: labelOf(fallback),
+        waitForInteraction: true,
+        builder: (_, p) => WrappedArtistScratchSlide(
+          report: r,
+          palette: p,
+          onResolved: _onInteractionResolved,
+        ),
+      ));
+    }
+
+    final hasConfessions = r.obsessions.repeatAnthem != null ||
+        r.obsessions.lateNightTrack != null ||
+        r.pulse.firstTrack != null ||
+        r.pulse.biggestDay != null;
+    if (hasConfessions) {
+      slides.add(_MobileSlide(
+        palette: WrappedPalettes.obsidian,
+        previewSongId:
+            songIdOf(r.obsessions.repeatAnthem ?? r.obsessions.lateNightTrack),
+        previewLabel:
+            labelOf(r.obsessions.repeatAnthem ?? r.obsessions.lateNightTrack),
+        builder: (_, p) => WrappedConfessionsSlide(
+          report: r,
+          palette: p,
+          onPreviewTrack: _previewSpecificTrack,
+        ),
+      ));
+    }
+
+    if (r.genreDna != null) {
+      final dna = r.genreDna!;
+      slides.add(_MobileSlide(
+        palette: WrappedPalettes.ultraviolet,
+        previewSongId: songIdOf(dna.families.first.featuredTrack),
+        previewLabel: labelOf(dna.families.first.featuredTrack),
+        builder: (_, p) => WrappedInteractiveGenreSlide(
+          dna: dna,
+          palette: p,
+          onPreviewTrack: _previewSpecificTrack,
+        ),
       ));
     }
 
     if (r.seasons != null) {
-      final seasons = r.seasons!;
-      final peak = seasons.buckets.fold<WrappedSeasonBucket>(
-        seasons.buckets.first,
+      final peak = r.seasons!.buckets.fold<WrappedSeasonBucket>(
+        r.seasons!.buckets.first,
         (best, b) => b.listenedMs > best.listenedMs ? b : best,
       );
       slides.add(_MobileSlide(
         palette: WrappedPalettes.cobalt,
         previewSongId: songIdOf(peak.signatureTrack),
         previewLabel: labelOf(peak.signatureTrack),
-        builder: (_, p) => _frame(p, 'CHAPTER 03 · MUSICAL SEASONS', [
-          Text(
-            seasons.headline ?? 'HOW YOUR SOUND EVOLVED',
-            style: WrappedType.heading(22, color: p.ink),
-          ),
-          const SizedBox(height: 18),
-          WrappedSeasonsRibbon(
-            buckets: seasons.buckets,
-            ink: p.ink,
-            mutedInk: p.mutedInk,
-            height: 140,
-          ),
-        ]),
+        builder: (_, p) => WrappedInteractiveSeasonsSlide(
+          seasons: r.seasons!,
+          palette: p,
+          onPreviewTrack: _previewSpecificTrack,
+        ),
       ));
     }
 
     if (r.circadian != null) {
-      final circ = r.circadian!;
-      final topDp = circ.windows.fold<WrappedDaypart>(
-        circ.windows.first,
+      final topDp = r.circadian!.windows.fold<WrappedDaypart>(
+        r.circadian!.windows.first,
         (best, w) => w.listenedMs > best.listenedMs ? w : best,
       );
       slides.add(_MobileSlide(
         palette: WrappedPalettes.obsidian,
         previewSongId: songIdOf(topDp.signatureTrack),
         previewLabel: labelOf(topDp.signatureTrack),
-        builder: (_, p) => _frame(p, 'CHAPTER 04 · 24-HOUR TASTE MAP', [
-          Center(
-            child: WrappedCircadianClock(
-              circadian: circ,
-              ink: p.ink,
-              mutedInk: p.mutedInk,
-              size: 174,
-            ),
-          ),
-          const SizedBox(height: 14),
-          for (final w in circ.windows)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 82,
-                    child: Text(w.label.toUpperCase(),
-                        style: WrappedType.kicker(p.accent)),
-                  ),
-                  Expanded(
-                    child: Text(
-                      w.topGenre ?? w.topArtist ?? '—',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: WrappedType.heading(15, color: p.ink),
-                    ),
-                  ),
-                  Text('${(w.share * 100).round()}%',
-                      style: WrappedType.heading(13.5, color: p.mutedInk)),
-                ],
-              ),
-            ),
-        ]),
+        builder: (_, p) => WrappedInteractiveCircadianSlide(
+          circadian: r.circadian!,
+          palette: p,
+          onPreviewTrack: _previewSpecificTrack,
+        ),
       ));
     }
 
     if (r.timeMachine != null) {
-      final tm = r.timeMachine!;
       slides.add(_MobileSlide(
         palette: WrappedPalettes.emerald,
         previewSongId: songIdOf(fallback),
         previewLabel: labelOf(fallback),
-        builder: (_, p) => _frame(p, 'CHAPTER 05 · ERA TIME MACHINE', [
-          Text('YOUR MUSICAL ERA', style: WrappedType.heading(16, color: p.mutedInk)),
-          Text('${tm.medianYear}',
-              style: WrappedType.poster(84, color: p.accent)),
-          Text(tm.eraLabel.toUpperCase(),
-              style: WrappedType.heading(20, color: p.ink)),
-          const SizedBox(height: 16),
-          WrappedDecadeBars(
-            decades: tm.decades,
-            accent: p.accent,
-            ink: p.ink,
-            mutedInk: p.mutedInk,
-          ),
-        ]),
+        builder: (_, p) => WrappedInteractiveEraSlide(
+          timeMachine: r.timeMachine!,
+          palette: p,
+        ),
       ));
     }
 
@@ -615,109 +608,121 @@ class _MobileWrappedStoryDeckState extends State<_MobileWrappedStoryDeck>
       palette: WrappedPalettes.byId(arch.paletteId),
       previewSongId: songIdOf(arch.featuredTrack),
       previewLabel: labelOf(arch.featuredTrack),
-      builder: (ctx, p) => _frame(p, 'FINALE · YOUR ARCHETYPE', [
-        Text(arch.title.toUpperCase(),
-            style: WrappedType.poster(54, color: p.accent)),
-        const SizedBox(height: 6),
-        Text(arch.tagline, style: WrappedType.body(14, color: p.ink)),
-        const SizedBox(height: 14),
-        if (r.obsessions.topSongs.isNotEmpty)
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: p.cardSurface,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
-              children: [
-                wrappedTrackArtwork(r.obsessions.topSongs.first, size: 46, radius: 6),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('#1 ANTHEM', style: WrappedType.kicker(p.accent)),
-                      Text(
-                        r.obsessions.topSongs.first.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: WrappedType.heading(15, color: p.ink),
+      waitForInteraction: true,
+      builder: (ctx, p) => Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Your ${r.year ?? DateTime.now().year} Musical Archetype',
+                  style: WrappedType.heading(14, color: p.accent)),
+              const SizedBox(height: 5),
+              Text(arch.title.toUpperCase(),
+                  style: WrappedType.poster(52, color: p.ink)),
+              const SizedBox(height: 6),
+              Text(arch.tagline, style: WrappedType.body(13.5, color: p.mutedInk)),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final t in arch.traits)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
                       ),
-                      Text(
-                        r.obsessions.topSongs.first.artist,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: WrappedType.body(12, color: p.mutedInk),
+                      decoration: BoxDecoration(
+                        color: p.cardSurface,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: p.ink.withValues(alpha: 0.16)),
+                      ),
+                      child: Text(t,
+                          style: WrappedType.heading(11.5, color: p.ink)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              if (r.obsessions.topSongs.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: p.cardSurface,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    children: [
+                      wrappedTrackArtwork(
+                        r.obsessions.topSongs.first,
+                        size: 44,
+                        radius: 6,
+                      ),
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('#1 Anthem',
+                                style: WrappedType.heading(11, color: p.accent)),
+                            Text(
+                              r.obsessions.topSongs.first.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: WrappedType.heading(14.5, color: p.ink),
+                            ),
+                            Text(
+                              r.obsessions.topSongs.first.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: WrappedType.body(11.5, color: p.mutedInk),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
                 ),
-              ],
-            ),
-          ),
-        const SizedBox(height: 18),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton(
-                onPressed: widget.onFinish,
-                style: FilledButton.styleFrom(
-                  backgroundColor: p.accent,
-                  foregroundColor: p.onAccent,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () {
+                    _progress.stop();
+                    unawaited(showWrappedShareSheet(
+                      context: ctx,
+                      report: r,
+                      initialKind: WrappedShareCardKind.topPicks,
+                    ));
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: p.accent,
+                    foregroundColor: p.onAccent,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  icon: const Icon(LucideIcons.share2, size: 16),
+                  label: const Text('Share Wrapped Posters'),
                 ),
-                child: const Text('Explore Dossier'),
               ),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton.icon(
-              onPressed: () {
-                _progress.stop();
-                unawaited(showWrappedShareSheet(context: ctx, report: r));
-              },
-              style: OutlinedButton.styleFrom(
-                foregroundColor: p.ink,
-                side: BorderSide(color: p.ink.withValues(alpha: 0.4)),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+              const SizedBox(height: 9),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: widget.onFinish,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: p.ink,
+                    side: BorderSide(color: p.ink.withValues(alpha: 0.4)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                  child: const Text('Explore Full Dossier'),
+                ),
               ),
-              icon: const Icon(LucideIcons.share2, size: 15),
-              label: const Text('Share'),
-            ),
-          ],
+            ],
+          ),
         ),
-      ]),
+      ),
     ));
 
     return slides;
   }
-
-  Widget _frame(WrappedPalette p, String kicker, List<Widget> children) =>
-      Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(kicker, style: WrappedType.kicker(p.accent)),
-              const SizedBox(height: 10),
-              ...children,
-            ],
-          ),
-        ),
-      );
-
-  Widget _badge(WrappedPalette p, String val, String label) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: p.cardSurface,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(val, style: WrappedType.poster(24, color: p.ink)),
-            Text(label, style: WrappedType.kicker(p.mutedInk)),
-          ],
-        ),
-      );
 }

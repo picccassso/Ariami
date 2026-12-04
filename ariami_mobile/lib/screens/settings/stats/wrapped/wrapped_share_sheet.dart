@@ -18,7 +18,7 @@ import 'wrapped_share_cards.dart';
 Future<void> showWrappedShareSheet({
   required BuildContext context,
   required WrappedReport report,
-  WrappedShareCardKind initialKind = WrappedShareCardKind.archetype,
+  WrappedShareCardKind initialKind = WrappedShareCardKind.topPicks,
 }) {
   return showAriamiSheet<void>(
     context: context,
@@ -48,15 +48,20 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
   final GlobalKey _boundaryKey = GlobalKey();
   late WrappedShareCardKind _kind;
   late WrappedPalette _palette;
+  bool _storyFormat = true;
   bool _busy = false;
 
   List<WrappedShareCardKind> get _kinds => [
+        WrappedShareCardKind.topPicks,
+        if (widget.report.obsessions.topArtists.isNotEmpty)
+          WrappedShareCardKind.festival,
+        if (widget.report.obsessions.topSongs.isNotEmpty)
+          WrappedShareCardKind.receipt,
         WrappedShareCardKind.archetype,
         if (widget.report.genreDna != null) WrappedShareCardKind.genreDna,
         if (widget.report.seasons != null) WrappedShareCardKind.seasons,
         if (widget.report.circadian != null) WrappedShareCardKind.circadian,
         if (widget.report.timeMachine != null) WrappedShareCardKind.timeMachine,
-        WrappedShareCardKind.topPicks,
       ];
 
   @override
@@ -70,7 +75,8 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
     final token = widget.report.periodLabel
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
-    return 'ariami_wrapped_${token}_${_kind.name}.png';
+    final suffix = _storyFormat ? '_story' : '';
+    return 'ariami_wrapped_${token}_${_kind.name}$suffix.png';
   }
 
   Future<Uint8List?> _capturePng() async {
@@ -183,12 +189,12 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
             children: [
               for (final p in WrappedPalettes.all)
                 Padding(
-                  padding: const EdgeInsets.only(right: 10),
+                  padding: const EdgeInsets.only(right: 8),
                   child: GestureDetector(
                     onTap: () => setState(() => _palette = p),
                     child: Container(
-                      width: 24,
-                      height: 24,
+                      width: 22,
+                      height: 22,
                       decoration: BoxDecoration(
                         gradient: p.gradient,
                         shape: BoxShape.circle,
@@ -202,10 +208,17 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
                     ),
                   ),
                 ),
+              const Spacer(),
+              ChoiceChip(
+                label: Text(_storyFormat ? 'Story 9:16' : 'Poster'),
+                selected: _storyFormat,
+                visualDensity: VisualDensity.compact,
+                onSelected: (v) => setState(() => _storyFormat = v),
+              ),
             ],
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         Flexible(
           child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -218,6 +231,7 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
                     report: widget.report,
                     kind: _kind,
                     palette: _palette,
+                    storyFormat: _storyFormat,
                   ),
                 ),
               ),

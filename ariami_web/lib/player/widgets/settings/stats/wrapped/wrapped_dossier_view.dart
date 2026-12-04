@@ -8,6 +8,7 @@ import '../../../../models/player_models.dart';
 import '../../../../services/audio_controller.dart';
 import '../../../../services/library_controller.dart';
 import '../../../../services/player_api_client.dart';
+import '../../../../services/player_host.dart';
 import '../../../../theme/player_theme.dart';
 import '../../../artwork.dart';
 import 'wrapped_charts.dart';
@@ -21,21 +22,15 @@ class WrappedDossierView extends StatefulWidget {
   const WrappedDossierView({
     super.key,
     required this.report,
-    required this.yearsSummary,
     required this.client,
     required this.loading,
-    required this.onSelectPeriod,
-    required this.onToggleIncludeImported,
     required this.onReplayStory,
     required this.onClose,
   });
 
   final WrappedReport report;
-  final WrappedYearsSummary yearsSummary;
   final PlayerApiClient? client;
   final bool loading;
-  final void Function(WrappedScope scope, int? year) onSelectPeriod;
-  final ValueChanged<bool> onToggleIncludeImported;
   final VoidCallback onReplayStory;
   final VoidCallback onClose;
 
@@ -177,74 +172,53 @@ class _WrappedDossierViewState extends State<WrappedDossierView> {
     WrappedReport report,
     WrappedPalette palette,
   ) {
+    final host = maybeReadHost(context);
+    final hasMacChrome = host?.hasMacWindowChrome ?? false;
     return Container(
       decoration: BoxDecoration(gradient: palette.gradient),
-      padding: const EdgeInsets.fromLTRB(32, 22, 32, 28),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1060),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+      child: Column(
+        children: [
+          if (hasMacChrome)
+            host?.windowDragAreaBuilder?.call(
+                  const SizedBox(height: 28, width: double.infinity),
+                ) ??
+                const SizedBox(height: 28, width: double.infinity),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(32, 22, 32, 28),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1060),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding: const EdgeInsets.fromLTRB(5, 4, 10, 4),
                     decoration: BoxDecoration(
                       color: palette.accent,
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: BorderRadius.circular(6),
                     ),
-                    child: Text(
-                      'ARIAMI WRAPPED',
-                      style: WrappedType.heading(12, color: palette.onAccent),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (final yr in widget.yearsSummary.availableYears)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: _PeriodChip(
-                                label: '$yr',
-                                selected: report.scope == WrappedScope.year &&
-                                    report.year == yr,
-                                palette: palette,
-                                onTap: () => widget.onSelectPeriod(
-                                  WrappedScope.year,
-                                  yr,
-                                ),
-                              ),
-                            ),
-                          _PeriodChip(
-                            label: 'All-Time DNA',
-                            selected: report.scope == WrappedScope.allTime,
-                            palette: palette,
-                            onTap: () => widget.onSelectPeriod(
-                              WrappedScope.allTime,
-                              null,
-                            ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: Image.asset(
+                            'assets/Ariami_icon.png',
+                            width: 18,
+                            height: 18,
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'ARIAMI WRAPPED ${report.year ?? DateTime.now().year}',
+                          style: WrappedType.heading(12, color: palette.onAccent),
+                        ),
+                      ],
                     ),
                   ),
-                  if (report.hasSpotifyImport) ...[
-                    const SizedBox(width: 8),
-                    _PeriodChip(
-                      label: report.includeImported
-                          ? 'All History'
-                          : 'Ariami Only',
-                      selected: !report.includeImported,
-                      palette: palette,
-                      onTap: () =>
-                          widget.onToggleIncludeImported(!report.includeImported),
-                    ),
-                  ],
-                  const SizedBox(width: 10),
+                  const Spacer(),
                   IconButton(
                     onPressed: widget.onClose,
                     tooltip: 'Close Wrapped',
@@ -313,13 +287,14 @@ class _WrappedDossierViewState extends State<WrappedDossierView> {
                         context: context,
                         report: report,
                         client: widget.client,
+                        initialKind: WrappedShareCardKind.topPicks,
                       )),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: palette.ink,
                         side: BorderSide(color: palette.ink.withValues(alpha: 0.35)),
                       ),
                       icon: const Icon(Icons.ios_share_rounded, size: 16),
-                      label: const Text('Share Cards'),
+                      label: const Text('Share Posters'),
                     ),
                   if (report.isEligible && report.playableTopSongIds.isNotEmpty)
                     OutlinedButton.icon(
@@ -342,6 +317,9 @@ class _WrappedDossierViewState extends State<WrappedDossierView> {
             ],
           ),
         ),
+      ),
+          ),
+        ],
       ),
     );
   }
@@ -1021,45 +999,6 @@ class _SectionShell extends StatelessWidget {
           const SizedBox(height: 14),
           child,
         ],
-      ),
-    );
-  }
-}
-
-class _PeriodChip extends StatelessWidget {
-  const _PeriodChip({
-    required this.label,
-    required this.selected,
-    required this.palette,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final WrappedPalette palette;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected ? palette.ink : palette.cardSurface,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: palette.ink.withValues(alpha: 0.28)),
-          ),
-          child: Text(
-            label,
-            style: WrappedType.heading(
-              12.5,
-              color: selected ? palette.bgStart : palette.ink,
-            ),
-          ),
-        ),
       ),
     );
   }
