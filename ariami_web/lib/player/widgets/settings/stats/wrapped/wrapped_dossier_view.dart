@@ -13,7 +13,10 @@ import '../../../../services/player_host.dart';
 import '../../../../theme/player_theme.dart';
 import '../../../artwork.dart';
 import 'wrapped_charts.dart';
+import 'wrapped_extra_games.dart';
+import 'wrapped_interactive_slides.dart';
 import 'wrapped_palettes.dart';
+import 'wrapped_preview_audio.dart';
 import 'wrapped_share_cards.dart';
 import 'wrapped_share_dialog.dart';
 
@@ -44,6 +47,9 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
   String? _selectedBucketKey;
   bool _savingPlaylist = false;
   late WrappedPalette _palette;
+  late final WrappedSoundtrackDj _dj;
+  late final WrappedPreviewAudio _soundtrack;
+  WrappedTrackRef? _soundtrackTrack;
   late final AnimationController _bgCtrl;
   late final AnimationController _confettiCtrl;
   int _confettiSeed = 1;
@@ -53,6 +59,11 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
   void initState() {
     super.initState();
     _palette = WrappedPalettes.byId(widget.report.archetype.paletteId);
+    _dj = WrappedSoundtrackDj(widget.report);
+    _soundtrack = WrappedPreviewAudio(
+      client: widget.client,
+      mainAudio: context.read<AudioController>(),
+    );
     _bgCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 16),
@@ -61,9 +72,11 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
       vsync: this,
       duration: const Duration(milliseconds: 2200),
     );
-    // Celebratory arrival burst!
+    // Celebratory arrival burst + kick off Dossier 2026 soundtrack!
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _triggerConfetti();
+      if (!mounted) return;
+      _triggerConfetti();
+      if (widget.report.isEligible) _nextSoundtrack();
     });
   }
 
@@ -89,9 +102,17 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
 
   @override
   void dispose() {
+    _soundtrack.dispose();
     _bgCtrl.dispose();
     _confettiCtrl.dispose();
     super.dispose();
+  }
+
+  void _nextSoundtrack() {
+    final track = _dj.nextAny();
+    if (track == null) return;
+    setState(() => _soundtrackTrack = track);
+    unawaited(_soundtrack.previewTrack(track.songId));
   }
 
   void _triggerConfetti() {
@@ -102,16 +123,19 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
   }
 
   void _playSurpriseGem() {
-    final playable =
-        widget.report.obsessions.topSongs.where((s) => s.isPlayable).toList();
+    final playable = _dj.allPlayable;
     if (playable.isEmpty) {
       _toast('No playable tracks found in your library.');
       return;
     }
     final pick = playable[_rng.nextInt(math.min(playable.length, 30))];
-    _playRef(pick);
+    setState(() => _soundtrackTrack = pick);
+    if (_soundtrack.muted) {
+      unawaited(_soundtrack.toggleMute());
+    }
+    unawaited(_soundtrack.previewTrack(pick.songId));
     _triggerConfetti();
-    _toast('Playing "${pick.title}" — ${pick.artist} (${pick.plays}× plays)');
+    _toast('Now spinning "${pick.title}" — ${pick.artist} (${pick.plays}×)');
   }
 
   List<Color> _auraColors(WrappedReport report) {
@@ -190,6 +214,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     final library = context.read<LibraryController>();
     final track = library.songById(ref.songId);
     if (track == null) return;
+    unawaited(_soundtrack.previewTrack(null));
     unawaited(context.read<AudioController>().playTrack(track));
   }
 
@@ -541,6 +566,73 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
                       label: Text('Save ${report.playlistName}'),
                     ),
                   ],
+                  if (_soundtrackTrack != null)
+                    ListenableBuilder(
+                      listenable: _soundtrack,
+                      builder: (_, __) => Container(
+                        padding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
+                        decoration: BoxDecoration(
+                          color: palette.cardSurface,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: palette.ink.withValues(alpha: 0.22),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!_soundtrack.muted &&
+                                _soundtrack.activeSongId != null)
+                              WrappedEqBars(color: palette.accent, size: 13)
+                            else
+                              Icon(Icons.graphic_eq_rounded,
+                                  size: 15, color: palette.mutedInk),
+                            const SizedBox(width: 8),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 210),
+                              child: Text(
+                                '${_soundtrackTrack!.title} — ${_soundtrackTrack!.artist}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: WrappedType.body(12, color: palette.ink),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: _nextSoundtrack,
+                              tooltip: 'Next 2026 soundtrack song',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                              icon: Icon(Icons.skip_next_rounded,
+                                  size: 18, color: palette.ink),
+                            ),
+                            IconButton(
+                              onPressed: () =>
+                                  unawaited(_soundtrack.toggleMute()),
+                              tooltip: _soundtrack.muted
+                                  ? 'Unmute soundtrack'
+                                  : 'Mute soundtrack',
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 28,
+                                minHeight: 28,
+                              ),
+                              icon: Icon(
+                                _soundtrack.muted
+                                    ? Icons.volume_off_rounded
+                                    : Icons.volume_up_rounded,
+                                size: 17,
+                                color: palette.accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ],

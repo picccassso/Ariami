@@ -7,8 +7,43 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../services/connection_controller.dart';
+import '../../../../theme/player_theme.dart';
+import '../../../record_tile.dart';
 import 'wrapped_palettes.dart';
 import 'wrapped_story_overlay.dart';
+
+/// Tracks whether the user has already opened this year's Wrapped so the large
+/// Home banner can step aside into a compact Recently Played cover tile.
+class WrappedSeenState extends ChangeNotifier {
+  WrappedSeenState._();
+  static final WrappedSeenState instance = WrappedSeenState._();
+
+  final Map<int, bool> _seenByYear = {};
+  bool _loaded = false;
+
+  static String _key(int year) => 'wrapped_seen_$year';
+
+  bool isSeen(int year) => _seenByYear[year] ?? false;
+
+  Future<bool> ensureLoaded(int year) async {
+    if (_loaded && _seenByYear.containsKey(year)) return isSeen(year);
+    final prefs = await SharedPreferences.getInstance();
+    final seen = prefs.getBool(_key(year)) ?? false;
+    final changed = _seenByYear[year] != seen;
+    _seenByYear[year] = seen;
+    _loaded = true;
+    if (changed && seen) notifyListeners();
+    return seen;
+  }
+
+  Future<void> markSeen(int year) async {
+    if (_seenByYear[year] == true) return;
+    _seenByYear[year] = true;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_key(year), true);
+  }
+}
 
 /// Eye-catching animated festival-poster banner that invites the user into
 /// Ariami Wrapped. Used permanently in Listening Stats and seasonally (Dec 1 –
@@ -43,7 +78,12 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
       vsync: this,
       duration: const Duration(seconds: 9),
     );
+    WrappedSeenState.instance.addListener(_onSeenChanged);
     unawaited(_load());
+  }
+
+  void _onSeenChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -64,6 +104,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
         return;
       }
       final prefs = await SharedPreferences.getInstance();
+      await WrappedSeenState.instance.ensureLoaded(DateTime.now().year);
       if (prefs.getBool(_dismissKey) ?? false) {
         if (mounted) {
           setState(() {
@@ -97,11 +138,13 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     setState(() => _dismissed = true);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_dismissKey, true);
+    await WrappedSeenState.instance.markSeen(DateTime.now().year);
   }
 
   void _openWrapped() {
     final years = _years;
     if (years == null) return;
+    unawaited(WrappedSeenState.instance.markSeen(years.currentYear));
     unawaited(
       showAriamiWrapped(
         context: context,
@@ -114,6 +157,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
 
   @override
   void dispose() {
+    WrappedSeenState.instance.removeListener(_onSeenChanged);
     _controller.dispose();
     super.dispose();
   }
@@ -125,7 +169,8 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     if (years == null) return const SizedBox.shrink();
     final displayYear = years.currentYear;
     final hasThisYear = years.currentYearPlays >= years.minPlaysThreshold;
-    if (widget.seasonalOnly && !hasThisYear) {
+    if (widget.seasonalOnly &&
+        (!hasThisYear || WrappedSeenState.instance.isSeen(displayYear))) {
       return const SizedBox.shrink();
     }
     final subtitle = hasThisYear
@@ -371,4 +416,184 @@ class _FestivalBannerPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _FestivalBannerPainter old) =>
       old.progress != progress || old.hovered != hovered;
+}
+
+/// Compact square album-style cover tile that sits in Home's "Recently played"
+/// rail once the user has already opened (or dismissed) the big seasonal banner.
+class WrappedRecentlyPlayedTile extends StatefulWidget {
+  const WrappedRecentlyPlayedTile({super.key});
+
+  @override
+  State<WrappedRecentlyPlayedTile> createState() =>
+      _WrappedRecentlyPlayedTileState();
+}
+
+class _WrappedRecentlyPlayedTileState extends State<WrappedRecentlyPlayedTile> {
+  static const _artSize = 160.0;
+
+  WrappedYearsSummary? _years;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WrappedSeenState.instance.addListener(_onSeenChanged);
+    unawaited(_load());
+  }
+
+  void _onSeenChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _load() async {
+    if (!isWrappedSeasonNow()) {
+      if (mounted) setState(() => _loaded = true);
+      return;
+    }
+    await WrappedSeenState.instance.ensureLoaded(DateTime.now().year);
+    if (!mounted) return;
+    final client = context.read<ConnectionController>().client;
+    if (client == null) {
+      setState(() => _loaded = true);
+      return;
+    }
+    try {
+      final summary = await client.getWrappedYears();
+      if (!mounted) return;
+      setState(() {
+        _years = summary;
+        _loaded = true;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loaded = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    WrappedSeenState.instance.removeListener(_onSeenChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded) return const SizedBox.shrink();
+    final years = _years;
+    if (years == null) return const SizedBox.shrink();
+    final displayYear = years.currentYear;
+    final eligible = years.currentYearPlays >= years.minPlaysThreshold;
+    if (!eligible || !WrappedSeenState.instance.isSeen(displayYear)) {
+      return const SizedBox.shrink();
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 20),
+      child: SizedBox(
+        width: _artSize,
+        height: _artSize + 48,
+        child: RecordTile(
+          cover: (size) => Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(PlayerTheme.coverRadius),
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF1A0724),
+                  Color(0xFF7B19C7),
+                  Color(0xFFD92B1C),
+                ],
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              children: [
+                Positioned(
+                  right: -28,
+                  top: -28,
+                  child: Container(
+                    width: 112,
+                    height: 112,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.14),
+                        width: 1.2,
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  right: -14,
+                  top: -14,
+                  child: Container(
+                    width: 84,
+                    height: 84,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.12),
+                        width: 1.2,
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(5),
+                        child: Image.asset(
+                          'assets/Ariami_icon.png',
+                          width: 24,
+                          height: 24,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '$displayYear',
+                        style: WrappedType.poster(
+                          52,
+                          color: const Color(0xFFD6FF3F),
+                        ),
+                      ),
+                      Text(
+                        'WRAPPED',
+                        style: WrappedType.heading(
+                          13,
+                          color: const Color(0xFFFFFAF2),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          title: 'Ariami Wrapped',
+          subtitle: Text('$displayYear in review'),
+          onOpen: () => unawaited(
+            showAriamiWrapped(
+              context: context,
+              yearsSummary: years,
+              initialScope: WrappedScope.year,
+              initialYear: displayYear,
+            ),
+          ),
+          onPlay: () => unawaited(
+            showAriamiWrapped(
+              context: context,
+              yearsSummary: years,
+              initialScope: WrappedScope.year,
+              initialYear: displayYear,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

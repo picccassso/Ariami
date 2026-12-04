@@ -11,7 +11,10 @@ import '../../../../models/song.dart';
 import '../../../../services/playback_manager.dart';
 import '../../../../services/playlist_service.dart';
 import 'wrapped_charts.dart';
+import 'wrapped_extra_games.dart';
+import 'wrapped_interactive_slides.dart';
 import 'wrapped_palettes.dart';
+import 'wrapped_preview_audio.dart';
 import 'wrapped_share_cards.dart';
 import 'wrapped_share_sheet.dart';
 
@@ -38,6 +41,9 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
   String? _selectedBucketKey;
   bool _savingPlaylist = false;
   late WrappedPalette _palette;
+  late final WrappedSoundtrackDj _dj;
+  final WrappedPreviewAudio _soundtrack = WrappedPreviewAudio();
+  WrappedTrackRef? _soundtrackTrack;
   late final AnimationController _bgCtrl;
   late final AnimationController _confettiCtrl;
   int _confettiSeed = 1;
@@ -47,6 +53,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
   void initState() {
     super.initState();
     _palette = WrappedPalettes.byId(widget.report.archetype.paletteId);
+    _dj = WrappedSoundtrackDj(widget.report);
     _bgCtrl = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 16),
@@ -56,7 +63,9 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
       duration: const Duration(milliseconds: 2200),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _triggerConfetti();
+      if (!mounted) return;
+      _triggerConfetti();
+      if (widget.report.isEligible) _nextSoundtrack();
     });
   }
 
@@ -82,9 +91,17 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
 
   @override
   void dispose() {
+    _soundtrack.dispose();
     _bgCtrl.dispose();
     _confettiCtrl.dispose();
     super.dispose();
+  }
+
+  void _nextSoundtrack() {
+    final track = _dj.nextAny();
+    if (track == null) return;
+    setState(() => _soundtrackTrack = track);
+    unawaited(_soundtrack.previewTrack(track.songId));
   }
 
   void _triggerConfetti() {
@@ -96,16 +113,17 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
   }
 
   void _playSurpriseGem() {
-    final playable =
-        widget.report.obsessions.topSongs.where((s) => s.isPlayable).toList();
+    final playable = _dj.allPlayable;
     if (playable.isEmpty) {
       _toast('No playable tracks found.');
       return;
     }
     final pick = playable[_rng.nextInt(math.min(playable.length, 30))];
-    _playRef(pick);
+    setState(() => _soundtrackTrack = pick);
+    if (_soundtrack.muted) unawaited(_soundtrack.toggleMute());
+    unawaited(_soundtrack.previewTrack(pick.songId));
     _triggerConfetti();
-    _toast('Playing "${pick.title}" — ${pick.artist} (${pick.plays}×)');
+    _toast('Now spinning "${pick.title}" — ${pick.artist} (${pick.plays}×)');
   }
 
   List<Color> _auraColors(WrappedReport report) {
@@ -176,6 +194,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
 
   void _playRef(WrappedTrackRef ref) {
     if (!ref.isPlayable) return;
+    unawaited(_soundtrack.previewTrack(null));
     final song = Song(
       id: ref.songId,
       title: ref.title,
@@ -489,6 +508,72 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
                     ],
                   ],
                 ),
+                if (_soundtrackTrack != null) ...[
+                  const SizedBox(height: 12),
+                  ListenableBuilder(
+                    listenable: _soundtrack,
+                    builder: (_, __) => Container(
+                      padding: const EdgeInsets.fromLTRB(11, 4, 6, 4),
+                      decoration: BoxDecoration(
+                        color: palette.cardSurface,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: palette.ink.withValues(alpha: 0.22),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          if (!_soundtrack.muted &&
+                              _soundtrack.activeSongId != null)
+                            WrappedEqBars(color: palette.accent, size: 13)
+                          else
+                            Icon(Icons.graphic_eq_rounded,
+                                size: 15, color: palette.mutedInk),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '${_soundtrackTrack!.title} — ${_soundtrackTrack!.artist}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: WrappedType.body(12, color: palette.ink),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () {
+                              HapticFeedback.selectionClick();
+                              _nextSoundtrack();
+                            },
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 30,
+                              minHeight: 30,
+                            ),
+                            icon: Icon(Icons.skip_next_rounded,
+                                size: 18, color: palette.ink),
+                          ),
+                          IconButton(
+                            onPressed: () =>
+                                unawaited(_soundtrack.toggleMute()),
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 30,
+                              minHeight: 30,
+                            ),
+                            icon: Icon(
+                              _soundtrack.muted
+                                  ? Icons.volume_off_rounded
+                                  : Icons.volume_up_rounded,
+                              size: 17,
+                              color: palette.accent,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ],
           ),

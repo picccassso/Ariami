@@ -16,6 +16,8 @@ import 'playback_helpers.dart';
 import 'playlist_artwork.dart';
 import 'record_tile.dart';
 import 'scroll_rail.dart';
+import 'settings/stats/wrapped/wrapped_entry_banner.dart';
+import 'settings/stats/wrapped/wrapped_palettes.dart';
 
 /// "Recently played": a horizontal rail of recently played albums/playlists.
 /// Renders nothing until there's history. Includes its own section header so
@@ -42,64 +44,72 @@ class JumpBackInRow extends StatelessWidget {
       }
       if (cards.length >= JumpBackInRow._maxCards) break;
     }
-    if (cards.isEmpty) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: WrappedSeenState.instance,
+      builder: (context, _) {
+        final showWrappedTile = isWrappedSeasonNow() &&
+            WrappedSeenState.instance.isSeen(DateTime.now().year);
+        if (cards.isEmpty && !showWrappedTile) return const SizedBox.shrink();
 
-    // One region wraps header + rail so the "Clear all" affordance and the
-    // scrubber both fade in together while the pointer is anywhere over the
-    // section.
-    return HoverBuilder(
-      builder: (context, hover) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+        return HoverBuilder(
+          builder: (context, hover) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Recently played',
-                style:
-                    PlayerTheme.heading(22, color: context.colors.textPrimary),
-              ),
-              const Spacer(),
-              AnimatedOpacity(
-                duration: Motion.fast,
-                opacity: hover ? 1 : 0,
-                child: IgnorePointer(
-                  ignoring: !hover,
-                  child: TextButton(
-                    onPressed: () => context
-                        .read<ListeningStatsController>()
-                        .clearRecentSources(),
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      foregroundColor: context.colors.textSecondary,
-                    ),
-                    child: const Text(
-                      'Clear all',
-                      style: TextStyle(
-                          fontSize: 12.5, fontWeight: FontWeight.w600),
+              Row(
+                children: [
+                  Text(
+                    'Recently played',
+                    style: PlayerTheme.heading(
+                      22,
+                      color: context.colors.textPrimary,
                     ),
                   ),
+                  const Spacer(),
+                  if (cards.isNotEmpty)
+                    AnimatedOpacity(
+                      duration: Motion.fast,
+                      opacity: hover ? 1 : 0,
+                      child: IgnorePointer(
+                        ignoring: !hover,
+                        child: TextButton(
+                          onPressed: () => context
+                              .read<ListeningStatsController>()
+                              .clearRecentSources(),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            foregroundColor: context.colors.textSecondary,
+                          ),
+                          child: const Text(
+                            'Clear all',
+                            style: TextStyle(
+                                fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ScrollRail(
+                revealScrubber: hover,
+                child: Row(
+                  children: [
+                    if (showWrappedTile) const WrappedRecentlyPlayedTile(),
+                    for (var i = 0; i < cards.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 20),
+                      cards[i],
+                    ],
+                  ],
                 ),
               ),
+              const SizedBox(height: 12),
             ],
           ),
-          const SizedBox(height: 12),
-          ScrollRail(
-            revealScrubber: hover,
-            child: Row(
-              children: [
-                for (var i = 0; i < cards.length; i++) ...[
-                  if (i > 0) const SizedBox(width: 20),
-                  cards[i],
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-      ),
+        );
+      },
     );
   }
 

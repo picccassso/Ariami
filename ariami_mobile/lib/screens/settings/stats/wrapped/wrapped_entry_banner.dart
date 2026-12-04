@@ -27,9 +27,11 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   WrappedYearsSummary? _years;
   bool _loaded = false;
   bool _dismissed = false;
+  bool _seen = false;
 
   String get _dismissKey =>
       'wrapped_home_banner_dismissed_${DateTime.now().year}';
+  String get _seenKey => 'wrapped_seen_${DateTime.now().year}';
 
   @override
   void initState() {
@@ -59,15 +61,18 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
         return;
       }
       final prefs = await SharedPreferences.getInstance();
+      final seen = prefs.getBool(_seenKey) ?? false;
       if (prefs.getBool(_dismissKey) ?? false) {
         if (mounted) {
           setState(() {
             _dismissed = true;
+            _seen = seen;
             _loaded = true;
           });
         }
         return;
       }
+      _seen = seen;
     }
 
     final client = ConnectionService().apiClient;
@@ -93,9 +98,15 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     await prefs.setBool(_dismissKey, true);
   }
 
-  void _openWrapped() {
+  Future<void> _openWrapped() async {
     final years = _years;
     if (years == null) return;
+    if (!_seen && widget.seasonalOnly) {
+      setState(() => _seen = true);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_seenKey, true);
+    }
+    if (!mounted) return;
     unawaited(
       openAriamiWrapped(
         context: context,
@@ -122,6 +133,55 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     if (widget.seasonalOnly && !hasThisYear) {
       return const SizedBox.shrink();
     }
+
+    // Once the user has already seen Wrapped, collapse the Home banner into a
+    // sleek compact pill so it stays out of the way.
+    if (widget.seasonalOnly && _seen) {
+      final cs = Theme.of(context).colorScheme;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: InkWell(
+            onTap: _openWrapped,
+            borderRadius: BorderRadius.circular(999),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(8, 6, 12, 6),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: cs.outlineVariant),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(5),
+                    child: Image.asset(
+                      'assets/Ariami_icon.png',
+                      width: 20,
+                      height: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Ariami Wrapped $displayYear',
+                    style: WrappedType.heading(13, color: cs.onSurface),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     final subtitle = hasThisYear
         ? 'Quizzes, confessions, Genre DNA, Top 5 & IG posters.'
         : 'Play ${math.max(1, years.minPlaysThreshold - years.currentYearPlays)} more tracks to unlock $displayYear Wrapped.';
