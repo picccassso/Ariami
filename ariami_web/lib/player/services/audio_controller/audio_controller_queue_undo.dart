@@ -87,7 +87,10 @@ extension _AudioControllerQueueUndo on AudioController {
 
   /// Plays [track] now and keeps the queue after it; the interrupted track
   /// resumes where it stopped once [track] ends.
-  Future<void> _playNowKeepingQueue(Track track) async {
+  Future<void> _playNowKeepingQueue(
+    Track track, {
+    Duration? startPosition,
+  }) async {
     final remote = _remote;
     if (remote != null) {
       _playNowOnRemoteKeepingQueue(remote, track);
@@ -103,6 +106,9 @@ extension _AudioControllerQueueUndo on AudioController {
     _queue.add(track.copyWith());
     _playOrder.insert(_orderPos, _queue.length - 1);
     await _loadCurrent(autoplay: true);
+    if (startPosition != null && startPosition > Duration.zero) {
+      await seek(startPosition);
+    }
   }
 
   /// Returns an undo that puts back the tracks at [orderPositions] (ascending,

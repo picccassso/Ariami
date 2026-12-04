@@ -18,6 +18,9 @@ class WrappedPreviewAudio extends ChangeNotifier {
 
   bool get muted => _muted;
   String? get activeSongId => _activeSongId;
+  Duration get position => _player.position;
+  bool get isPlaying => _player.playing;
+  bool _startFromBeginning = false;
 
   Future<void> toggleMute() async {
     _muted = !_muted;
@@ -29,8 +32,12 @@ class WrappedPreviewAudio extends ChangeNotifier {
     }
   }
 
-  Future<void> previewTrack(String? songId) async {
+  Future<void> previewTrack(
+    String? songId, {
+    bool startFromBeginning = false,
+  }) async {
     if (_disposed) return;
+    _startFromBeginning = startFromBeginning;
     if (songId == null || songId.isEmpty) {
       if (_activeSongId != null) {
         _activeSongId = null;
@@ -64,7 +71,7 @@ class WrappedPreviewAudio extends ChangeNotifier {
       final duration = await _player.setAudioSource(AudioSource.uri(Uri.parse(url)));
       if (_disposed || _muted || seq != _requestSeq) return;
 
-      if (duration != null && duration.inSeconds > 24) {
+      if (!_startFromBeginning && duration != null && duration.inSeconds > 24) {
         final seekMs = (duration.inMilliseconds * 0.25).round();
         await _player.seek(Duration(milliseconds: seekMs));
       }

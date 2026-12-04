@@ -404,6 +404,22 @@ class PlaybackManager extends ChangeNotifier {
 
   void initialize() => _initializeImpl();
 
+  /// Plays [song] immediately while preserving the current queue and bumping
+  /// the current track to next (or simply plays [song] if nothing is queued).
+  Future<void> playNowKeepingQueue(Song song, {Duration? startPosition}) async {
+    final hasQueue = _connectRemote != null
+        ? _connectRemote!.snapshot.queue.isNotEmpty
+        : _queue.currentSong != null;
+    if (!hasQueue) {
+      await playSong(song);
+      if (startPosition != null && startPosition > Duration.zero) {
+        await seek(startPosition);
+      }
+      return;
+    }
+    await _playNowKeepingQueueImpl(song, startPosition: startPosition);
+  }
+
   /// Play a single song immediately (clears queue and starts fresh).
   /// While another device owns the Connect session, browsing here plays there;
   /// otherwise starting music is an implicit takeover.

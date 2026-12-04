@@ -65,7 +65,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _triggerConfetti();
-      if (widget.report.isEligible) _nextSoundtrack();
+      if (widget.report.isEligible) _startRandomTop10Soundtrack();
     });
   }
 
@@ -97,11 +97,67 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     super.dispose();
   }
 
-  void _nextSoundtrack() {
-    final track = _dj.nextAny();
+  void _startRandomTop10Soundtrack() {
+    final top10 = widget.report.obsessions.topSongs
+        .take(10)
+        .where((s) => s.isPlayable)
+        .toList();
+    final track = top10.isNotEmpty
+        ? top10[_rng.nextInt(top10.length)]
+        : _dj.nextAny();
     if (track == null) return;
     setState(() => _soundtrackTrack = track);
-    unawaited(_soundtrack.previewTrack(track.songId));
+    unawaited(_soundtrack.previewTrack(track.songId, startFromBeginning: true));
+  }
+
+  void _nextSoundtrack() {
+    final top10 = widget.report.obsessions.topSongs
+        .take(10)
+        .where((s) => s.isPlayable && s.songId != _soundtrackTrack?.songId)
+        .toList();
+    final track = top10.isNotEmpty
+        ? top10[_rng.nextInt(top10.length)]
+        : _dj.nextAny();
+    if (track == null) return;
+    setState(() => _soundtrackTrack = track);
+    unawaited(_soundtrack.previewTrack(track.songId, startFromBeginning: true));
+  }
+
+  bool _handedOff = false;
+
+  void _handoffIfPlaying() {
+    if (_handedOff) return;
+    final active = _soundtrackTrack;
+    if (active != null &&
+        active.isPlayable &&
+        !_soundtrack.muted &&
+        _soundtrack.activeSongId != null) {
+      _handedOff = true;
+      final pos = _soundtrack.position;
+      final song = Song(
+        id: active.songId,
+        title: active.title,
+        artist: active.artist,
+        album: active.album,
+        albumId: active.albumId,
+        genre: active.genre,
+        year: active.year,
+        duration: Duration.zero,
+        filePath: '',
+        fileSize: 0,
+        modifiedTime: DateTime.now(),
+      );
+      unawaited(_soundtrack.previewTrack(null));
+      unawaited(PlaybackManager().playNowKeepingQueue(
+        song,
+        startPosition: pos > const Duration(seconds: 1) ? pos : null,
+      ));
+    }
+  }
+
+  void _closeWithHandoff() {
+    _handoffIfPlaying();
+    widget.onClose();
   }
 
   void _triggerConfetti() {
@@ -121,7 +177,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     final pick = playable[_rng.nextInt(math.min(playable.length, 30))];
     setState(() => _soundtrackTrack = pick);
     if (_soundtrack.muted) unawaited(_soundtrack.toggleMute());
-    unawaited(_soundtrack.previewTrack(pick.songId));
+    unawaited(_soundtrack.previewTrack(pick.songId, startFromBeginning: true));
     _triggerConfetti();
     _toast('Now spinning "${pick.title}" — ${pick.artist} (${pick.plays}×)');
   }
@@ -224,8 +280,12 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     final cs = _stageScheme(palette);
     final aura = _auraColors(report);
 
-    return Scaffold(
-      backgroundColor: palette.bgStart,
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _handoffIfPlaying();
+      },
+      child: Scaffold(
+        backgroundColor: palette.bgStart,
       body: Stack(
         children: [
           Positioned.fill(
@@ -317,6 +377,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -375,7 +436,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
                         size: 20, color: palette.accent),
                   ),
                   IconButton(
-                    onPressed: widget.onClose,
+                    onPressed: _closeWithHandoff,
                     visualDensity: VisualDensity.compact,
                     icon: Icon(Icons.close_rounded, color: palette.ink),
                   ),

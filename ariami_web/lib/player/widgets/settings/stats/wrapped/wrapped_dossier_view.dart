@@ -72,11 +72,11 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
       vsync: this,
       duration: const Duration(milliseconds: 2200),
     );
-    // Celebratory arrival burst + kick off Dossier 2026 soundtrack!
+    // Celebratory arrival burst + kick off random Top-10 track on Dossier!
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _triggerConfetti();
-      if (widget.report.isEligible) _nextSoundtrack();
+      if (widget.report.isEligible) _startRandomTop10Soundtrack();
     });
   }
 
@@ -108,11 +108,57 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     super.dispose();
   }
 
-  void _nextSoundtrack() {
-    final track = _dj.nextAny();
+  void _startRandomTop10Soundtrack() {
+    final top10 = widget.report.obsessions.topSongs
+        .take(10)
+        .where((s) => s.isPlayable)
+        .toList();
+    final track = top10.isNotEmpty
+        ? top10[_rng.nextInt(top10.length)]
+        : _dj.nextAny();
     if (track == null) return;
     setState(() => _soundtrackTrack = track);
-    unawaited(_soundtrack.previewTrack(track.songId));
+    unawaited(_soundtrack.previewTrack(track.songId, startFromBeginning: true));
+  }
+
+  void _nextSoundtrack() {
+    final top10 = widget.report.obsessions.topSongs
+        .take(10)
+        .where((s) => s.isPlayable && s.songId != _soundtrackTrack?.songId)
+        .toList();
+    final track = top10.isNotEmpty
+        ? top10[_rng.nextInt(top10.length)]
+        : _dj.nextAny();
+    if (track == null) return;
+    setState(() => _soundtrackTrack = track);
+    unawaited(_soundtrack.previewTrack(track.songId, startFromBeginning: true));
+  }
+
+  bool _handedOff = false;
+
+  void _handoffIfPlaying() {
+    if (_handedOff) return;
+    final active = _soundtrackTrack;
+    if (active != null &&
+        active.isPlayable &&
+        !_soundtrack.muted &&
+        _soundtrack.activeSongId != null) {
+      _handedOff = true;
+      final pos = _soundtrack.position;
+      final track = context.read<LibraryController>().songById(active.songId);
+      if (track != null) {
+        unawaited(_soundtrack.previewTrack(null));
+        context.read<AudioController>().playNowKeepingQueue(
+              track,
+              startPosition: pos > const Duration(seconds: 1) ? pos : null,
+            );
+      }
+    }
+  }
+
+  void _closeWithHandoff() {
+    _handoffIfPlaying();
+    widget.onClose();
   }
 
   void _triggerConfetti() {
@@ -133,7 +179,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     if (_soundtrack.muted) {
       unawaited(_soundtrack.toggleMute());
     }
-    unawaited(_soundtrack.previewTrack(pick.songId));
+    unawaited(_soundtrack.previewTrack(pick.songId, startFromBeginning: true));
     _triggerConfetti();
     _toast('Now spinning "${pick.title}" — ${pick.artist} (${pick.plays}×)');
   }
@@ -231,8 +277,12 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     final colors = _stageColors(palette);
     final aura = _auraColors(report);
 
-    return Scaffold(
-      backgroundColor: palette.bgStart,
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _handoffIfPlaying();
+      },
+      child: Scaffold(
+        backgroundColor: palette.bgStart,
       body: Stack(
         children: [
           // Full-bleed animated celebratory Genre-Aura + Festival backdrop!
@@ -363,6 +413,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -464,7 +515,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
                     icon: Icon(Icons.celebration_rounded, color: palette.accent),
                   ),
                   IconButton(
-                    onPressed: widget.onClose,
+                    onPressed: _closeWithHandoff,
                     tooltip: 'Close Wrapped',
                     icon: Icon(Icons.close_rounded, color: palette.ink),
                   ),

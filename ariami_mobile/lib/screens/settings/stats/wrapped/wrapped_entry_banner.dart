@@ -62,17 +62,9 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
       }
       final prefs = await SharedPreferences.getInstance();
       final seen = prefs.getBool(_seenKey) ?? false;
-      if (prefs.getBool(_dismissKey) ?? false) {
-        if (mounted) {
-          setState(() {
-            _dismissed = true;
-            _seen = seen;
-            _loaded = true;
-          });
-        }
-        return;
-      }
+      final dismissed = prefs.getBool(_dismissKey) ?? false;
       _seen = seen;
+      _dismissed = dismissed;
     }
 
     final client = ConnectionService().apiClient;
@@ -125,7 +117,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
 
   @override
   Widget build(BuildContext context) {
-    if (!_loaded || _dismissed) return const SizedBox.shrink();
+    if (!_loaded) return const SizedBox.shrink();
     final years = _years;
     if (years == null) return const SizedBox.shrink();
     final displayYear = years.currentYear;
@@ -134,50 +126,127 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
       return const SizedBox.shrink();
     }
 
-    // Once the user has already seen Wrapped, collapse the Home banner into a
-    // sleek compact pill so it stays out of the way.
-    if (widget.seasonalOnly && _seen) {
+    // Once the user has already seen (or dismissed) Wrapped, show the compact
+    // square "Ariami Wrapped" cover tile under "Recently played", matching Desktop.
+    if (widget.seasonalOnly && (_seen || _dismissed)) {
       final cs = Theme.of(context).colorScheme;
       return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: InkWell(
-            onTap: _openWrapped,
-            borderRadius: BorderRadius.circular(999),
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(8, 6, 12, 6),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: cs.outlineVariant),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(5),
-                    child: Image.asset(
-                      'assets/Ariami_icon.png',
-                      width: 20,
-                      height: 20,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Recently played',
+              style: WrappedType.heading(20, color: cs.onSurface),
+            ),
+            const SizedBox(height: 10),
+            GestureDetector(
+              onTap: _openWrapped,
+              child: SizedBox(
+                width: 140,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 140,
+                      height: 140,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFF1A0724),
+                            Color(0xFF7B19C7),
+                            Color(0xFFD92B1C),
+                          ],
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            right: -24,
+                            top: -24,
+                            child: Container(
+                              width: 98,
+                              height: 98,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                  width: 1.2,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            right: -12,
+                            top: -12,
+                            child: Container(
+                              width: 72,
+                              height: 72,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.12),
+                                  width: 1.2,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(5),
+                                  child: Image.asset(
+                                    'assets/Ariami_icon.png',
+                                    width: 22,
+                                    height: 22,
+                                  ),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  '$displayYear',
+                                  style: WrappedType.poster(
+                                    46,
+                                    color: const Color(0xFFD6FF3F),
+                                  ),
+                                ),
+                                Text(
+                                  'WRAPPED',
+                                  style: WrappedType.heading(
+                                    12,
+                                    color: const Color(0xFFFFFAF2),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Ariami Wrapped $displayYear',
-                    style: WrappedType.heading(13, color: cs.onSurface),
-                  ),
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 16,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ],
+                    const SizedBox(height: 8),
+                    Text(
+                      'Ariami Wrapped',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: WrappedType.heading(14.5, color: cs.onSurface),
+                    ),
+                    Text(
+                      '$displayYear in review',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: WrappedType.body(12, color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
+          ],
         ),
       );
     }

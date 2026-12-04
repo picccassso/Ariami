@@ -663,7 +663,10 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
 
   /// Plays [song] now and keeps the queue after it; the interrupted song
   /// resumes where it stopped once [song] ends.
-  Future<void> _playNowKeepingQueueImpl(Song song) async {
+  Future<void> _playNowKeepingQueueImpl(
+    Song song, {
+    Duration? startPosition,
+  }) async {
     final remote = _connectRemote;
     if (remote != null) {
       _playNowOnConnectKeepingQueue(remote, song);
@@ -684,6 +687,9 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     _syncShuffleQueueAfterEdit();
 
     await _playCurrentSong();
+    if (startPosition != null && startPosition > Duration.zero) {
+      await _seekImpl(startPosition);
+    }
     _notifyStateChanged();
     await _saveState();
   }

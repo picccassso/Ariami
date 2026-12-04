@@ -1222,20 +1222,25 @@ class AudioController extends ChangeNotifier {
   /// resuming where it stopped. With nothing playing it simply plays [track].
   /// Returns the play-order position the track landed at (-1 when there was
   /// no queue to keep, so it simply started playing) for undo popups.
-  int playNowKeepingQueue(Track track) {
+  int playNowKeepingQueue(Track track, {Duration? startPosition}) {
     final remote = _remote;
     final hasQueue = remote != null
         ? remote.snapshot.queue.isNotEmpty
         : _localCurrentTrack != null;
     if (!hasQueue) {
-      unawaited(playTrack(track));
+      unawaited(() async {
+        await playTrack(track);
+        if (startPosition != null && startPosition > Duration.zero) {
+          await seek(startPosition);
+        }
+      }());
       return -1;
     }
     // The track lands at the current position and becomes Now Playing; the
     // interrupted track slides one slot later. The queue mutations inside
     // _playNowKeepingQueue run synchronously, so this position is exact.
     final at = remote != null ? remote.snapshot.currentIndex : _orderPos;
-    unawaited(_playNowKeepingQueue(track));
+    unawaited(_playNowKeepingQueue(track, startPosition: startPosition));
     return at;
   }
 
