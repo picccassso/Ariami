@@ -1,428 +1,244 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import '../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../models/api_models.dart';
 import '../models/download_task.dart';
+import '../models/song.dart';
 import '../models/websocket_models.dart';
+import '../screens/main/library/library_controller.dart';
 import '../services/api/connection_service.dart';
+import '../services/cache/cache_manager.dart';
+import '../services/download/download_manager.dart';
+import '../services/offline/offline_copy_service.dart';
+import '../services/offline/offline_playback_service.dart';
 import '../services/playback_manager.dart';
 import '../services/playlist_service.dart';
-import 'offline_copy_flow.dart';
-import 'playlist/widgets/error_state.dart';
-import '../services/offline/offline_playback_service.dart';
-import '../services/offline/offline_copy_service.dart';
-import '../services/download/download_manager.dart';
-import '../services/cache/cache_manager.dart';
-import '../screens/main/library/library_controller.dart';
 import '../utils/download_state_watcher.dart';
 import '../utils/downloaded_album_metadata.dart';
+import '../utils/responsive.dart';
+import '../utils/song_from_model.dart';
 import '../widgets/album/album_action_buttons.dart';
 import '../widgets/album/album_header.dart';
 import '../widgets/album/album_info_section.dart';
 import '../widgets/album/album_playlist_picker_sheet.dart';
 import '../widgets/album/track_list.dart';
+import '../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../widgets/common/queue_action_confirmation.dart';
-import '../utils/responsive.dart';
 import '../widgets/library/genre_label.dart';
-import '../utils/song_from_model.dart';
+import 'offline_copy_flow.dart';
+import 'playlist/widgets/error_state.dart';
 
 class AlbumDetailScreen extends StatefulWidget {
   final AlbumModel album;
-
-  const AlbumDetailScreen({
-    super.key,
-    required this.album,
-  });
+  const AlbumDetailScreen({super.key, required this.album});
 
   @override
   State<AlbumDetailScreen> createState() => _AlbumDetailScreenState();
 }
 
 class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
-  final ConnectionService _connectionService = ConnectionService();
-  final PlaybackManager _playbackManager = PlaybackManager();
-  final OfflinePlaybackService _offlineService = OfflinePlaybackService();
-  final OfflineCopyService _offlineCopyService = OfflineCopyService();
-  final DownloadManager _downloadManager = DownloadManager();
-  final CacheManager _cacheManager = CacheManager();
-  final LibraryController _libraryController = LibraryController();
+  final _connection = ConnectionService();
+  final _playback = PlaybackManager();
+  final _offline = OfflinePlaybackService();
+  final _downloads = DownloadManager();
+  final _library = LibraryController();
 
-  AlbumDetailResponse? _albumDetail;
+  AlbumDetailResponse? _detail;
   bool _isLoading = true;
-  String? _errorMessage;
-  Set<String> _downloadedSongIds = {};
-  Set<String> _cachedSongIds = {};
-  StreamSubscription<WsMessage>? _webSocketSubscription;
-  late final DownloadStateWatcher _downloadStateWatcher;
+  String? _error;
+  Set<String> _downloadedIds = {};
+  Set<String> _cachedIds = {};
+  StreamSubscription<WsMessage>? _wsSub;
+  late final DownloadStateWatcher _downloadWatcher;
+
+  bool get _isOfflineCopy => OfflineCopyService().isRetainedAlbum(widget.album.id);
+  bool get _useOfflineTracks => _offline.isOffline || _isOfflineCopy;
+  bool get _isFullyDownloaded =>
+      _detail != null && _detail!.songs.every((s) => _downloadedIds.contains(s.id));
+
+  bool _isAvailable(String id) =>
+      !_useOfflineTracks || _downloadedIds.contains(id) || _cachedIds.contains(id);
 
   @override
   void initState() {
     super.initState();
-    _downloadStateWatcher = DownloadStateWatcher(
-      onChanged: _applyDownloadedSongIds,
-    );
-    _downloadStateWatcher.start();
+    _downloadWatcher = DownloadStateWatcher(onChanged: _applyDownloadedIds)..start();
+    _applyDownloadedIds(DownloadStateWatcher.completedSongIds(_downloads.queue));
     _loadAlbumDetail();
-    _loadDownloadedSongs();
-    _loadCachedSongs();
-    _webSocketSubscription = _connectionService.webSocketMessages.listen(
-      _handleLibrarySyncMessage,
-    );
+    _wsSub = _connection.webSocketMessages.listen(_handleSync);
   }
 
   @override
   void dispose() {
-    _downloadStateWatcher.dispose();
-    _webSocketSubscription?.cancel();
+    _downloadWatcher.dispose();
+    _wsSub?.cancel();
     super.dispose();
   }
 
-  void _applyDownloadedSongIds(Set<String> downloadedIds) {
+  void _applyDownloadedIds(Set<String> ids) {
     if (!mounted) return;
-    if (_downloadedSongIds.length == downloadedIds.length &&
-        _downloadedSongIds.containsAll(downloadedIds)) {
-      return;
-    }
-    setState(() {
-      _downloadedSongIds = downloadedIds;
-    });
-  }
-
-  void _loadDownloadedSongs() {
-    _applyDownloadedSongIds(
-      DownloadStateWatcher.completedSongIds(_downloadManager.queue),
-    );
+    if (_downloadedIds.length == ids.length && _downloadedIds.containsAll(ids)) return;
+    setState(() => _downloadedIds = ids);
   }
 
   Future<void> _loadCachedSongs() async {
-    if (_albumDetail == null) return;
-
-    final cachedIds = <String>{};
-    for (final song in _albumDetail!.songs) {
-      final isCached = await _cacheManager.isSongCached(song.id);
-      if (isCached) {
-        cachedIds.add(song.id);
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        _cachedSongIds = cachedIds;
-      });
-    }
+    final songs = _detail?.songs;
+    if (songs == null) return;
+    final cache = CacheManager();
+    final cached = {
+      for (final s in songs)
+        if (await cache.isSongCached(s.id)) s.id,
+    };
+    if (mounted) setState(() => _cachedIds = cached);
   }
 
   Future<void> _loadAlbumDetail() async {
-    if (_offlineService.isOfflineModeEnabled || _isOfflineCopy) {
-      print('[AlbumDetailScreen] Offline mode - building from downloads');
-      _buildAlbumDetailFromDownloads();
+    if (_offline.isOfflineModeEnabled || _isOfflineCopy) {
+      _buildFromDownloads();
       unawaited(_showOfflineCopyNoticeIfNeeded());
       return;
     }
-
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
     try {
+      final detail = await _connection.libraryReadFacade.getAlbumDetail(widget.album.id);
+      if (detail == null) throw StateError('Album not found');
+      if (!mounted) return;
       setState(() {
-        _isLoading = true;
-        _errorMessage = null;
-      });
-
-      final detail = await _connectionService.libraryReadFacade
-          .getAlbumDetail(widget.album.id);
-      if (detail == null) {
-        throw StateError('Album not found');
-      }
-
-      setState(() {
-        _albumDetail = detail;
+        _detail = detail;
         _isLoading = false;
       });
-
       await _loadCachedSongs();
     } catch (e) {
-      print('[AlbumDetailScreen] ERROR loading album detail: $e');
-      setState(() {
-        _isLoading = false;
-        _errorMessage = 'Failed to load album: $e';
-      });
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _error = 'Failed to load album: $e';
+        });
+      }
     }
   }
 
-  bool get _isOfflineCopy =>
-      _offlineCopyService.isRetainedAlbum(widget.album.id);
-
-  bool get _shouldUseOfflineTracks =>
-      _offlineService.isOffline || _isOfflineCopy;
-
   Future<void> _showOfflineCopyNoticeIfNeeded() async {
+    final offlineCopy = OfflineCopyService();
     if (!_isOfflineCopy ||
-        !await _offlineCopyService.claimNotice('album', widget.album.id) ||
+        !await offlineCopy.claimNotice('album', widget.album.id) ||
         !mounted) {
       return;
     }
-
-    final removeDownload = await showOfflineCopyNotice(
+    final remove = await showOfflineCopyNotice(
       context,
       itemType: 'album',
       removeLabel: 'Remove download',
     );
-
-    if (!removeDownload || !mounted) return;
-    final songIds = _albumDetail?.songs.map((song) => song.id) ?? const [];
-    await _downloadManager.deleteAlbumDownloads(widget.album.id);
-    await _offlineCopyService.forgetAlbum(widget.album.id, songIds);
-    await _libraryController.refreshOfflineCopyState();
-    if (mounted) Navigator.of(context).pop();
+    if (!remove || !mounted) return;
+    await _downloads.deleteAlbumDownloads(widget.album.id);
+    await offlineCopy.forgetAlbum(
+      widget.album.id,
+      _detail?.songs.map((s) => s.id) ?? const <String>[],
+    );
+    await _library.refreshOfflineCopyState();
+    if (mounted) Navigator.pop(context);
   }
 
-  void _buildAlbumDetailFromDownloads() {
-    final queue = _downloadManager.queue;
-    final downloadTasks = queue
-        .where((t) =>
-            t.status == DownloadStatus.completed &&
-            t.albumId == widget.album.id)
+  void _buildFromDownloads() {
+    final tasks = _downloads.queue
+        .where((t) => t.status == DownloadStatus.completed && t.albumId == widget.album.id)
         .toList();
-
-    final firstTask = downloadTasks.isNotEmpty ? downloadTasks.first : null;
-    final albumName = firstTask?.albumName ?? widget.album.title;
-    final albumArtist = downloadTasks.isEmpty
-        ? widget.album.artist
-        : resolveDownloadedAlbumArtist(downloadTasks);
-
-    final albumSongs = downloadTasks
-        .map((t) => SongModel(
-              id: t.songId,
-              title: t.title,
-              artist: t.artist,
-              genre: t.genre,
-              albumId: t.albumId,
-              duration: t.duration,
-              trackNumber: t.trackNumber,
-            ))
-        .toList();
-
-    albumSongs
-        .sort((a, b) => (a.trackNumber ?? 999).compareTo(b.trackNumber ?? 999));
-
-    print(
-        '[AlbumDetailScreen] Built ${albumSongs.length} songs from downloads');
-    print('[AlbumDetailScreen] Album: $albumName by $albumArtist');
+    final songs = [
+      for (final t in tasks)
+        SongModel(
+          id: t.songId,
+          title: t.title,
+          artist: t.artist,
+          genre: t.genre,
+          albumId: t.albumId,
+          duration: t.duration,
+          trackNumber: t.trackNumber,
+        ),
+    ]..sort((a, b) => (a.trackNumber ?? 999).compareTo(b.trackNumber ?? 999));
 
     setState(() {
-      _albumDetail = AlbumDetailResponse(
+      _detail = AlbumDetailResponse(
         id: widget.album.id,
-        title: albumName, // Use from download task if available
-        artist: albumArtist, // Use albumArtist from download task
-        songs: albumSongs,
-        coverArt: null, // No cover art available offline
+        title: tasks.isNotEmpty ? (tasks.first.albumName ?? widget.album.title) : widget.album.title,
+        artist: tasks.isEmpty ? widget.album.artist : resolveDownloadedAlbumArtist(tasks),
+        songs: songs,
+        coverArt: null,
         year: null,
       );
       _isLoading = false;
     });
   }
 
-  void _handleLibrarySyncMessage(WsMessage message) {
-    if (message.type != WsMessageType.syncTokenAdvanced &&
-        message.type != WsMessageType.libraryUpdated) {
-      return;
+  void _handleSync(WsMessage message) {
+    final isSync = message.type == WsMessageType.syncTokenAdvanced ||
+        message.type == WsMessageType.libraryUpdated;
+    if (isSync && mounted && !_isLoading && !_offline.isOfflineModeEnabled) {
+      unawaited(_loadAlbumDetail());
     }
-    if (!mounted || _isLoading || _offlineService.isOfflineModeEnabled) {
-      return;
-    }
-    unawaited(_loadAlbumDetail());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _errorMessage != null
-              ? _buildErrorState()
-              : _buildContent(),
-    );
-  }
-
-  Widget _buildContent() {
-    if (_albumDetail == null) {
-      return const Center(child: Text('No album data'));
-    }
-
-    // Square flexible region (matches library cards) to avoid letterboxing.
-    final expandedArtHeight = detailHeaderHeight(context);
-
-    return CustomScrollView(
-      slivers: [
-        SliverAppBar(
-          expandedHeight: expandedArtHeight,
-          pinned: true,
-          flexibleSpace: AlbumArtworkHeader(
-            coverArt: _albumDetail?.coverArt ?? widget.album.coverArt,
-            albumTitle: _albumDetail?.title ?? widget.album.title,
-            albumId: widget.album.id,
-          ),
-        ),
-
-        SliverToBoxAdapter(
-          child: AlbumInfoSection(
-            albumTitle: _albumDetail?.title ?? widget.album.title,
-            albumArtist: _albumDetail?.artist ?? widget.album.artist,
-            year: _albumDetail?.year,
-            songCount: _albumDetail?.songs.length ?? widget.album.songCount,
-            totalDurationSeconds: _albumDetail != null
-                ? _albumDetail!.songs
-                    .fold<int>(0, (sum, song) => sum + song.duration)
-                : widget.album.duration,
-            genre: genreDetail(
-              _libraryController.state.albumGenres(widget.album.id),
-            ),
-          ),
-        ),
-
-        if (_isOfflineCopy)
-          const SliverToBoxAdapter(
-            child: OfflineCopyBanner(itemType: 'album'),
-          ),
-
-        SliverToBoxAdapter(
-          child: AlbumActionButtons(
-            albumId: widget.album.id,
-            isAlbumFullyDownloaded: _albumDetail != null &&
-                _albumDetail!.songs
-                    .every((song) => _downloadedSongIds.contains(song.id)),
-            hasSongs: (_albumDetail?.songs ?? []).isNotEmpty,
-            isPinned: _libraryController.state.isAlbumPinned(widget.album.id),
-            songIds: (_albumDetail?.songs ?? const <SongModel>[])
-                .map((song) => song.id)
-                .toList(),
-            onDownloadAlbum: (_albumDetail?.songs ?? []).isEmpty
-                ? null
-                : (_albumDetail!.songs
-                        .every((song) => _downloadedSongIds.contains(song.id))
-                    ? _confirmRemoveDownloads
-                    : _downloadAlbum),
-            onCancelDownload: _cancelAlbumDownload,
-            onAddToPlaylist: _addToPlaylist,
-            onAddToQueue: _addToQueue,
-            onShuffleAll: _shuffleAll,
-            onPlayAll: _playAll,
-            onTogglePin: () async {
-              await _libraryController.togglePinAlbum(widget.album.id);
-              if (mounted) setState(() {});
-            },
-          ),
-        ),
-
-        SliverList(
-          delegate: SliverChildBuilderDelegate(
-            (context, index) {
-              final track = _albumDetail!.songs[index];
-              final isDownloaded = _downloadedSongIds.contains(track.id);
-              final isCached = _cachedSongIds.contains(track.id);
-              final isOffline = _shouldUseOfflineTracks;
-              final isAvailable = !isOffline || isDownloaded || isCached;
-
-              return TrackListItem(
-                track: track,
-                onTap: isAvailable ? () => _playTrack(track, index) : null,
-                isCurrentTrack: false, // TODO: Connect to playback state
-                isDownloaded: isDownloaded,
-                isCached: isCached,
-                isAvailable: isAvailable,
-                albumName: _albumDetail?.title ?? widget.album.title,
-                albumArtist: widget.album.artist,
-              );
-            },
-            childCount: _albumDetail!.songs.length,
-          ),
-        ),
-
-        // Bottom padding for mini player + download bar + nav bar
-        SliverPadding(
-          padding: EdgeInsets.only(
-            bottom: getMiniPlayerScrollBottomPadding(context),
-          ),
-        ),
-      ],
-    );
   }
 
   Future<void> _retryConnection() async {
     setState(() {
       _isLoading = true;
-      _errorMessage = null;
+      _error = null;
     });
-
-    final restored = await _connectionService.tryRestoreConnection();
-
-    if (restored) {
+    if (await _connection.tryRestoreConnection()) {
       await _loadAlbumDetail();
-    } else {
-      // Stay in the app's offline experience; it will retry automatically.
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _errorMessage = 'Cannot connect to the server. You are offline.';
-        });
-      }
+    } else if (mounted) {
+      setState(() {
+        _isLoading = false;
+        _error = 'Cannot connect to the server. You are offline.';
+      });
     }
   }
 
-  Widget _buildErrorState() => ErrorState(
-        message: _errorMessage!,
-        onRetry: _retryConnection,
-        roomy: true,
-      );
+  List<Song> _toSongs(Iterable<SongModel> models) {
+    final title = _detail?.title ?? widget.album.title;
+    final artist = _detail?.artist ?? widget.album.artist;
+    return [
+      for (final m in models)
+        songFromModel(m, album: title, albumId: widget.album.id, albumArtist: artist),
+    ];
+  }
+
+  List<SongModel> get _playableSongs {
+    final songs = _detail?.songs ?? const <SongModel>[];
+    return _useOfflineTracks ? songs.where((s) => _isAvailable(s.id)).toList() : songs;
+  }
 
   void _downloadAlbum() {
-    if (_albumDetail == null) return;
-
-    if (_connectionService.apiClient == null) {
-      return;
-    }
-
-    final songsToDownload = _albumDetail!.songs
-        .where((s) => !_downloadedSongIds.contains(s.id))
-        .toList();
-
-    if (songsToDownload.isEmpty) {
-      return;
-    }
-
-    for (final song in songsToDownload) {
-      _downloadManager.downloadSong(
-        songId: song.id,
-        title: song.title,
-        artist: song.artist,
-        genre: song.genre,
-        albumId: song.albumId,
+    if (_detail == null || _connection.apiClient == null) return;
+    for (final s in _detail!.songs) {
+      if (_downloadedIds.contains(s.id)) continue;
+      _downloads.downloadSong(
+        songId: s.id,
+        title: s.title,
+        artist: s.artist,
+        genre: s.genre,
+        albumId: s.albumId,
         albumName: widget.album.title,
         albumArtist: widget.album.artist,
-        albumArt: '', // Manager handles this or fetches it
-        duration: song.duration,
-        trackNumber: song.trackNumber,
+        albumArt: '',
+        duration: s.duration,
+        trackNumber: s.trackNumber,
         totalBytes: 0,
       );
     }
   }
 
-  /// Prompt for confirmation, then delete this album's downloaded files.
   Future<void> _confirmRemoveDownloads() async {
-    final confirmed = await confirmRemoveDownloads(
-      context,
-      name: widget.album.title,
-      itemType: 'album',
-    );
-
-    if (!confirmed || !mounted) return;
-
-    await _downloadManager.deleteAlbumDownloads(widget.album.id);
+    if (await confirmRemoveDownloads(context, name: widget.album.title, itemType: 'album') &&
+        mounted) {
+      await _downloads.deleteAlbumDownloads(widget.album.id);
+    }
   }
 
-  /// Cancel the active album batch and remove anything it downloaded.
   Future<void> _cancelAlbumDownload() async {
-    final songIds = _albumDetail?.songs.map((song) => song.id) ?? const [];
-    await _downloadManager.deleteSongDownloads(songIds);
+    await _downloads.deleteSongDownloads(_detail?.songs.map((s) => s.id) ?? const <String>[]);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -432,194 +248,147 @@ class _AlbumDetailScreenState extends State<AlbumDetailScreen> {
     );
   }
 
-  void _playAll() async {
-    if (_albumDetail == null) return;
-
-    print('[AlbumDetailScreen] Playing all tracks in album...');
-
-    // Filter songs for offline mode (include both downloaded and cached)
-    final isOffline = _shouldUseOfflineTracks;
-    final songsToPlay = isOffline
-        ? _albumDetail!.songs
-            .where((s) =>
-                _downloadedSongIds.contains(s.id) ||
-                _cachedSongIds.contains(s.id))
-            .toList()
-        : _albumDetail!.songs;
-
-    if (songsToPlay.isEmpty) {
-      return;
-    }
-
-    final allSongs = songsToPlay
-        .map((songModel) => songFromModel(
-              songModel,
-              album: widget.album.title,
-              albumId: widget.album.id,
-            ))
-        .toList();
-
+  Future<void> _playAlbum({bool shuffle = false, SongModel? tapped, int? index}) async {
+    final playable = _playableSongs;
+    if (playable.isEmpty) return;
+    final songs = _toSongs(playable);
+    final sourceId = PlaybackManager.albumSource(widget.album.id);
     try {
-      unawaited(_libraryController.markAlbumPlayed(widget.album.id));
-      await _playbackManager.playSongs(
-        allSongs,
-        sourceId: PlaybackManager.albumSource(widget.album.id),
-      );
-    } catch (e) {
-      print('[AlbumDetailScreen] Error playing all: $e');
-    }
-  }
-
-  void _shuffleAll() async {
-    if (_albumDetail == null) return;
-
-    print('[AlbumDetailScreen] Shuffling all tracks in album...');
-
-    // Filter songs for offline mode (include both downloaded and cached)
-    final isOffline = _shouldUseOfflineTracks;
-    final songsToPlay = isOffline
-        ? _albumDetail!.songs
-            .where((s) =>
-                _downloadedSongIds.contains(s.id) ||
-                _cachedSongIds.contains(s.id))
-            .toList()
-        : _albumDetail!.songs;
-
-    if (songsToPlay.isEmpty) {
-      return;
-    }
-
-    final allSongs = songsToPlay
-        .map((songModel) => songFromModel(
-              songModel,
-              album: widget.album.title,
-              albumId: widget.album.id,
-            ))
-        .toList();
-
-    try {
-      unawaited(_libraryController.markAlbumPlayed(widget.album.id));
-      await _playbackManager.playShuffled(
-        allSongs,
-        sourceId: PlaybackManager.albumSource(widget.album.id),
-      );
-    } catch (e) {
-      print('[AlbumDetailScreen] Error shuffling: $e');
-    }
+      unawaited(_library.markAlbumPlayed(widget.album.id));
+      if (tapped != null) {
+        final start = _useOfflineTracks
+            ? playable.indexWhere((s) => s.id == tapped.id).clamp(0, playable.length - 1)
+            : (index ?? 0);
+        await _playback.playTappedSong(songs, index: start, sourceId: sourceId);
+      } else if (shuffle) {
+        await _playback.playShuffled(songs, sourceId: sourceId);
+      } else {
+        await _playback.playSongs(songs, sourceId: sourceId);
+      }
+    } catch (_) {}
   }
 
   void _addToQueue() {
-    if (_albumDetail == null || _albumDetail!.songs.isEmpty) {
-      return;
-    }
-
-    final allSongs = _albumDetail!.songs
-        .map((songModel) => songFromModel(
-              songModel,
-              album: widget.album.title,
-              albumId: widget.album.id,
-            ))
-        .toList();
-
+    final songs = _detail?.songs;
+    if (songs == null || songs.isEmpty) return;
+    final allSongs = _toSongs(songs);
     try {
-      final firstIndex = _playbackManager.addAllToQueue(allSongs);
       showQueueAdditionToast(
         context,
         message: 'Added to end of queue',
-        firstIndex: firstIndex,
+        firstIndex: _playback.addAllToQueue(allSongs),
         count: allSongs.length,
       );
-    } catch (e) {
-      print('[AlbumDetailScreen] Error adding to queue: $e');
-    }
+    } catch (_) {}
   }
 
-  void _addToPlaylist() async {
-    if (_albumDetail == null || _albumDetail!.songs.isEmpty) {
-      return;
-    }
-
+  Future<void> _addToPlaylist() async {
+    final songs = _detail?.songs;
+    if (songs == null || songs.isEmpty) return;
     final result = await showAlbumPlaylistPicker(
       context: context,
       album: widget.album,
-      songs: _albumDetail!.songs,
-      connectionService: _connectionService,
+      songs: songs,
+      connectionService: _connection,
     );
-
     if (!mounted || result == null) return;
-    final addedIds = result.addedSongIds;
-    final message = 'Added to playlist "${result.playlistName}"';
-    if (addedIds.isEmpty) {
-      showQueueActionConfirmation(context, message: message);
+    final msg = 'Added to playlist "${result.playlistName}"';
+    if (result.addedSongIds.isEmpty) {
+      showQueueActionConfirmation(context, message: msg);
       return;
     }
     showUndoToast(
       context,
-      message,
+      msg,
       onUndo: () async {
-        final playlistService = PlaylistService();
-        for (final songId in addedIds) {
-          await playlistService.removeSongFromPlaylist(
-            playlistId: result.playlistId,
-            songId: songId,
-          );
+        final svc = PlaylistService();
+        for (final id in result.addedSongIds) {
+          await svc.removeSongFromPlaylist(playlistId: result.playlistId, songId: id);
         }
       },
     );
   }
 
-  void _playTrack(SongModel track, int index) async {
-    print('==========================================================');
-    print('[AlbumDetailScreen] _playTrack called for: ${track.title}');
-    print('[AlbumDetailScreen] Track index: $index');
-    print('==========================================================');
-
-    final isOffline = _shouldUseOfflineTracks;
-
-    List<SongModel> songsForQueue;
-    int startIndex;
-
-    if (isOffline) {
-      songsForQueue = _albumDetail!.songs
-          .where((s) => _downloadedSongIds.contains(s.id))
-          .toList();
-      startIndex = songsForQueue.indexWhere((s) => s.id == track.id);
-      if (startIndex == -1) startIndex = 0;
-      print(
-          '[AlbumDetailScreen] Offline mode: ${songsForQueue.length} downloaded songs in queue');
-    } else {
-      songsForQueue = _albumDetail!.songs;
-      startIndex = index;
-    }
-
-    // Prefer _albumDetail (has updated metadata from downloads) over widget.album.
-    final albumTitle = _albumDetail?.title ?? widget.album.title;
-    final albumArtistName = _albumDetail?.artist ?? widget.album.artist;
-
-    final allSongs = songsForQueue
-        .map((songModel) => songFromModel(
-              songModel,
-              album: albumTitle,
-              albumId: widget.album.id,
-              albumArtist: albumArtistName,
-            ))
-        .toList();
-
-    print('[AlbumDetailScreen] Converted ${allSongs.length} songs for queue');
-    print(
-        '[AlbumDetailScreen] Calling PlaybackManager.playSongs() starting at index $startIndex...');
-
-    try {
-      unawaited(_libraryController.markAlbumPlayed(widget.album.id));
-      await _playbackManager.playTappedSong(
-        allSongs,
-        index: startIndex,
-        sourceId: PlaybackManager.albumSource(widget.album.id),
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+                ? ErrorState(message: _error!, onRetry: _retryConnection, roomy: true)
+                : _buildContent(),
       );
-      print('[AlbumDetailScreen] ✅ Playback started successfully!');
-    } catch (e, stackTrace) {
-      print('[AlbumDetailScreen] ❌ ERROR: $e');
-      print('[AlbumDetailScreen] Stack trace: $stackTrace');
-    }
+
+  Widget _buildContent() {
+    final detail = _detail;
+    if (detail == null) return const Center(child: Text('No album data'));
+    final songs = detail.songs;
+    final fullyDownloaded = _isFullyDownloaded;
+
+    return CustomScrollView(
+      slivers: [
+        SliverAppBar(
+          expandedHeight: detailHeaderHeight(context),
+          pinned: true,
+          flexibleSpace: AlbumArtworkHeader(
+            coverArt: detail.coverArt ?? widget.album.coverArt,
+            albumTitle: detail.title,
+            albumId: widget.album.id,
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: AlbumInfoSection(
+            albumTitle: detail.title,
+            albumArtist: detail.artist,
+            year: detail.year,
+            songCount: songs.length,
+            totalDurationSeconds: songs.fold<int>(0, (sum, s) => sum + s.duration),
+            genre: genreDetail(_library.state.albumGenres(widget.album.id)),
+          ),
+        ),
+        if (_isOfflineCopy)
+          const SliverToBoxAdapter(child: OfflineCopyBanner(itemType: 'album')),
+        SliverToBoxAdapter(
+          child: AlbumActionButtons(
+            albumId: widget.album.id,
+            isAlbumFullyDownloaded: fullyDownloaded,
+            hasSongs: songs.isNotEmpty,
+            isPinned: _library.state.isAlbumPinned(widget.album.id),
+            songIds: songs.map((s) => s.id).toList(),
+            onDownloadAlbum: songs.isEmpty
+                ? null
+                : (fullyDownloaded ? _confirmRemoveDownloads : _downloadAlbum),
+            onCancelDownload: _cancelAlbumDownload,
+            onAddToPlaylist: _addToPlaylist,
+            onAddToQueue: _addToQueue,
+            onShuffleAll: () => _playAlbum(shuffle: true),
+            onPlayAll: _playAlbum,
+            onTogglePin: () async {
+              await _library.togglePinAlbum(widget.album.id);
+              if (mounted) setState(() {});
+            },
+          ),
+        ),
+        SliverList(
+          delegate: SliverChildBuilderDelegate(
+            (_, i) {
+              final track = songs[i];
+              final available = _isAvailable(track.id);
+              return TrackListItem(
+                track: track,
+                onTap: available ? () => _playAlbum(tapped: track, index: i) : null,
+                isCurrentTrack: false,
+                isDownloaded: _downloadedIds.contains(track.id),
+                isCached: _cachedIds.contains(track.id),
+                isAvailable: available,
+                albumName: detail.title,
+                albumArtist: widget.album.artist,
+              );
+            },
+            childCount: songs.length,
+          ),
+        ),
+        SliverPadding(padding: EdgeInsets.only(bottom: getMiniPlayerScrollBottomPadding(context))),
+      ],
+    );
   }
 }

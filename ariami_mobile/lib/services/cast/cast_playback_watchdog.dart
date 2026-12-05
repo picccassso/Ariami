@@ -2,8 +2,6 @@ import 'dart:async';
 
 import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 
-/// Detects receiver failures that would otherwise leave Cast playback loading
-/// forever. Repeated status broadcasts do not extend the timeout.
 class CastPlaybackWatchdog {
   CastPlaybackWatchdog({
     required this.onFailure,
@@ -27,37 +25,24 @@ class CastPlaybackWatchdog {
       reset();
       return;
     }
-
     if (_songId != songId) {
-      _stallTimer?.cancel();
-      _stallTimer = null;
+      _cancelStall();
       _songId = songId;
       _failureSignalled = false;
     }
 
-    if (playerState == CastMediaPlayerState.playing ||
-        playerState == CastMediaPlayerState.paused) {
-      _cancelStall();
-      _failureSignalled = false;
-      return;
+    switch (playerState) {
+      case CastMediaPlayerState.playing || CastMediaPlayerState.paused:
+        _cancelStall();
+        _failureSignalled = false;
+      case CastMediaPlayerState.idle:
+        _cancelStall();
+        if (idleReason == GoogleCastMediaIdleReason.error) _signalFailure();
+      case CastMediaPlayerState.loading || CastMediaPlayerState.buffering:
+        _stallTimer ??= Timer(stallTimeout, _signalFailure);
+      default:
+        _cancelStall();
     }
-
-    if (playerState == CastMediaPlayerState.idle) {
-      _cancelStall();
-      if (idleReason == GoogleCastMediaIdleReason.error) {
-        _signalFailure();
-      }
-      return;
-    }
-
-    final isStalled = playerState == CastMediaPlayerState.loading ||
-        playerState == CastMediaPlayerState.buffering;
-    if (!isStalled) {
-      _cancelStall();
-      return;
-    }
-
-    _stallTimer ??= Timer(stallTimeout, _signalFailure);
   }
 
   void reset() {

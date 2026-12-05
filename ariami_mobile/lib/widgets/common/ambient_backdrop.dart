@@ -9,10 +9,6 @@ import '../../services/playback_manager.dart';
 import '../../services/theme_service.dart';
 import '../../utils/constants.dart';
 
-/// The player's [AmbientBackdrop]: it drifts when the user has turned that
-/// on and music is playing on this device (a cast or Connect session stays
-/// still), and also pulses on each kick when [pulse] is set — only on the
-/// full player, since a flash behind lists being read is a distraction.
 class PlayerBackdrop extends StatelessWidget {
   const PlayerBackdrop({
     super.key,
@@ -32,28 +28,16 @@ class PlayerBackdrop extends StatelessWidget {
     return ListenableBuilder(
       listenable: Listenable.merge([theme, playback]),
       child: foreground,
-      builder: (context, foreground) => AmbientBackdrop(
+      builder: (_, fg) => AmbientBackdrop(
         layoutSeed: layoutSeed,
         moving: theme.movingBackdrop && playback.isPlayingHere,
         levels: pulse ? AudioLevelMeter.instance : null,
-        foreground: foreground,
+        foreground: fg,
       ),
     );
   }
 }
 
-/// The screen-wide backdrop behind the glass panels: the theme's base colour
-/// lit by three soft glows ([PlayerColors.glowA]–[PlayerColors.glowC]).
-///
-/// The glow colours come from the theme, so they cross-fade with every theme
-/// transition (e.g. a new cover-art palette). [layoutSeed] places the glows;
-/// changing it (the shell passes the playing album) drifts them to a new
-/// arrangement. While [moving] is set the glows also keep wandering around
-/// that arrangement — pulsing on each kick when [levels] is given, with the
-/// kick also flashing over any [foreground] (e.g. blurred artwork) that
-/// would otherwise hide it; otherwise
-/// nothing animates while the seed is unchanged, so an idle player costs no
-/// frames.
 class AmbientBackdrop extends StatefulWidget {
   const AmbientBackdrop({
     super.key,
@@ -72,18 +56,18 @@ class AmbientBackdrop extends StatefulWidget {
   State<AmbientBackdrop> createState() => _AmbientBackdropState();
 }
 
+typedef _Drift = ({double time, double amount, double pulse});
+
 class _AmbientBackdropState extends State<AmbientBackdrop>
     with WidgetsBindingObserver {
-  final _drift = ValueNotifier(_Drift.still);
+  static const _frameInterval = Duration(milliseconds: 33);
+  static const _dt = 0.033;
+
+  final _drift = ValueNotifier<_Drift>((time: 0, amount: 0, pulse: 0));
   Timer? _timer;
   AudioLevelMeter? _metering;
   bool _foreground = true;
   bool _tickerEnabled = true;
-
-  // 30 fps via Timer (not a 60 fps Ticker) so Flutter skips compositeFrame()
-  // between frames, halving full-screen GPU shading work.
-  static const _frameInterval = Duration(milliseconds: 33);
-  static const double _dt = 0.033;
 
   bool get _active => _foreground && _tickerEnabled;
 
@@ -93,18 +77,16 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
-    if (widget.moving && _active) _startTimer();
-    _syncMetering();
+    _sync();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final enabled = TickerMode.of(context);
+    final enabled = TickerMode.valuesOf(context).enabled;
     if (_tickerEnabled == enabled) return;
     _tickerEnabled = enabled;
-    _syncTimer();
-    _syncMetering();
+    _sync();
   }
 
   @override
@@ -112,41 +94,33 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
     final foreground = state == AppLifecycleState.resumed;
     if (_foreground == foreground) return;
     _foreground = foreground;
-    _syncTimer();
-    _syncMetering();
+    _sync();
   }
 
   @override
   void didUpdateWidget(AmbientBackdrop old) {
     super.didUpdateWidget(old);
-    _syncTimer();
-    _syncMetering();
+    _sync();
   }
 
-  void _syncTimer() {
+  void _sync() {
     if (!_active) {
       _stopTimer();
-      return;
+    } else if ((widget.moving || _drift.value.amount >= 0.001) &&
+        _timer == null) {
+      _timer = Timer.periodic(_frameInterval, (_) => _tick());
     }
-    if ((widget.moving || _drift.value.amount >= 0.001) && _timer == null) {
-      _startTimer();
-    }
-  }
 
-  void _startTimer() {
-    _timer = Timer.periodic(_frameInterval, (_) => _tick());
+    final wanted = (widget.moving && _active) ? widget.levels : null;
+    if (wanted != _metering) {
+      _metering?.release();
+      _metering = wanted?..acquire();
+    }
   }
 
   void _stopTimer() {
     _timer?.cancel();
     _timer = null;
-  }
-
-  void _syncMetering() {
-    final wanted = (widget.moving && _active) ? widget.levels : null;
-    if (wanted == _metering) return;
-    _metering?.release();
-    _metering = wanted?..acquire();
   }
 
   void _tick() {
@@ -159,10 +133,14 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
     );
     if (!widget.moving && amount < 0.001) {
       _stopTimer();
-      _drift.value = _Drift(d.time, 0, 0);
+      _drift.value = (time: d.time, amount: 0, pulse: 0);
       return;
     }
-    _drift.value = _Drift(d.time + _dt * (1 + 0.75 * pulse), amount, pulse);
+    _drift.value = (
+      time: d.time + _dt * (1 + 0.75 * pulse),
+      amount: amount,
+      pulse: pulse,
+    );
   }
 
   @override
@@ -183,7 +161,7 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
         duration: const Duration(milliseconds: 1800),
         curve: Curves.easeInOutCubic,
         child: widget.foreground,
-        builder: (context, layout, foreground) {
+        builder: (_, layout, fg) {
           CustomPaint glows({required bool flash}) => CustomPaint(
                 painter: _AmbientPainter(
                   colors: colors,
@@ -193,12 +171,12 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
                 ),
                 size: Size.infinite,
               );
-          if (foreground == null) return glows(flash: false);
+          if (fg == null) return glows(flash: false);
           return Stack(
             fit: StackFit.expand,
             children: [
               glows(flash: false),
-              RepaintBoundary(child: foreground),
+              RepaintBoundary(child: fg),
               glows(flash: true),
             ],
           );
@@ -208,20 +186,6 @@ class _AmbientBackdropState extends State<AmbientBackdrop>
   }
 }
 
-/// How far into the drift cycle the glows are ([time], seconds), how much
-/// of it is applied ([amount], 0–1) and the current beat [pulse] (0–1).
-@immutable
-class _Drift {
-  const _Drift(this.time, this.amount, this.pulse);
-
-  static const still = _Drift(0, 0, 0);
-
-  final double time;
-  final double amount;
-  final double pulse;
-}
-
-/// Glow centres (as [Alignment]s) and radii (fractions of the longest side).
 @immutable
 class _GlowLayout {
   const _GlowLayout(this.centers, this.radii);
@@ -231,7 +195,6 @@ class _GlowLayout {
     double between(double a, double b) => a + r.nextDouble() * (b - a);
     return _GlowLayout(
       [
-        // One glow per region so they never pile up in the same corner.
         Alignment(between(-1.0, -0.3), between(-1.1, -0.5)),
         Alignment(between(0.4, 1.1), between(-0.8, 0.1)),
         Alignment(between(-0.5, 0.5), between(0.6, 1.2)),
@@ -243,8 +206,6 @@ class _GlowLayout {
   final List<Alignment> centers;
   final List<double> radii;
 
-  // Value equality: TweenAnimationBuilder restarts whenever the target
-  // changes, so an equal-but-new layout on rebuild must not count.
   @override
   bool operator ==(Object other) =>
       other is _GlowLayout &&
@@ -264,10 +225,7 @@ class _GlowLayoutTween extends Tween<_GlowLayout> {
     final a = begin ?? end!;
     final b = end!;
     return _GlowLayout(
-      [
-        for (var i = 0; i < 3; i++)
-          Alignment.lerp(a.centers[i], b.centers[i], t)!,
-      ],
+      [for (var i = 0; i < 3; i++) Alignment.lerp(a.centers[i], b.centers[i], t)!],
       [for (var i = 0; i < 3; i++) a.radii[i] + (b.radii[i] - a.radii[i]) * t],
     );
   }
@@ -284,25 +242,17 @@ class _AmbientPainter extends CustomPainter {
   final PlayerColors colors;
   final _GlowLayout layout;
   final ValueListenable<_Drift> drift;
-
-  /// Paints only the kick's flash of the glows, over a foreground.
   final bool flash;
 
   static const _strength = [0.7, 0.55, 0.5];
-
-  // Per-glow drift: angular speeds (rad/s) for x and y, and phase offsets.
-  // Unrelated periods (roughly 11–29 s) keep the glows from moving in step
-  // or visibly repeating.
   static const _speedX = [0.41, 0.29, 0.53];
   static const _speedY = [0.33, 0.47, 0.22];
   static const _phase = [0.0, 2.1, 4.2];
-  static const _wander = 0.45; // alignment units
-  static const _breathe = 0.18; // fraction of radius
-  // Half the desktop's punch: up close on a phone, a softer beat reads as a
-  // breath rather than a strobe.
-  static const _pulseGrow = 0.15; // fraction of radius on a full kick
-  static const _pulseGlow = 0.3; // fraction of strength on a full kick
-  static const _flashGlow = 0.3; // flash strength over a foreground
+  static const _wander = 0.45;
+  static const _breathe = 0.18;
+  static const _pulseGrow = 0.15;
+  static const _pulseGlow = 0.3;
+  static const _flashGlow = 0.3;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -346,8 +296,6 @@ class _AmbientPainter extends CustomPainter {
     }
     if (flash) return;
 
-    // Settle the lower edge back toward the base so bottom controls always
-    // sit on calm ground, whatever the glows are doing.
     paint.shader = LinearGradient(
       begin: Alignment.topCenter,
       end: Alignment.bottomCenter,

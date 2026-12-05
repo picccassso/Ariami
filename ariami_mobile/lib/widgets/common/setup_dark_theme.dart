@@ -17,10 +17,7 @@ class SetupDarkTheme extends StatelessWidget {
       data: theme,
       child: ColoredBox(
         color: theme.scaffoldBackgroundColor,
-        child: Builder(
-          builder: (themedContext) =>
-              builder != null ? builder!(themedContext) : child!,
-        ),
+        child: Builder(builder: (ctx) => builder?.call(ctx) ?? child!),
       ),
     );
   }

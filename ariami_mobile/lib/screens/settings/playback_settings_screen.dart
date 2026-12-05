@@ -1,18 +1,15 @@
 import 'package:flutter/material.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../services/audio/gapless_playback_service.dart';
-import '../../services/audio/play_buttons_follow_playback_service.dart';
 import '../../services/audio/keep_queue_on_tap_service.dart';
+import '../../services/audio/play_buttons_follow_playback_service.dart';
 import '../../services/audio/stack_play_next_service.dart';
 import '../../utils/responsive.dart';
 import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../widgets/settings/settings_section.dart';
 import '../../widgets/settings/settings_tile.dart';
+import 'settings_ui_helpers.dart';
 
-/// How music plays, gathered in one place (as on desktop) rather than spread
-/// across the main settings list. Streaming quality deliberately stays out
-/// here: it is changed far more often than any of these.
 class PlaybackSettingsScreen extends StatefulWidget {
   const PlaybackSettingsScreen({super.key});
 
@@ -21,125 +18,81 @@ class PlaybackSettingsScreen extends StatefulWidget {
 }
 
 class _PlaybackSettingsScreenState extends State<PlaybackSettingsScreen> {
-  final GaplessPlaybackService _gaplessPlaybackService =
-      GaplessPlaybackService();
-  final PlayButtonsFollowPlaybackService _playButtonsService =
-      PlayButtonsFollowPlaybackService();
-  final KeepQueueOnTapService _keepQueueService = KeepQueueOnTapService();
-  final StackPlayNextService _stackPlayNextService = StackPlayNextService();
+  final _gapless = GaplessPlaybackService();
+  final _playButtons = PlayButtonsFollowPlaybackService();
+  final _keepQueue = KeepQueueOnTapService();
+  final _stackPlayNext = StackPlayNextService();
 
   @override
   void initState() {
     super.initState();
-    _gaplessPlaybackService.initialize();
-    _playButtonsService.initialize();
-    _keepQueueService.initialize();
-    _stackPlayNextService.initialize();
+    _gapless.initialize();
+    _playButtons.initialize();
+    _keepQueue.initialize();
+    _stackPlayNext.initialize();
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
 
-    Widget toggle(
-        {required bool value, required ValueChanged<bool> onChanged}) {
-      return Switch(
-        value: value,
-        activeThumbColor: colorScheme.onPrimary,
-        activeTrackColor: colorScheme.primary,
-        inactiveThumbColor: colorScheme.onSurfaceVariant,
-        inactiveTrackColor: colorScheme.surfaceContainerHighest,
-        onChanged: onChanged,
-      );
-    }
+    SettingsTile toggleTile({
+      required IconData icon,
+      required String title,
+      required String subtitle,
+      required bool value,
+      required ValueChanged<bool> onChanged,
+    }) =>
+        SettingsTile(
+          icon: icon,
+          title: title,
+          subtitle: subtitle,
+          onTap: () => onChanged(!value),
+          trailing: settingsSwitch(colorScheme, value: value, onChanged: onChanged),
+        );
 
     return Scaffold(
       backgroundColor: colorScheme.surface,
-      appBar: AppBar(
-        title: const Text('Playback'),
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.bold,
-          color: colorScheme.onSurface,
-        ),
-        centerTitle: false,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        leading: IconButton(
-          icon: Icon(LucideIcons.chevronLeft,
-              size: 20, color: colorScheme.onSurface),
-          onPressed: () => Navigator.pop(context),
-        ),
-      ),
+      appBar: settingsAppBar(context, 'Playback'),
       body: ContentWidthLimiter(
         child: ListenableBuilder(
-          listenable: Listenable.merge(
-            [
-              _gaplessPlaybackService,
-              _playButtonsService,
-              _keepQueueService,
-              _stackPlayNextService,
-            ],
-          ),
+          listenable: Listenable.merge([_gapless, _playButtons, _keepQueue, _stackPlayNext]),
           builder: (context, _) => ListView(
-            padding: EdgeInsets.only(
-              bottom: getMiniPlayerScrollBottomPadding(context),
-            ),
+            padding: EdgeInsets.only(bottom: getMiniPlayerScrollBottomPadding(context)),
             children: [
               SettingsSection(
                 title: 'Playback',
                 tiles: [
-                  SettingsTile(
+                  toggleTile(
                     icon: Icons.playlist_play_rounded,
                     title: 'Gapless Playback',
                     subtitle: 'Play consecutive tracks without pauses',
-                    onTap: () => _gaplessPlaybackService.setEnabled(
-                      !_gaplessPlaybackService.isEnabled,
-                    ),
-                    trailing: toggle(
-                      value: _gaplessPlaybackService.isEnabled,
-                      onChanged: _gaplessPlaybackService.setEnabled,
-                    ),
+                    value: _gapless.isEnabled,
+                    onChanged: _gapless.setEnabled,
                   ),
-                  SettingsTile(
+                  toggleTile(
                     icon: Icons.play_circle_outline_rounded,
                     title: 'Play Button Follows Playback',
                     subtitle: 'Show Pause on the album or playlist that is '
                         'playing, here or on another device',
-                    onTap: () => _playButtonsService.setEnabled(
-                      !_playButtonsService.isEnabled,
-                    ),
-                    trailing: toggle(
-                      value: _playButtonsService.isEnabled,
-                      onChanged: _playButtonsService.setEnabled,
-                    ),
+                    value: _playButtons.isEnabled,
+                    onChanged: _playButtons.setEnabled,
                   ),
-                  SettingsTile(
+                  toggleTile(
                     icon: Icons.queue_play_next_rounded,
                     title: 'Keep My Queue When Tapping a Song',
                     subtitle: 'Play the song now, then carry on with your '
                         'queue from where you left off',
-                    onTap: () => _keepQueueService.setEnabled(
-                      !_keepQueueService.isEnabled,
-                    ),
-                    trailing: toggle(
-                      value: _keepQueueService.isEnabled,
-                      onChanged: _keepQueueService.setEnabled,
-                    ),
+                    value: _keepQueue.isEnabled,
+                    onChanged: _keepQueue.setEnabled,
                   ),
-                  SettingsTile(
+                  toggleTile(
                     icon: Icons.playlist_add_rounded,
                     title: 'Stack Play Next',
                     subtitle: 'Play Next adds after songs you already chose '
                         'to play next, instead of straight after this one',
-                    onTap: () => _stackPlayNextService.setEnabled(
-                      !_stackPlayNextService.isEnabled,
-                    ),
-                    trailing: toggle(
-                      value: _stackPlayNextService.isEnabled,
-                      onChanged: _stackPlayNextService.setEnabled,
-                    ),
+                    value: _stackPlayNext.isEnabled,
+                    onChanged: _stackPlayNext.setEnabled,
                   ),
                   SettingsTile(
                     icon: Icons.equalizer_rounded,

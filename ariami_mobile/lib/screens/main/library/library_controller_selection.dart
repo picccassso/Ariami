@@ -3,359 +3,246 @@
 part of 'library_controller.dart';
 
 extension _LibraryControllerSelection on LibraryController {
-  void _enterSelectionMode() {
-    _isSelectionModeActive = true;
+  void _clearAllSets() {
     _selectedPlaylistIds.clear();
     _selectedAlbumIds.clear();
     _selectedSongIds.clear();
+  }
+
+  void _enterSelectionMode() {
+    _isSelectionModeActive = true;
+    _clearAllSets();
     _notifyListeners();
   }
 
   void _exitSelectionMode() {
     _isSelectionModeActive = false;
-    _selectedPlaylistIds.clear();
-    _selectedAlbumIds.clear();
-    _selectedSongIds.clear();
+    _clearAllSets();
     _notifyListeners();
   }
 
-  void _togglePlaylistSelection(String playlistId) {
-    if (_selectedPlaylistIds.contains(playlistId)) {
-      _selectedPlaylistIds.remove(playlistId);
-    } else {
-      _selectedPlaylistIds.add(playlistId);
-    }
-    _notifyListeners();
-  }
-
-  void _toggleAlbumSelection(String albumId) {
-    if (_selectedAlbumIds.contains(albumId)) {
-      _selectedAlbumIds.remove(albumId);
-    } else {
-      _selectedAlbumIds.add(albumId);
-    }
-    _notifyListeners();
-  }
-
-  void _toggleSongSelection(String songId) {
-    if (_selectedSongIds.contains(songId)) {
-      _selectedSongIds.remove(songId);
-    } else {
-      _selectedSongIds.add(songId);
-    }
+  void _toggleIn(Set<String> set, String id) {
+    if (!set.remove(id)) set.add(id);
     _notifyListeners();
   }
 
   void _selectAllVisible() {
-    for (final playlist in _playlistService.playlists) {
-      _selectedPlaylistIds.add(playlist.id);
-    }
-
-    for (final album in _state.albumsToShow) {
-      _selectedAlbumIds.add(album.id);
-    }
-
-    if (_state.isOfflineMode) {
-      for (final song in _state.offlineSongs) {
-        _selectedSongIds.add(song.id);
-      }
-    } else {
-      for (final song in _state.onlineSongsToShow) {
-        _selectedSongIds.add(song.id);
-      }
-    }
-
+    _selectedPlaylistIds.addAll(_playlistService.playlists.map((p) => p.id));
+    _selectedAlbumIds.addAll(_state.albumsToShow.map((a) => a.id));
+    _selectedSongIds.addAll(
+      _state.isOfflineMode
+          ? _state.offlineSongs.map((s) => s.id)
+          : _state.onlineSongsToShow.map((s) => s.id),
+    );
     _notifyListeners();
   }
 
   void _clearSelection() {
-    _selectedPlaylistIds.clear();
-    _selectedAlbumIds.clear();
-    _selectedSongIds.clear();
+    _clearAllSets();
     _notifyListeners();
   }
 
-  Set<String> _resolveSelectedSongIds() {
-    final resolvedSongIds = <String>{};
-    resolvedSongIds.addAll(_selectedSongIds);
+  Set<String> _resolveSelectedSongIds() => {
+        ..._selectedSongIds,
+        for (final id in _selectedPlaylistIds)
+          ...?_playlistService.getPlaylist(id)?.songIds,
+        for (final id in _selectedAlbumIds)
+          for (final s in _state.songs)
+            if (s.albumId == id) s.id,
+      };
 
-    for (final playlistId in _selectedPlaylistIds) {
-      final localPlaylist = _playlistService.getPlaylist(playlistId);
-      if (localPlaylist != null) {
-        resolvedSongIds.addAll(localPlaylist.songIds);
-      }
-    }
-
-    for (final albumId in _selectedAlbumIds) {
-      final albumSongs =
-          _state.songs.where((song) => song.albumId == albumId).map(
-                (song) => song.id,
-              );
-      resolvedSongIds.addAll(albumSongs);
-    }
-
-    return resolvedSongIds;
-  }
-
-  List<SongModel> _albumSongsFor(String albumId) {
-    final songs =
-        _state.songs.where((song) => song.albumId == albumId).toList();
-    songs.sort((a, b) {
-      final trackCompare =
-          (a.trackNumber ?? 1 << 30).compareTo(b.trackNumber ?? 1 << 30);
-      if (trackCompare != 0) {
-        return trackCompare;
-      }
-      return a.title.compareTo(b.title);
-    });
-    return songs;
-  }
+  List<SongModel> _albumSongsFor(String albumId) =>
+      _state.songs.where((s) => s.albumId == albumId).toList()
+        ..sort((a, b) {
+          final cmp =
+              (a.trackNumber ?? 1 << 30).compareTo(b.trackNumber ?? 1 << 30);
+          return cmp != 0 ? cmp : a.title.compareTo(b.title);
+        });
 
   SongModel? _librarySongFor(String songId) {
-    final offlineMatch = _state.offlineSongs.where((song) => song.id == songId);
-    if (offlineMatch.isNotEmpty) {
-      final song = offlineMatch.first;
-      return SongModel(
-        id: song.id,
-        title: song.title,
-        artist: song.artist,
-        albumId: song.albumId,
-        duration: song.duration.inSeconds,
-        trackNumber: song.trackNumber,
-      );
+    for (final s in _state.offlineSongs) {
+      if (s.id == songId) {
+        return SongModel(
+          id: s.id,
+          title: s.title,
+          artist: s.artist,
+          albumId: s.albumId,
+          duration: s.duration.inSeconds,
+          trackNumber: s.trackNumber,
+        );
+      }
     }
-
-    for (final candidates in [_state.songs, _state.offlineCopySongs]) {
-      final match = candidates.where((song) => song.id == songId);
-      if (match.isNotEmpty) return match.first;
+    for (final list in [_state.songs, _state.offlineCopySongs]) {
+      for (final s in list) {
+        if (s.id == songId) return s;
+      }
     }
-
     return null;
   }
 
-  /// The selection flattened to songs, in the order the library shows them:
-  /// playlists first, then albums (track order), then loose songs.
-  ///
-  /// Ids with no library match - stale playlist entries - are skipped, since
-  /// they can neither be queued nor added to a playlist.
   List<SongModel> _resolveSelectedSongsInOrder() {
-    final seenIds = <String>{};
+    final seen = <String>{};
     final resolved = <SongModel>[];
-
-    void addById(String songId) {
-      if (!seenIds.add(songId)) return;
-      final song = _librarySongFor(songId);
+    void addById(String id) {
+      if (!seen.add(id)) return;
+      final song = _librarySongFor(id);
       if (song != null) resolved.add(song);
     }
 
-    for (final playlist in _playlistService.playlists) {
-      if (!_selectedPlaylistIds.contains(playlist.id)) continue;
-      playlist.songIds.forEach(addById);
+    for (final p in _playlistService.playlists) {
+      if (_selectedPlaylistIds.contains(p.id)) p.songIds.forEach(addById);
     }
-
-    for (final album in _state.albums) {
-      if (!_selectedAlbumIds.contains(album.id)) continue;
-      for (final track in _albumSongsFor(album.id)) {
-        addById(track.id);
+    for (final a in _state.albums) {
+      if (_selectedAlbumIds.contains(a.id)) {
+        for (final track in _albumSongsFor(a.id)) {
+          addById(track.id);
+        }
       }
     }
-
-    final visibleSongIds = _state.isOfflineMode
-        ? _state.offlineSongs.map((song) => song.id)
-        : _state.onlineSongsToShow.map((song) => song.id);
-    for (final songId in visibleSongIds) {
-      if (_selectedSongIds.contains(songId)) addById(songId);
+    final visibleIds = _state.isOfflineMode
+        ? _state.offlineSongs.map((s) => s.id)
+        : _state.onlineSongsToShow.map((s) => s.id);
+    for (final id in visibleIds) {
+      if (_selectedSongIds.contains(id)) addById(id);
     }
-    // Selections made before a filter change are no longer visible, but are
-    // still selected - keep them.
     _selectedSongIds.forEach(addById);
-
     return resolved;
   }
 
-  bool _isSongInDownloadQueue(String songId) {
-    if (_queuedSongIdsForTest != null) {
-      return _queuedSongIdsForTest!.contains(songId);
-    }
-    return _downloadManager.queue.any((task) => task.songId == songId);
-  }
+  bool _isSongInDownloadQueue(String songId) =>
+      _queuedSongIdsForTest?.contains(songId) ??
+      _downloadManager.queue.any((t) => t.songId == songId);
 
   bool _isPlaylistFullyDownloaded(String playlistId) {
     final playlist = _playlistService.getPlaylist(playlistId);
-    if (playlist == null || playlist.songIds.isEmpty) return false;
-    return playlist.songIds.every(_state.isSongDownloaded);
+    return playlist != null &&
+        playlist.songIds.isNotEmpty &&
+        playlist.songIds.every(_state.isSongDownloaded);
   }
 
   ({List<String> albumIds, List<String> playlistIds})
-      _filteredContainersForEnqueue() {
-    final albumIds = _selectedAlbumIds
-        .where((id) => !_state.isAlbumFullyDownloaded(id))
-        .toList();
-
-    final playlistIds = <String>[];
-    for (final playlistId in _selectedPlaylistIds) {
-      final localPlaylist = _playlistService.getPlaylist(playlistId);
-      if (localPlaylist != null) {
-        continue;
-      }
-      if (!_isPlaylistFullyDownloaded(playlistId)) {
-        playlistIds.add(playlistId);
-      }
-    }
-
-    return (albumIds: albumIds, playlistIds: playlistIds);
-  }
+      _filteredContainersForEnqueue() => (
+            albumIds: _selectedAlbumIds
+                .where((id) => !_state.isAlbumFullyDownloaded(id))
+                .toList(),
+            playlistIds: _selectedPlaylistIds
+                .where((id) =>
+                    _playlistService.getPlaylist(id) == null &&
+                    !_isPlaylistFullyDownloaded(id))
+                .toList(),
+          );
 
   BatchDownloadSummary _computeBatchDownloadSummary() {
     final resolvedSongIds = _resolveSelectedSongIds();
-    var alreadySavedCount = 0;
-    var inQueueCount = 0;
-    var toDownloadCount = 0;
-
-    for (final songId in resolvedSongIds) {
-      if (_state.isSongDownloaded(songId)) {
-        alreadySavedCount++;
-      } else if (_isSongInDownloadQueue(songId)) {
-        inQueueCount++;
+    var alreadySaved = 0;
+    var inQueue = 0;
+    var toDownload = 0;
+    for (final id in resolvedSongIds) {
+      if (_state.isSongDownloaded(id)) {
+        alreadySaved++;
+      } else if (_isSongInDownloadQueue(id)) {
+        inQueue++;
       } else {
-        toDownloadCount++;
+        toDownload++;
       }
     }
 
     final containers = _filteredContainersForEnqueue();
-    final hasEnqueueTargets = toDownloadCount > 0 ||
-        containers.albumIds.isNotEmpty ||
-        containers.playlistIds.isNotEmpty;
-
     return BatchDownloadSummary(
       containerCount: totalSelectedCount,
       resolvedSongCount: resolvedSongIds.length,
-      alreadySavedCount: alreadySavedCount,
-      inQueueCount: inQueueCount,
-      toDownloadCount: toDownloadCount,
-      hasEnqueueTargets: hasEnqueueTargets,
+      alreadySavedCount: alreadySaved,
+      inQueueCount: inQueue,
+      toDownloadCount: toDownload,
+      hasEnqueueTargets: toDownload > 0 ||
+          containers.albumIds.isNotEmpty ||
+          containers.playlistIds.isNotEmpty,
     );
   }
 
-  List<String> _songIdsNeedingDownload(Iterable<String> songIds) {
-    return songIds
-        .where(
-          (id) => !_state.isSongDownloaded(id) && !_isSongInDownloadQueue(id),
-        )
-        .toList();
-  }
+  List<String> _songIdsNeedingDownload(Iterable<String> songIds) => songIds
+      .where((id) => !_state.isSongDownloaded(id) && !_isSongInDownloadQueue(id))
+      .toList();
 
   Future<int> _downloadSelectedItems() async {
-    if (totalSelectedCount == 0) return 0;
+    if (totalSelectedCount == 0 || batchDownloadSummary.allSaved) return 0;
 
-    final summary = batchDownloadSummary;
-    if (summary.allSaved) return 0;
-
-    final resolvedSongIds = _resolveSelectedSongIds();
-    final songIdsToEnqueue = _songIdsNeedingDownload(resolvedSongIds);
+    final songIdsToEnqueue = _songIdsNeedingDownload(_resolveSelectedSongIds());
     final containers = _filteredContainersForEnqueue();
-    final playlistIdsList = _selectedPlaylistIds.toList();
-
+    final playlistIds = _selectedPlaylistIds.toList();
     exitSelectionMode();
 
-    var count = 0;
     try {
-      count = await _downloadManager.enqueueDownloadJob(
+      return await _downloadManager.enqueueDownloadJob(
         songIds: songIdsToEnqueue,
         albumIds: containers.albumIds,
         playlistIds: containers.playlistIds,
       );
-    } catch (e, stackTrace) {
-      print(
-        'DownloadManager enqueueDownloadJob failed, falling back to local '
-        'resolver: $e\n$stackTrace',
+    } catch (e, st) {
+      print('enqueueDownloadJob failed, using fallback: $e\n$st');
+      return _enqueueFallbackDownloads(
+        songIdsToEnqueue: songIdsToEnqueue,
+        albumIds: containers.albumIds,
+        playlistIds: playlistIds,
       );
+    }
+  }
 
-      final allFallbackSongIds = <String>{...songIdsToEnqueue};
+  Future<int> _enqueueFallbackDownloads({
+    required List<String> songIdsToEnqueue,
+    required List<String> albumIds,
+    required List<String> playlistIds,
+  }) async {
+    final fallbackIds = <String>{
+      ...songIdsToEnqueue,
+      for (final albumId in albumIds)
+        ..._songIdsNeedingDownload(
+          _state.songs.where((s) => s.albumId == albumId).map((s) => s.id),
+        ),
+    };
+    final songsById = {for (final s in _state.songs) s.id: s};
+    final albumsById = {for (final a in _state.albums) a.id: a};
+    final baseUrl = _connectionService.apiClient?.baseUrl;
 
-      for (final albumId in containers.albumIds) {
-        final albumSongs =
-            _state.songs.where((song) => song.albumId == albumId).map(
-                  (song) => song.id,
-                );
-        allFallbackSongIds.addAll(_songIdsNeedingDownload(albumSongs));
+    var count = 0;
+    for (final songId in fallbackIds) {
+      final song = songsById[songId];
+      PlaylistModel? sourcePlaylist;
+      if (song == null) {
+        for (final pid in playlistIds) {
+          final p = _playlistService.getPlaylist(pid);
+          if (p != null && p.songIds.contains(songId)) {
+            sourcePlaylist = p;
+            break;
+          }
+        }
       }
 
-      for (final songId in allFallbackSongIds) {
-        final songMatch = _state.songs.where((song) => song.id == songId);
-
-        String? title;
-        String? artist;
-        String? albumId;
-        String? genre;
-        var duration = 0;
-        int? trackNumber;
-
-        if (songMatch.isNotEmpty) {
-          final song = songMatch.first;
-          title = song.title;
-          artist = song.artist;
-          albumId = song.albumId;
-          genre = song.genre;
-          duration = song.duration;
-          trackNumber = song.trackNumber;
-        } else {
-          for (final playlistId in playlistIdsList) {
-            final localPlaylist = _playlistService.getPlaylist(playlistId);
-            if (localPlaylist != null &&
-                localPlaylist.songIds.contains(songId)) {
-              title = localPlaylist.songTitles[songId];
-              artist = localPlaylist.songArtists[songId];
-              albumId = localPlaylist.songAlbumIds[songId];
-              duration = localPlaylist.songDurations[songId] ?? 0;
-              break;
-            }
-          }
-        }
-
-        title ??= 'Song $songId';
-        artist ??= 'Unknown Artist';
-
-        String? albumName;
-        String? albumArtist;
-        if (albumId != null) {
-          final albumMatch =
-              _state.albums.where((album) => album.id == albumId);
-          if (albumMatch.isNotEmpty) {
-            albumName = albumMatch.first.title;
-            albumArtist = albumMatch.first.artist;
-          }
-        }
-
-        final baseUrl = _connectionService.apiClient?.baseUrl;
-        final albumArt = (albumId != null && baseUrl != null)
-            ? '$baseUrl/artwork/$albumId'
-            : '';
-
-        try {
-          await _downloadManager.downloadSong(
-            songId: songId,
-            title: title,
-            artist: artist,
-            genre: genre,
-            albumId: albumId,
-            albumName: albumName,
-            albumArtist: albumArtist,
-            albumArt: albumArt,
-            duration: duration,
-            trackNumber: trackNumber,
-            totalBytes: 0,
-          );
-          count++;
-        } catch (downloadError) {
-          print(
-            'Failed to enqueue fallback download for song $songId: '
-            '$downloadError',
-          );
-        }
+      final albumId = song?.albumId ?? sourcePlaylist?.songAlbumIds[songId];
+      final album = albumId != null ? albumsById[albumId] : null;
+      try {
+        await _downloadManager.downloadSong(
+          songId: songId,
+          title: song?.title ?? sourcePlaylist?.songTitles[songId] ?? 'Song $songId',
+          artist: song?.artist ??
+              sourcePlaylist?.songArtists[songId] ??
+              'Unknown Artist',
+          genre: song?.genre,
+          albumId: albumId,
+          albumName: album?.title,
+          albumArtist: album?.artist,
+          albumArt: (albumId != null && baseUrl != null)
+              ? '$baseUrl/artwork/$albumId'
+              : '',
+          duration: song?.duration ?? sourcePlaylist?.songDurations[songId] ?? 0,
+          trackNumber: song?.trackNumber,
+          totalBytes: 0,
+        );
+        count++;
+      } catch (err) {
+        print('Failed fallback download for song $songId: $err');
       }
     }
-
     return count;
   }
 }
@@ -378,7 +265,6 @@ class BatchDownloadSummary {
   final bool hasEnqueueTargets;
 
   bool get allSaved => !hasEnqueueTargets;
-
   bool get hasPartialSkip =>
       (alreadySavedCount + inQueueCount) > 0 && toDownloadCount > 0;
 }

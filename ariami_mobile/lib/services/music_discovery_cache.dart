@@ -30,19 +30,11 @@ class MusicDiscoveryCache {
     'mobile_music_discovery_cache_v8_',
   ];
 
-  static String scopeFor({
-    required ServerInfo? serverInfo,
-    String? userId,
-  }) {
+  static String scopeFor({required ServerInfo? serverInfo, String? userId}) {
     final user = _normalizeUser(userId);
     if (serverInfo == null) return 'offline|$user';
     final endpoints = _endpointsFor(serverInfo).toList()..sort();
-    return <String>[
-      user,
-      serverInfo.name.trim().toLowerCase(),
-      '${serverInfo.port}',
-      endpoints.join(','),
-    ].join('|');
+    return '$user|${serverInfo.name.trim().toLowerCase()}|${serverInfo.port}|${endpoints.join(',')}';
   }
 
   static List<String> scopesFor(
@@ -53,21 +45,19 @@ class MusicDiscoveryCache {
     final user = _normalizeUser(userId);
     final lastScope = prefs.getString(lastScopeKey);
     if (serverInfo == null) {
-      return <String>{
+      return {
         if (lastScope != null && lastScope.startsWith('$user|')) lastScope,
         'offline|$user',
       }.toList(growable: false);
     }
 
-    final name = serverInfo.name.trim().toLowerCase();
-    final port = '${serverInfo.port}';
+    final prefix = '$user|${serverInfo.name.trim().toLowerCase()}|${serverInfo.port}|';
     final endpoints = _endpointsFor(serverInfo);
-    final primary = scopeFor(serverInfo: serverInfo, userId: userId);
-    return <String>{
-      primary,
-      for (final endpoint in endpoints) '$user|$name|$port|$endpoint',
+    return {
+      scopeFor(serverInfo: serverInfo, userId: userId),
+      for (final endpoint in endpoints) '$prefix$endpoint',
       if (lastScope != null &&
-          lastScope.startsWith('$user|$name|$port|') &&
+          lastScope.startsWith(prefix) &&
           _sharesEndpoint(lastScope, endpoints))
         lastScope,
     }.toList(growable: false);
@@ -85,7 +75,7 @@ class MusicDiscoveryCache {
 
     for (final scope in scopes) {
       final targetKey = _entryKey(scope, preferences);
-      final index = entries.indexWhere((entry) => entry['key'] == targetKey);
+      final index = entries.indexWhere((e) => e['key'] == targetKey);
       if (index == -1) continue;
       final matched = entries[index];
       final rawSnapshot = matched['snapshot'];
@@ -95,8 +85,9 @@ class MusicDiscoveryCache {
             Map<String, dynamic>.from(rawSnapshot),
           );
           if (index != entries.length - 1) {
-            entries.removeAt(index);
-            entries.add(matched);
+            entries
+              ..removeAt(index)
+              ..add(matched);
             await _writeLruEntries(prefs, entries);
           }
           return parsed;
@@ -117,13 +108,10 @@ class MusicDiscoveryCache {
     await removeLegacyCaches(prefs);
     final key = _entryKey(scope, preferences);
     final entries = (await _readLruEntries(prefs))
-      ..removeWhere((entry) => entry['key'] == key);
-    entries.add(<String, dynamic>{
-      'key': key,
-      'snapshot': snapshot.toJson(),
-    });
-    while (entries.length > maxEntries) {
-      entries.removeAt(0);
+      ..removeWhere((e) => e['key'] == key)
+      ..add({'key': key, 'snapshot': snapshot.toJson()});
+    if (entries.length > maxEntries) {
+      entries.removeRange(0, entries.length - maxEntries);
     }
     await _writeLruEntries(prefs, entries);
     if (!scope.startsWith('offline|')) {
@@ -135,13 +123,8 @@ class MusicDiscoveryCache {
     MusicRecommendationSnapshot snapshot,
     Iterable<OwnedMusicTrack> ownedTracks,
   ) {
-    if (snapshot.recommendations.isEmpty) return snapshot;
-    final owned = OwnedMusicIndex(ownedTracks);
-    if (owned.isEmpty) return snapshot;
-    final filtered = snapshot.recommendations
-        .where((item) => !owned.containsRecommendation(item))
-        .toList(growable: false);
-    return filtered.length == snapshot.recommendations.length
+    final filtered = filterOwnedWishlist(snapshot.recommendations, ownedTracks);
+    return identical(filtered, snapshot.recommendations)
         ? snapshot
         : MusicRecommendationSnapshot(
             generatedAt: snapshot.generatedAt,
@@ -168,10 +151,10 @@ class MusicDiscoveryCache {
 
   Future<List<MusicRecommendation>> readWishlist(SharedPreferences prefs) async {
     final raw = prefs.getString(wishlistKey);
-    if (raw == null || raw.isEmpty) return const <MusicRecommendation>[];
+    if (raw == null || raw.isEmpty) return const [];
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is List<dynamic>) {
+      if (decoded is List) {
         return decoded
             .whereType<Map<String, dynamic>>()
             .map(MusicRecommendation.fromJson)
@@ -182,44 +165,38 @@ class MusicDiscoveryCache {
     } catch (_) {
       await prefs.remove(wishlistKey);
     }
-    return const <MusicRecommendation>[];
+    return const [];
   }
 
   Future<void> writeWishlist(
     SharedPreferences prefs,
     List<MusicRecommendation> items,
-  ) async {
-    if (items.isEmpty) {
-      await prefs.remove(wishlistKey);
-      return;
-    }
-    await prefs.setString(
-      wishlistKey,
-      jsonEncode(items.map((item) => item.toJson()).toList()),
-    );
-  }
+  ) =>
+      items.isEmpty
+          ? prefs.remove(wishlistKey)
+          : prefs.setString(
+              wishlistKey,
+              jsonEncode([for (final item in items) item.toJson()]),
+            );
 
   Future<Set<String>> readDismissed(SharedPreferences prefs) async =>
-      (prefs.getStringList(dismissedKey) ?? const <String>[]).toSet();
+      (prefs.getStringList(dismissedKey) ?? const []).toSet();
 
   Future<Set<String>> dismiss(
     SharedPreferences prefs,
     MusicRecommendation item,
   ) async {
-    final next = <String>{...await readDismissed(prefs), keyFor(item)};
+    final next = {...await readDismissed(prefs), keyFor(item)};
     await prefs.setStringList(dismissedKey, next.toList()..sort());
     return next;
   }
 
-  Future<void> restoreAll(SharedPreferences prefs) async {
-    await prefs.remove(dismissedKey);
-  }
+  Future<void> restoreAll(SharedPreferences prefs) =>
+      prefs.remove(dismissedKey);
 
   static Future<void> removeLegacyCaches(SharedPreferences prefs) async {
     for (final key in prefs.getKeys().toList(growable: false)) {
-      if (legacyCachePrefixes.any(key.startsWith)) {
-        await prefs.remove(key);
-      }
+      if (legacyCachePrefixes.any(key.startsWith)) await prefs.remove(key);
     }
   }
 
@@ -244,8 +221,8 @@ class MusicDiscoveryCache {
     return (trimmed == null || trimmed.isEmpty) ? 'guest' : trimmed;
   }
 
-  static Set<String> _endpointsFor(ServerInfo serverInfo) => <String>{
-        for (final endpoint in <String?>[
+  static Set<String> _endpointsFor(ServerInfo serverInfo) => {
+        for (final endpoint in [
           serverInfo.publicOrigin,
           serverInfo.lanServer,
           serverInfo.tailscaleServer,
@@ -257,47 +234,38 @@ class MusicDiscoveryCache {
 
   static bool _sharesEndpoint(String scope, Set<String> endpoints) {
     final parts = scope.split('|');
-    if (parts.length < 4) return false;
-    return parts.last.split(',').any(endpoints.contains);
+    return parts.length >= 4 && parts.last.split(',').any(endpoints.contains);
   }
 
   static String _entryKey(
     String scope,
     MusicDiscoveryPreferences preferences,
   ) =>
-      '${base64Url.encode(utf8.encode(scope)).replaceAll('=', '')}_'
-      '${preferences.cacheKey}';
+      '${base64Url.encode(utf8.encode(scope)).replaceAll('=', '')}_${preferences.cacheKey}';
 
   static Future<List<Map<String, dynamic>>> _readLruEntries(
     SharedPreferences prefs,
   ) async {
     final raw = prefs.getString(cacheKey);
-    if (raw == null || raw.isEmpty) return <Map<String, dynamic>>[];
+    if (raw == null || raw.isEmpty) return [];
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        final entries = decoded['entries'];
-        if (entries is List) {
-          return entries.whereType<Map<String, dynamic>>().toList();
-        }
+      if (decoded is Map<String, dynamic> && decoded['entries'] is List) {
+        return (decoded['entries'] as List)
+            .whereType<Map<String, dynamic>>()
+            .toList();
       }
     } catch (_) {
       await prefs.remove(cacheKey);
     }
-    return <Map<String, dynamic>>[];
+    return [];
   }
 
   static Future<void> _writeLruEntries(
     SharedPreferences prefs,
     List<Map<String, dynamic>> entries,
-  ) async {
-    if (entries.isEmpty) {
-      await prefs.remove(cacheKey);
-      return;
-    }
-    await prefs.setString(
-      cacheKey,
-      jsonEncode(<String, dynamic>{'entries': entries}),
-    );
-  }
+  ) =>
+      entries.isEmpty
+          ? prefs.remove(cacheKey)
+          : prefs.setString(cacheKey, jsonEncode({'entries': entries}));
 }

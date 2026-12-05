@@ -7,13 +7,12 @@ import 'package:sqflite/sqflite.dart';
 import '../models/download_task.dart';
 
 class DownloadDatabase {
-  static const String _downloadQueueKey = 'download_queue';
-  static const String _autoResumeInterruptedOnLaunchKey =
-      'download_auto_resume_interrupted_on_launch';
-  static const String _sqliteMigrationKey = 'download_queue_sqlite_migrated_v1';
-  static const String _databaseName = 'downloads.db';
-  static const int _databaseVersion = 5;
-  static const String _tasksTable = 'download_tasks';
+  static const _downloadQueueKey = 'download_queue';
+  static const _autoResumeKey = 'download_auto_resume_interrupted_on_launch';
+  static const _sqliteMigrationKey = 'download_queue_sqlite_migrated_v1';
+  static const _databaseName = 'downloads.db';
+  static const _databaseVersion = 5;
+  static const _tasksTable = 'download_tasks';
 
   final SharedPreferences _prefs;
   Database? _database;
@@ -21,30 +20,21 @@ class DownloadDatabase {
   DownloadDatabase._(this._prefs);
 
   static Future<DownloadDatabase> create() async {
-    final prefs = await SharedPreferences.getInstance();
-    final database = DownloadDatabase._(prefs);
+    final database = DownloadDatabase._(await SharedPreferences.getInstance());
     await database._ensureDatabase();
     return database;
   }
 
   Future<Database> _ensureDatabase() async {
-    if (_database != null) {
-      return _database!;
-    }
-
-    final databasesPath = await getDatabasesPath();
-    final path = join(databasesPath, _databaseName);
-
+    if (_database != null) return _database!;
     final db = await openDatabase(
-      path,
+      join(await getDatabasesPath(), _databaseName),
       version: _databaseVersion,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
-
     await _migrateFromSharedPreferencesIfNeeded(db);
-    _database = db;
-    return db;
+    return _database = db;
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -78,52 +68,38 @@ class DownloadDatabase {
         download_etag TEXT
       )
     ''');
-
     await db.execute(
-      'CREATE INDEX idx_download_tasks_status ON $_tasksTable(status)',
-    );
+        'CREATE INDEX idx_download_tasks_status ON $_tasksTable(status)');
     await db.execute(
       'CREATE INDEX idx_download_tasks_server_user ON $_tasksTable(server_id, user_id)',
     );
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    if (oldVersion < 2) {
-      await db
-          .execute('ALTER TABLE $_tasksTable ADD COLUMN native_backend TEXT');
-      await db
-          .execute('ALTER TABLE $_tasksTable ADD COLUMN native_task_id TEXT');
-    }
-    if (oldVersion < 3) {
-      await db
-          .execute('ALTER TABLE $_tasksTable ADD COLUMN download_etag TEXT');
-    }
-    if (oldVersion < 4) {
-      await db.execute('ALTER TABLE $_tasksTable ADD COLUMN genre TEXT');
-    }
-    if (oldVersion < 5) {
-      await db.execute(
-        "ALTER TABLE $_tasksTable ADD COLUMN download_file_extension TEXT NOT NULL DEFAULT 'mp3'",
-      );
+    const migrations = [
+      (2, 'ALTER TABLE $_tasksTable ADD COLUMN native_backend TEXT'),
+      (2, 'ALTER TABLE $_tasksTable ADD COLUMN native_task_id TEXT'),
+      (3, 'ALTER TABLE $_tasksTable ADD COLUMN download_etag TEXT'),
+      (4, 'ALTER TABLE $_tasksTable ADD COLUMN genre TEXT'),
+      (
+        5,
+        "ALTER TABLE $_tasksTable ADD COLUMN download_file_extension TEXT NOT NULL DEFAULT 'mp3'"
+      ),
+    ];
+    for (final (version, sql) in migrations) {
+      if (oldVersion < version) await db.execute(sql);
     }
   }
 
   Future<void> _migrateFromSharedPreferencesIfNeeded(Database db) async {
-    if (_prefs.getBool(_sqliteMigrationKey) == true) {
-      return;
-    }
+    if (_prefs.getBool(_sqliteMigrationKey) == true) return;
 
-    final existingCount = Sqflite.firstIntValue(
+    final existing = Sqflite.firstIntValue(
           await db.rawQuery('SELECT COUNT(*) FROM $_tasksTable'),
         ) ??
         0;
-    if (existingCount > 0) {
-      await _prefs.remove(_downloadQueueKey);
-      await _prefs.setBool(_sqliteMigrationKey, true);
-      return;
-    }
-
-    final legacyJsonList = _prefs.getStringList(_downloadQueueKey) ?? const [];
+    final legacyJsonList =
+        existing == 0 ? (_prefs.getStringList(_downloadQueueKey) ?? const []) : const <String>[];
     if (legacyJsonList.isNotEmpty) {
       await db.transaction((txn) async {
         for (final json in legacyJsonList) {
@@ -136,9 +112,7 @@ class DownloadDatabase {
               _taskToRow(task),
               conflictAlgorithm: ConflictAlgorithm.replace,
             );
-          } catch (_) {
-            // Skip malformed legacy entries.
-          }
+          } catch (_) {}
         }
       });
     }
@@ -147,92 +121,85 @@ class DownloadDatabase {
     await _prefs.setBool(_sqliteMigrationKey, true);
   }
 
-  Map<String, Object?> _taskToRow(DownloadTask task) {
-    return {
-      'id': task.id,
-      'song_id': task.songId,
-      'server_id': task.serverId,
-      'user_id': task.userId,
-      'title': task.title,
-      'artist': task.artist,
-      'genre': task.genre,
-      'album_id': task.albumId,
-      'album_name': task.albumName,
-      'album_artist': task.albumArtist,
-      'album_art': task.albumArt,
-      'download_url': task.downloadUrl,
-      'download_quality': task.downloadQuality.name,
-      'download_original': task.downloadOriginal ? 1 : 0,
-      'download_file_extension': task.downloadFileExtension,
-      'duration': task.duration,
-      'track_number': task.trackNumber,
-      'status': task.status.toString(),
-      'progress': task.progress,
-      'bytes_downloaded': task.bytesDownloaded,
-      'total_bytes': task.totalBytes,
-      'error_message': task.errorMessage,
-      'retry_count': task.retryCount,
-      'native_backend': task.nativeBackend,
-      'native_task_id': task.nativeTaskId,
-      'download_etag': task.downloadEtag,
-    };
-  }
+  Map<String, Object?> _taskToRow(DownloadTask task) => {
+        'id': task.id,
+        'song_id': task.songId,
+        'server_id': task.serverId,
+        'user_id': task.userId,
+        'title': task.title,
+        'artist': task.artist,
+        'genre': task.genre,
+        'album_id': task.albumId,
+        'album_name': task.albumName,
+        'album_artist': task.albumArtist,
+        'album_art': task.albumArt,
+        'download_url': task.downloadUrl,
+        'download_quality': task.downloadQuality.name,
+        'download_original': task.downloadOriginal ? 1 : 0,
+        'download_file_extension': task.downloadFileExtension,
+        'duration': task.duration,
+        'track_number': task.trackNumber,
+        'status': task.status.toString(),
+        'progress': task.progress,
+        'bytes_downloaded': task.bytesDownloaded,
+        'total_bytes': task.totalBytes,
+        'error_message': task.errorMessage,
+        'retry_count': task.retryCount,
+        'native_backend': task.nativeBackend,
+        'native_task_id': task.nativeTaskId,
+        'download_etag': task.downloadEtag,
+      };
 
-  DownloadTask _taskFromRow(Map<String, Object?> row) {
-    return DownloadTask.fromJson({
-      'id': row['id'] as String,
-      'songId': row['song_id'] as String,
-      'serverId': row['server_id'] as String?,
-      'userId': row['user_id'] as String?,
-      'title': row['title'] as String,
-      'artist': row['artist'] as String,
-      'genre': row['genre'] as String?,
-      'albumId': row['album_id'] as String?,
-      'albumName': row['album_name'] as String?,
-      'albumArtist': row['album_artist'] as String?,
-      'albumArt': row['album_art'] as String,
-      'downloadUrl': row['download_url'] as String,
-      'downloadQuality': row['download_quality'] as String,
-      'downloadOriginal': (row['download_original'] as int? ?? 0) == 1,
-      'downloadFileExtension':
-          row['download_file_extension'] as String? ?? 'mp3',
-      'duration': row['duration'] as int? ?? 0,
-      'trackNumber': row['track_number'] as int?,
-      'status': row['status'] as String? ?? 'DownloadStatus.pending',
-      'progress': (row['progress'] as num?)?.toDouble() ?? 0.0,
-      'bytesDownloaded': row['bytes_downloaded'] as int? ?? 0,
-      'totalBytes': row['total_bytes'] as int? ?? 0,
-      'errorMessage': row['error_message'] as String?,
-      'retryCount': row['retry_count'] as int? ?? 0,
-      'nativeBackend': row['native_backend'] as String?,
-      'nativeTaskId': row['native_task_id'] as String?,
-      'downloadEtag': row['download_etag'] as String?,
-    });
-  }
+  DownloadTask _taskFromRow(Map<String, Object?> row) => DownloadTask.fromJson({
+        'id': row['id'] as String,
+        'songId': row['song_id'] as String,
+        'serverId': row['server_id'] as String?,
+        'userId': row['user_id'] as String?,
+        'title': row['title'] as String,
+        'artist': row['artist'] as String,
+        'genre': row['genre'] as String?,
+        'albumId': row['album_id'] as String?,
+        'albumName': row['album_name'] as String?,
+        'albumArtist': row['album_artist'] as String?,
+        'albumArt': row['album_art'] as String,
+        'downloadUrl': row['download_url'] as String,
+        'downloadQuality': row['download_quality'] as String,
+        'downloadOriginal': (row['download_original'] as int? ?? 0) == 1,
+        'downloadFileExtension':
+            row['download_file_extension'] as String? ?? 'mp3',
+        'duration': row['duration'] as int? ?? 0,
+        'trackNumber': row['track_number'] as int?,
+        'status': row['status'] as String? ?? 'DownloadStatus.pending',
+        'progress': (row['progress'] as num?)?.toDouble() ?? 0.0,
+        'bytesDownloaded': row['bytes_downloaded'] as int? ?? 0,
+        'totalBytes': row['total_bytes'] as int? ?? 0,
+        'errorMessage': row['error_message'] as String?,
+        'retryCount': row['retry_count'] as int? ?? 0,
+        'nativeBackend': row['native_backend'] as String?,
+        'nativeTaskId': row['native_task_id'] as String?,
+        'downloadEtag': row['download_etag'] as String?,
+      });
 
   Future<List<DownloadTask>> loadDownloadQueue() async {
-    final db = await _ensureDatabase();
-    final rows = await db.query(_tasksTable, orderBy: 'id ASC');
+    final rows =
+        await (await _ensureDatabase()).query(_tasksTable, orderBy: 'id ASC');
     return rows.map(_taskFromRow).toList();
   }
 
   Future<void> upsertTask(DownloadTask task) async {
-    final db = await _ensureDatabase();
-    await db.insert(
+    await (await _ensureDatabase()).insert(
       _tasksTable,
       _taskToRow(task),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
 
-  /// Apply a set of upserts and deletes in a single atomic batch.
   Future<void> applyTaskChanges({
     required List<DownloadTask> upserts,
     required List<String> deletedIds,
   }) async {
     if (upserts.isEmpty && deletedIds.isEmpty) return;
-    final db = await _ensureDatabase();
-    final batch = db.batch();
+    final batch = (await _ensureDatabase()).batch();
     for (final task in upserts) {
       batch.insert(
         _tasksTable,
@@ -247,60 +214,32 @@ class DownloadDatabase {
   }
 
   Future<void> clearDownloadQueue() async {
-    final db = await _ensureDatabase();
-    await db.delete(_tasksTable);
+    await (await _ensureDatabase()).delete(_tasksTable);
     await _prefs.remove(_downloadQueueKey);
   }
 
-  /// Clear all download data including settings.
-  Future<void> clearAllDownloads() async {
-    await clearDownloadQueue();
-  }
+  Future<void> clearAllDownloads() => clearDownloadQueue();
 
-  Future<void> setWifiOnly(bool wifiOnly) async {
-    await _prefs.setBool('download_wifi_only', wifiOnly);
-  }
+  Future<void> setWifiOnly(bool wifiOnly) =>
+      _prefs.setBool('download_wifi_only', wifiOnly);
+  bool getWifiOnly() => _prefs.getBool('download_wifi_only') ?? true;
 
-  bool getWifiOnly() {
-    return _prefs.getBool('download_wifi_only') ?? true;
-  }
+  Future<void> setAutoDownloadFavorites(bool auto) =>
+      _prefs.setBool('download_auto_favorites', auto);
+  bool getAutoDownloadFavorites() =>
+      _prefs.getBool('download_auto_favorites') ?? false;
 
-  Future<void> setAutoDownloadFavorites(bool auto) async {
-    await _prefs.setBool('download_auto_favorites', auto);
-  }
+  Future<void> setStorageLimit(int? limitMB) => limitMB == null
+      ? _prefs.remove('download_storage_limit')
+      : _prefs.setInt('download_storage_limit', limitMB);
+  int? getStorageLimit() => _prefs.getInt('download_storage_limit');
 
-  bool getAutoDownloadFavorites() {
-    return _prefs.getBool('download_auto_favorites') ?? false;
-  }
+  Future<void> setCoolerDownloads(bool enabled) =>
+      _prefs.setBool('download_cooler_mode', enabled);
+  bool getCoolerDownloads() => _prefs.getBool('download_cooler_mode') ?? false;
 
-  /// Set storage limit in MB (null = unlimited)
-  Future<void> setStorageLimit(int? limitMB) async {
-    if (limitMB == null) {
-      await _prefs.remove('download_storage_limit');
-    } else {
-      await _prefs.setInt('download_storage_limit', limitMB);
-    }
-  }
-
-  int? getStorageLimit() {
-    return _prefs.getInt('download_storage_limit');
-  }
-
-  /// Set cooler downloads mode (fewer concurrent downloads + rests between
-  /// files, to reduce device heat during bulk downloads).
-  Future<void> setCoolerDownloads(bool enabled) async {
-    await _prefs.setBool('download_cooler_mode', enabled);
-  }
-
-  bool getCoolerDownloads() {
-    return _prefs.getBool('download_cooler_mode') ?? false;
-  }
-
-  Future<void> setAutoResumeInterruptedOnLaunch(bool enabled) async {
-    await _prefs.setBool(_autoResumeInterruptedOnLaunchKey, enabled);
-  }
-
-  bool getAutoResumeInterruptedOnLaunch() {
-    return _prefs.getBool(_autoResumeInterruptedOnLaunchKey) ?? false;
-  }
+  Future<void> setAutoResumeInterruptedOnLaunch(bool enabled) =>
+      _prefs.setBool(_autoResumeKey, enabled);
+  bool getAutoResumeInterruptedOnLaunch() =>
+      _prefs.getBool(_autoResumeKey) ?? false;
 }

@@ -3,19 +3,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../models/api_models.dart';
-import '../../models/song.dart';
-import '../../utils/song_from_model.dart';
 import '../../screens/playlist/add_to_playlist_screen.dart';
 import '../../services/api/connection_service.dart';
 import '../../services/download/download_manager.dart';
 import '../../services/playback_manager.dart';
 import '../../services/playlist_service.dart';
+import '../../utils/song_from_model.dart';
 import 'mini_player_aware_bottom_sheet.dart';
 import 'queue_action_confirmation.dart';
 import 'song_artwork.dart';
 
-/// Per-track overflow menu (Play, Like, Play Next, Add to End of Queue, Add to
-/// Playlist, Remove from Playlist, Download).
 class SongOverflowMenu extends StatelessWidget {
   final SongModel song;
   final bool enabled;
@@ -23,7 +20,6 @@ class SongOverflowMenu extends StatelessWidget {
   final VoidCallback? onPlay;
   final String? albumName;
   final String? albumArtist;
-
   final VoidCallback? onRemoveFromPlaylist;
 
   const SongOverflowMenu({
@@ -39,10 +35,7 @@ class SongOverflowMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!enabled) {
-      return const SizedBox(width: 48);
-    }
-
+    if (!enabled) return const SizedBox(width: 48);
     return IconButton(
       icon: Icon(
         Icons.more_vert_rounded,
@@ -55,6 +48,24 @@ class SongOverflowMenu extends StatelessWidget {
     );
   }
 
+  ListTile _item(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    Color? color,
+    VoidCallback? onTap,
+  }) =>
+      ListTile(
+        leading: Icon(icon, color: color),
+        title: Text(label, style: color == null ? null : TextStyle(color: color)),
+        onTap: onTap == null
+            ? null
+            : () {
+                Navigator.pop(context);
+                onTap();
+              },
+      );
+
   void _showSongMenu(BuildContext context) {
     showAriamiSheet<void>(
       context: context,
@@ -64,47 +75,40 @@ class SongOverflowMenu extends StatelessWidget {
         leading: SongArtwork(song: song),
       ),
       items: [
-        ListTile(
-          leading: const Icon(Icons.play_arrow),
-          title: const Text('Play'),
-          onTap: onPlay != null
-              ? () {
-                  Navigator.pop(context);
-                  onPlay?.call();
-                }
-              : null,
-        ),
+        _item(context, icon: Icons.play_arrow, label: 'Play', onTap: onPlay),
         SongLikeMenuItem(song: song),
-        ListTile(
-          leading: const Icon(Icons.skip_next),
-          title: const Text('Play Next'),
-          onTap: () {
-            Navigator.pop(context);
-            _handlePlayNext(context);
-          },
+        _item(
+          context,
+          icon: Icons.skip_next,
+          label: 'Play Next',
+          onTap: () => showQueueAdditionToast(
+            context,
+            message: 'Playing next',
+            firstIndex: PlaybackManager().playNext(songFromModel(song)),
+          ),
         ),
-        ListTile(
-          leading: const Icon(Icons.queue_music),
-          title: const Text('Add to End of Queue'),
-          onTap: () {
-            Navigator.pop(context);
-            _handleAddToQueue(context);
-          },
+        _item(
+          context,
+          icon: Icons.queue_music,
+          label: 'Add to End of Queue',
+          onTap: () => showQueueAdditionToast(
+            context,
+            message: 'Added to end of queue',
+            firstIndex: PlaybackManager().addToQueue(songFromModel(song)),
+          ),
         ),
-        ListTile(
-          leading: const Icon(Icons.playlist_add),
-          title: const Text('Add to Playlist'),
-          onTap: () {
-            Navigator.pop(context);
-            AddToPlaylistScreen.showForSong(
-              context,
-              song.id,
-              albumId: song.albumId,
-              title: song.title,
-              artist: song.artist,
-              duration: song.duration,
-            );
-          },
+        _item(
+          context,
+          icon: Icons.playlist_add,
+          label: 'Add to Playlist',
+          onTap: () => AddToPlaylistScreen.showForSong(
+            context,
+            song.id,
+            albumId: song.albumId,
+            title: song.title,
+            artist: song.artist,
+            duration: song.duration,
+          ),
         ),
         ListTile(
           leading: Icon(
@@ -116,48 +120,23 @@ class SongOverflowMenu extends StatelessWidget {
               ? null
               : () {
                   Navigator.pop(context);
-                  _handleDownload(context);
+                  _handleDownload();
                 },
         ),
         if (onRemoveFromPlaylist != null)
-          ListTile(
-            leading: const Icon(Icons.playlist_remove, color: Colors.red),
-            title: const Text(
-              'Remove from Playlist',
-              style: TextStyle(color: Colors.red),
-            ),
-            onTap: () {
-              Navigator.pop(context);
-              onRemoveFromPlaylist?.call();
-            },
+          _item(
+            context,
+            icon: Icons.playlist_remove,
+            label: 'Remove from Playlist',
+            color: Colors.red,
+            onTap: onRemoveFromPlaylist,
           ),
       ],
     );
   }
 
-  void _handlePlayNext(BuildContext context) {
-    final index = PlaybackManager().playNext(_toSong());
-    showQueueAdditionToast(context, message: 'Playing next', firstIndex: index);
-  }
-
-  void _handleAddToQueue(BuildContext context) {
-    final index = PlaybackManager().addToQueue(_toSong());
-    showQueueAdditionToast(
-      context,
-      message: 'Added to end of queue',
-      firstIndex: index,
-    );
-  }
-
-  Song _toSong() => songFromModel(song);
-
-  void _handleDownload(BuildContext context) {
-    final connectionService = ConnectionService();
-
-    if (connectionService.apiClient == null) {
-      return;
-    }
-
+  void _handleDownload() {
+    if (ConnectionService().apiClient == null) return;
     DownloadManager().downloadSong(
       songId: song.id,
       title: song.title,
@@ -173,8 +152,6 @@ class SongOverflowMenu extends StatelessWidget {
   }
 }
 
-/// Menu action for adding or removing a song from the account-owned Liked
-/// Songs playlist.
 class SongLikeMenuItem extends StatefulWidget {
   final SongModel song;
 
@@ -185,52 +162,43 @@ class SongLikeMenuItem extends StatefulWidget {
 }
 
 class _SongLikeMenuItemState extends State<SongLikeMenuItem> {
-  final PlaylistService _playlistService = PlaylistService();
-  late final Future<void> _playlistsLoaded;
+  final _playlistService = PlaylistService();
+  late final _playlistsLoaded = _playlistService.loadPlaylists();
 
   @override
-  void initState() {
-    super.initState();
-    _playlistsLoaded = _playlistService.loadPlaylists();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: _playlistService,
-      builder: (context, _) {
-        final isLiked = _playlistService.isLikedSong(widget.song.id);
-        return ListTile(
-          leading: Icon(
-            isLiked
-                ? Icons.thumb_down_alt_outlined
-                : Icons.thumb_up_alt_outlined,
-          ),
-          title: Text(isLiked ? 'Dislike song' : 'Like song'),
-          onTap: () {
-            // Toast before popping: this item's context dies with the sheet.
-            final before = _playlistService
-                .getPlaylist(PlaylistService.likedSongsId)
-                ?.songIds;
-            showUndoToast(
-              context,
-              isLiked ? 'Removed from Liked Songs' : 'Added to Liked Songs',
-              onUndo: () => unawaited(
-                before == null
-                    ? _toggleLike()
-                    : _playlistService.restorePlaylistSongs(
-                        PlaylistService.likedSongsId,
-                        before,
-                      ),
-              ),
-            );
-            Navigator.pop(context);
-            unawaited(_toggleLike());
-          },
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: _playlistService,
+        builder: (context, _) {
+          final isLiked = _playlistService.isLikedSong(widget.song.id);
+          return ListTile(
+            leading: Icon(
+              isLiked
+                  ? Icons.thumb_down_alt_outlined
+                  : Icons.thumb_up_alt_outlined,
+            ),
+            title: Text(isLiked ? 'Dislike song' : 'Like song'),
+            onTap: () {
+              final before = _playlistService
+                  .getPlaylist(PlaylistService.likedSongsId)
+                  ?.songIds;
+              showUndoToast(
+                context,
+                isLiked ? 'Removed from Liked Songs' : 'Added to Liked Songs',
+                onUndo: () => unawaited(
+                  before == null
+                      ? _toggleLike()
+                      : _playlistService.restorePlaylistSongs(
+                          PlaylistService.likedSongsId,
+                          before,
+                        ),
+                ),
+              );
+              Navigator.pop(context);
+              unawaited(_toggleLike());
+            },
+          );
+        },
+      );
 
   Future<void> _toggleLike() async {
     await _playlistsLoaded;

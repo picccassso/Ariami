@@ -6,12 +6,11 @@ import 'package:just_audio/just_audio.dart';
 import '../../../../services/api/connection_service.dart';
 import '../../../../services/playback_manager.dart';
 
-/// Isolated preview player for Wrapped Story slides on mobile.
-/// Never touches the main PlaybackManager queue and never logs listening stats.
 class WrappedPreviewAudio extends ChangeNotifier {
-  final AudioPlayer _player = AudioPlayer();
+  final _player = AudioPlayer();
   bool _muted = false;
   bool _disposed = false;
+  bool _startFromBeginning = false;
   String? _activeSongId;
   int _requestSeq = 0;
   Timer? _fadeTimer;
@@ -20,7 +19,6 @@ class WrappedPreviewAudio extends ChangeNotifier {
   String? get activeSongId => _activeSongId;
   Duration get position => _player.position;
   bool get isPlaying => _player.playing;
-  bool _startFromBeginning = false;
 
   Future<void> toggleMute() async {
     _muted = !_muted;
@@ -49,8 +47,7 @@ class WrappedPreviewAudio extends ChangeNotifier {
     if (songId == _activeSongId && !_muted && _player.playing) return;
     _activeSongId = songId;
     notifyListeners();
-    if (_muted) return;
-    await _startSong(songId);
+    if (!_muted) await _startSong(songId);
   }
 
   Future<void> _startSong(String songId) async {
@@ -60,9 +57,7 @@ class WrappedPreviewAudio extends ChangeNotifier {
 
     try {
       final playback = PlaybackManager();
-      if (playback.isPlaying) {
-        await playback.pauseLocal();
-      }
+      if (playback.isPlaying) await playback.pauseLocal();
       final ticket = await client.getStreamTicket(songId);
       if (_disposed || _muted || seq != _requestSeq) return;
 
@@ -72,15 +67,12 @@ class WrappedPreviewAudio extends ChangeNotifier {
       if (_disposed || _muted || seq != _requestSeq) return;
 
       if (!_startFromBeginning && duration != null && duration.inSeconds > 24) {
-        final seekMs = (duration.inMilliseconds * 0.25).round();
-        await _player.seek(Duration(milliseconds: seekMs));
+        await _player.seek(Duration(milliseconds: (duration.inMilliseconds * 0.25).round()));
       }
       await _player.setLoopMode(LoopMode.one);
       unawaited(_player.play());
       _fadeIn(seq);
-    } catch (_) {
-      // Ignore stream preview failures silently so Story slides stay smooth.
-    }
+    } catch (_) {}
   }
 
   void _fadeIn(int seq) {

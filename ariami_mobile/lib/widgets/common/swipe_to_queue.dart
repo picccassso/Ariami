@@ -34,60 +34,50 @@ class _SwipeToQueueState extends State<SwipeToQueue> {
         _queueActionLocked = true;
         widget.onAddToQueue();
         showQueueActionConfirmation(context);
-
         Future<void>.delayed(const Duration(milliseconds: 700), () {
-          if (!mounted) return;
-          _queueActionLocked = false;
+          if (mounted) _queueActionLocked = false;
         });
       }
       return false;
     }
-
-    if (direction == DismissDirection.endToStart) {
-      return widget.onRemove != null;
-    }
-
-    return false;
+    return direction == DismissDirection.endToStart && widget.onRemove != null;
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.addToQueueEnabled && widget.onRemove == null) {
-      return widget.child;
-    }
-
-    const queueActionColor = Color(0xFF1DB954);
+    final canRemove = widget.onRemove != null;
+    if (!widget.addToQueueEnabled && !canRemove) return widget.child;
 
     return Dismissible(
       key: widget.itemKey,
-      direction: switch ((widget.addToQueueEnabled, widget.onRemove != null)) {
+      direction: switch ((widget.addToQueueEnabled, canRemove)) {
         (true, true) => DismissDirection.horizontal,
         (true, false) => DismissDirection.startToEnd,
         (false, true) => DismissDirection.endToStart,
         (false, false) => DismissDirection.none,
       },
-      dismissThresholds: <DismissDirection, double>{
+      dismissThresholds: {
         DismissDirection.startToEnd: 0.24,
-        if (widget.onRemove != null) DismissDirection.endToStart: 0.6,
+        if (canRemove) DismissDirection.endToStart: 0.6,
       },
       background: Container(
         alignment: Alignment.centerLeft,
         padding: const EdgeInsets.only(left: 24),
-        color: queueActionColor,
+        color: const Color(0xFF1DB954),
         child: const Icon(
           Icons.playlist_add_rounded,
           color: Colors.white,
           size: 34,
         ),
       ),
-      secondaryBackground: widget.onRemove == null
-          ? null
-          : Container(
+      secondaryBackground: canRemove
+          ? Container(
               alignment: Alignment.centerRight,
               padding: const EdgeInsets.only(right: 16),
               color: Colors.red,
               child: const Icon(Icons.delete, color: Colors.white),
-            ),
+            )
+          : null,
       confirmDismiss: (direction) => _handleConfirmDismiss(context, direction),
       onDismissed: (_) => widget.onRemove?.call(),
       child: widget.child,

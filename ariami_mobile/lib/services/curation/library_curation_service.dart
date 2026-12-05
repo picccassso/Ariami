@@ -1,13 +1,9 @@
 import 'dart:convert';
-
 import 'package:ariami_core/models/library_curation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
 import '../api/connection_service.dart';
 
-/// Client-side state & offline cache for the signed-in user's library curation
-/// rules (`/api/v2/curation`).
 class LibraryCurationService extends ChangeNotifier {
   static final LibraryCurationService _instance =
       LibraryCurationService._internal();
@@ -16,10 +12,8 @@ class LibraryCurationService extends ChangeNotifier {
 
   static const String _prefsKey = 'ariami_user_library_curation_v1';
 
-  UserLibraryCuration _curation = UserLibraryCuration.defaultForUser(
-    '',
-    onboardingCompleted: true,
-  );
+  UserLibraryCuration _curation =
+      UserLibraryCuration.defaultForUser('', onboardingCompleted: true);
   LibraryCurationFilter _filter = LibraryCurationFilter.unrestricted;
   bool _initialized = false;
   bool _loadedFromServer = false;
@@ -34,7 +28,6 @@ class LibraryCurationService extends ChangeNotifier {
   UserLibraryCuration get curation => _curation;
   LibraryCurationFilter get filter => _filter;
   bool get isLoaded => _loadedFromServer;
-
   bool get needsOnboarding =>
       _loadedFromServer && !_curation.onboardingCompleted;
 
@@ -42,8 +35,7 @@ class LibraryCurationService extends ChangeNotifier {
     if (_initialized) return;
     _initialized = true;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_prefsKey);
+      final raw = (await SharedPreferences.getInstance()).getString(_prefsKey);
       if (raw != null && raw.isNotEmpty) {
         final decoded = json.decode(raw);
         if (decoded is Map<String, dynamic>) {
@@ -95,13 +87,11 @@ class LibraryCurationService extends ChangeNotifier {
     return saved;
   }
 
-  Future<void> completeOnboardingFull() async {
-    await saveCuration(
-      mode: LibraryCurationMode.full,
-      rules: _curation.rules,
-      onboardingCompleted: true,
-    );
-  }
+  Future<void> completeOnboardingFull() => saveCuration(
+        mode: LibraryCurationMode.full,
+        rules: _curation.rules,
+        onboardingCompleted: true,
+      );
 
   Future<void> addTargetsToLibrary({
     List<String> artists = const <String>[],
@@ -109,7 +99,7 @@ class LibraryCurationService extends ChangeNotifier {
     List<String> songIds = const <String>[],
     List<String> playlistIds = const <String>[],
   }) async {
-    final nextRules = List<CurationRuleEntry>.from(_curation.rules);
+    final nextRules = List<CurationRuleEntry>.of(_curation.rules);
 
     void upsertInclude(
       CurationTargetType type,
@@ -133,17 +123,17 @@ class LibraryCurationService extends ChangeNotifier {
       }
     }
 
-    for (final artist in artists) {
-      upsertInclude(CurationTargetType.artist, artist, displayLabel: artist);
+    for (final a in artists) {
+      upsertInclude(CurationTargetType.artist, a, displayLabel: a);
     }
-    for (final albumId in albumIds) {
-      upsertInclude(CurationTargetType.album, albumId);
+    for (final id in albumIds) {
+      upsertInclude(CurationTargetType.album, id);
     }
-    for (final songId in songIds) {
-      upsertInclude(CurationTargetType.song, songId);
+    for (final id in songIds) {
+      upsertInclude(CurationTargetType.song, id);
     }
-    for (final playlistId in playlistIds) {
-      upsertInclude(CurationTargetType.playlist, playlistId);
+    for (final id in playlistIds) {
+      upsertInclude(CurationTargetType.playlist, id);
     }
 
     await saveCuration(
@@ -165,9 +155,7 @@ class LibraryCurationService extends ChangeNotifier {
   void _apply(UserLibraryCuration next, {bool notify = true}) {
     _curation = next;
     _filter = next.buildFilter();
-    if (notify) {
-      notifyListeners();
-    }
+    if (notify) notifyListeners();
   }
 
   Future<void> _persist() async {

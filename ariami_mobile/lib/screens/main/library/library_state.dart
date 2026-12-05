@@ -3,30 +3,26 @@ import '../../../models/api_models.dart';
 import '../../../models/song.dart';
 import '../../../services/library/library_genre_index.dart';
 
+export 'package:flutter/foundation.dart' show setEquals;
+
 @immutable
 class LibraryState {
   final List<AlbumModel> albums;
   final List<SongModel> songs;
   final List<SongModel> offlineCopySongs;
-
   final List<Song> offlineSongs;
-
-  /// Every downloaded track, album tracks included (offline artist lookups).
   final List<SongModel> offlineTracks;
   final bool isOfflineMode;
   final LibraryGenreIndex genreIndex;
   final String? genreFilter;
-
   final bool isLoading;
   final bool isRefreshing;
   final String? errorMessage;
   final String? syncWarningMessage;
-
   final bool isGridView;
   final bool albumsExpanded;
   final bool songsExpanded;
   final bool isMixedMode;
-
   final bool showDownloadedOnly;
   final Set<String> downloadedSongIds;
   final Set<String> cachedSongIds;
@@ -36,8 +32,6 @@ class LibraryState {
   final Set<String> offlineCopyAlbumIds;
   final Set<String> offlineCopyPlaylistIds;
   final Map<String, DateTime> itemLastPlayedAt;
-
-  /// Pinned library items (keys like "album:$id" or "playlist:$id")
   final Set<String> pinnedItemIds;
 
   const LibraryState({
@@ -99,46 +93,45 @@ class LibraryState {
     bool clearError = false,
     bool clearSyncWarning = false,
     bool clearGenreFilter = false,
-  }) {
-    return LibraryState(
-      albums: albums ?? this.albums,
-      songs: songs ?? this.songs,
-      offlineCopySongs: offlineCopySongs ?? this.offlineCopySongs,
-      offlineSongs: offlineSongs ?? this.offlineSongs,
-      offlineTracks: offlineTracks ?? this.offlineTracks,
-      isOfflineMode: isOfflineMode ?? this.isOfflineMode,
-      genreIndex: genreIndex ?? this.genreIndex,
-      genreFilter: clearGenreFilter ? null : (genreFilter ?? this.genreFilter),
-      isLoading: isLoading ?? this.isLoading,
-      isRefreshing: isRefreshing ?? this.isRefreshing,
-      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
-      syncWarningMessage: clearSyncWarning
-          ? null
-          : (syncWarningMessage ?? this.syncWarningMessage),
-      isGridView: isGridView ?? this.isGridView,
-      albumsExpanded: albumsExpanded ?? this.albumsExpanded,
-      songsExpanded: songsExpanded ?? this.songsExpanded,
-      isMixedMode: isMixedMode ?? this.isMixedMode,
-      showDownloadedOnly: showDownloadedOnly ?? this.showDownloadedOnly,
-      downloadedSongIds: downloadedSongIds ?? this.downloadedSongIds,
-      cachedSongIds: cachedSongIds ?? this.cachedSongIds,
-      albumsWithDownloads: albumsWithDownloads ?? this.albumsWithDownloads,
-      fullyDownloadedAlbumIds:
-          fullyDownloadedAlbumIds ?? this.fullyDownloadedAlbumIds,
-      playlistsWithDownloads:
-          playlistsWithDownloads ?? this.playlistsWithDownloads,
-      offlineCopyAlbumIds: offlineCopyAlbumIds ?? this.offlineCopyAlbumIds,
-      offlineCopyPlaylistIds:
-          offlineCopyPlaylistIds ?? this.offlineCopyPlaylistIds,
-      itemLastPlayedAt: itemLastPlayedAt ?? this.itemLastPlayedAt,
-      pinnedItemIds: pinnedItemIds ?? this.pinnedItemIds,
-    );
-  }
+  }) =>
+      LibraryState(
+        albums: albums ?? this.albums,
+        songs: songs ?? this.songs,
+        offlineCopySongs: offlineCopySongs ?? this.offlineCopySongs,
+        offlineSongs: offlineSongs ?? this.offlineSongs,
+        offlineTracks: offlineTracks ?? this.offlineTracks,
+        isOfflineMode: isOfflineMode ?? this.isOfflineMode,
+        genreIndex: genreIndex ?? this.genreIndex,
+        genreFilter: clearGenreFilter ? null : (genreFilter ?? this.genreFilter),
+        isLoading: isLoading ?? this.isLoading,
+        isRefreshing: isRefreshing ?? this.isRefreshing,
+        errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+        syncWarningMessage: clearSyncWarning
+            ? null
+            : (syncWarningMessage ?? this.syncWarningMessage),
+        isGridView: isGridView ?? this.isGridView,
+        albumsExpanded: albumsExpanded ?? this.albumsExpanded,
+        songsExpanded: songsExpanded ?? this.songsExpanded,
+        isMixedMode: isMixedMode ?? this.isMixedMode,
+        showDownloadedOnly: showDownloadedOnly ?? this.showDownloadedOnly,
+        downloadedSongIds: downloadedSongIds ?? this.downloadedSongIds,
+        cachedSongIds: cachedSongIds ?? this.cachedSongIds,
+        albumsWithDownloads: albumsWithDownloads ?? this.albumsWithDownloads,
+        fullyDownloadedAlbumIds:
+            fullyDownloadedAlbumIds ?? this.fullyDownloadedAlbumIds,
+        playlistsWithDownloads:
+            playlistsWithDownloads ?? this.playlistsWithDownloads,
+        offlineCopyAlbumIds: offlineCopyAlbumIds ?? this.offlineCopyAlbumIds,
+        offlineCopyPlaylistIds:
+            offlineCopyPlaylistIds ?? this.offlineCopyPlaylistIds,
+        itemLastPlayedAt: itemLastPlayedAt ?? this.itemLastPlayedAt,
+        pinnedItemIds: pinnedItemIds ?? this.pinnedItemIds,
+      );
 
-  bool get isLibraryEmpty {
-    final songsEmpty = isOfflineMode ? offlineSongs.isEmpty : songs.isEmpty;
-    return albums.isEmpty && songsEmpty && offlineCopySongs.isEmpty;
-  }
+  bool get isLibraryEmpty =>
+      albums.isEmpty &&
+      (isOfflineMode ? offlineSongs.isEmpty : songs.isEmpty) &&
+      offlineCopySongs.isEmpty;
 
   List<AlbumModel> get albumsToShow {
     final genreAlbumIds =
@@ -147,8 +140,7 @@ class LibraryState {
       if (showDownloadedOnly && !albumsWithDownloads.contains(album.id)) {
         return false;
       }
-      return genreFilter == null ||
-          (genreAlbumIds?.contains(album.id) ?? false);
+      return genreFilter == null || (genreAlbumIds?.contains(album.id) ?? false);
     }).toList();
   }
 
@@ -164,82 +156,67 @@ class LibraryState {
       offlineCopySongs.isNotEmpty;
 
   List<SongModel> get onlineSongsToShow {
-    final visibleSongs = [...songs];
-    final visibleSongIds = songs.map((song) => song.id).toSet();
-    visibleSongs.addAll(
-      offlineCopySongs.where((song) => visibleSongIds.add(song.id)),
-    );
-    if (!showDownloadedOnly) return visibleSongs;
-    return visibleSongs
-        .where((song) => downloadedSongIds.contains(song.id))
-        .toList();
+    final seenIds = {for (final s in songs) s.id};
+    final visible = [
+      ...songs,
+      for (final s in offlineCopySongs)
+        if (seenIds.add(s.id)) s,
+    ];
+    if (!showDownloadedOnly) return visible;
+    return visible.where((s) => downloadedSongIds.contains(s.id)).toList();
   }
 
-  bool hasAlbumDownloads(String albumId) =>
-      albumsWithDownloads.contains(albumId);
-
+  bool hasAlbumDownloads(String albumId) => albumsWithDownloads.contains(albumId);
   bool isAlbumFullyDownloaded(String albumId) =>
       fullyDownloadedAlbumIds.contains(albumId);
-
   bool isSongDownloaded(String songId) => downloadedSongIds.contains(songId);
-
   bool isSongCached(String songId) => cachedSongIds.contains(songId);
-
   bool hasPlaylistDownloads(String playlistId) =>
       playlistsWithDownloads.contains(playlistId);
-
   bool isOfflineCopyAlbum(String albumId) =>
       offlineCopyAlbumIds.contains(albumId);
-
   bool isOfflineCopySong(String songId) =>
       offlineCopySongs.any((song) => song.id == songId);
-
   bool isOfflineCopyPlaylist(String playlistId) =>
       offlineCopyPlaylistIds.contains(playlistId);
-
   DateTime? lastPlayedForAlbum(String albumId) =>
       itemLastPlayedAt['album:$albumId'];
-
   DateTime? lastPlayedForPlaylist(String playlistId) =>
       itemLastPlayedAt['playlist:$playlistId'];
-
-  bool isAlbumPinned(String albumId) =>
-      pinnedItemIds.contains('album:$albumId');
-
+  bool isAlbumPinned(String albumId) => pinnedItemIds.contains('album:$albumId');
   bool isPlaylistPinned(String playlistId) =>
       pinnedItemIds.contains('playlist:$playlistId');
 
   @override
-  bool operator ==(Object other) {
-    if (identical(this, other)) return true;
-    return other is LibraryState &&
-        listEquals(other.albums, albums) &&
-        listEquals(other.songs, songs) &&
-        listEquals(other.offlineCopySongs, offlineCopySongs) &&
-        listEquals(other.offlineSongs, offlineSongs) &&
-        listEquals(other.offlineTracks, offlineTracks) &&
-        other.isOfflineMode == isOfflineMode &&
-        other.genreIndex == genreIndex &&
-        other.genreFilter == genreFilter &&
-        other.isLoading == isLoading &&
-        other.isRefreshing == isRefreshing &&
-        other.errorMessage == errorMessage &&
-        other.syncWarningMessage == syncWarningMessage &&
-        other.isGridView == isGridView &&
-        other.albumsExpanded == albumsExpanded &&
-        other.songsExpanded == songsExpanded &&
-        other.isMixedMode == isMixedMode &&
-        other.showDownloadedOnly == showDownloadedOnly &&
-        setEquals(other.downloadedSongIds, downloadedSongIds) &&
-        setEquals(other.cachedSongIds, cachedSongIds) &&
-        setEquals(other.albumsWithDownloads, albumsWithDownloads) &&
-        setEquals(other.fullyDownloadedAlbumIds, fullyDownloadedAlbumIds) &&
-        setEquals(other.playlistsWithDownloads, playlistsWithDownloads) &&
-        setEquals(other.offlineCopyAlbumIds, offlineCopyAlbumIds) &&
-        setEquals(other.offlineCopyPlaylistIds, offlineCopyPlaylistIds) &&
-        mapEquals(other.itemLastPlayedAt, itemLastPlayedAt) &&
-        setEquals(other.pinnedItemIds, pinnedItemIds);
-  }
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LibraryState &&
+          listEquals(other.albums, albums) &&
+          listEquals(other.songs, songs) &&
+          listEquals(other.offlineCopySongs, offlineCopySongs) &&
+          listEquals(other.offlineSongs, offlineSongs) &&
+          listEquals(other.offlineTracks, offlineTracks) &&
+          other.isOfflineMode == isOfflineMode &&
+          other.genreIndex == genreIndex &&
+          other.genreFilter == genreFilter &&
+          other.isLoading == isLoading &&
+          other.isRefreshing == isRefreshing &&
+          other.errorMessage == errorMessage &&
+          other.syncWarningMessage == syncWarningMessage &&
+          other.isGridView == isGridView &&
+          other.albumsExpanded == albumsExpanded &&
+          other.songsExpanded == songsExpanded &&
+          other.isMixedMode == isMixedMode &&
+          other.showDownloadedOnly == showDownloadedOnly &&
+          setEquals(other.downloadedSongIds, downloadedSongIds) &&
+          setEquals(other.cachedSongIds, cachedSongIds) &&
+          setEquals(other.albumsWithDownloads, albumsWithDownloads) &&
+          setEquals(other.fullyDownloadedAlbumIds, fullyDownloadedAlbumIds) &&
+          setEquals(other.playlistsWithDownloads, playlistsWithDownloads) &&
+          setEquals(other.offlineCopyAlbumIds, offlineCopyAlbumIds) &&
+          setEquals(other.offlineCopyPlaylistIds, offlineCopyPlaylistIds) &&
+          mapEquals(other.itemLastPlayedAt, itemLastPlayedAt) &&
+          setEquals(other.pinnedItemIds, pinnedItemIds);
 
   @override
   int get hashCode => Object.hashAll([
@@ -272,24 +249,16 @@ class LibraryState {
       ]);
 
   @override
-  String toString() {
-    return 'LibraryState(albums: ${albums.length}, songs: ${songs.length}, '
-        'offlineSongs: ${offlineSongs.length}, isOfflineMode: $isOfflineMode, '
-        'isLoading: $isLoading, isRefreshing: $isRefreshing, '
-        'errorMessage: $errorMessage, '
-        'syncWarningMessage: $syncWarningMessage, '
-        'isGridView: $isGridView, albumsExpanded: $albumsExpanded, '
-        'songsExpanded: $songsExpanded, isMixedMode: $isMixedMode, '
-        'showDownloadedOnly: $showDownloadedOnly, '
-        'downloadedSongIds: ${downloadedSongIds.length}, '
-        'cachedSongIds: ${cachedSongIds.length}, '
-        'pinnedItemIds: ${pinnedItemIds.length}, '
-        'itemLastPlayedAt: ${itemLastPlayedAt.length})';
-  }
-}
-
-bool setEquals<T>(Set<T>? a, Set<T>? b) {
-  if (a == null) return b == null;
-  if (b == null) return false;
-  return a.length == b.length && a.containsAll(b);
+  String toString() =>
+      'LibraryState(albums: ${albums.length}, songs: ${songs.length}, '
+      'offlineSongs: ${offlineSongs.length}, isOfflineMode: $isOfflineMode, '
+      'isLoading: $isLoading, isRefreshing: $isRefreshing, '
+      'errorMessage: $errorMessage, syncWarningMessage: $syncWarningMessage, '
+      'isGridView: $isGridView, albumsExpanded: $albumsExpanded, '
+      'songsExpanded: $songsExpanded, isMixedMode: $isMixedMode, '
+      'showDownloadedOnly: $showDownloadedOnly, '
+      'downloadedSongIds: ${downloadedSongIds.length}, '
+      'cachedSongIds: ${cachedSongIds.length}, '
+      'pinnedItemIds: ${pinnedItemIds.length}, '
+      'itemLastPlayedAt: ${itemLastPlayedAt.length})';
 }

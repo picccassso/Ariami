@@ -1,24 +1,24 @@
-import '../../utils/responsive.dart';
 import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
 import '../../models/api_models.dart';
 import '../../services/api/api_client.dart';
 import '../../services/api/connection_service.dart';
 import '../../services/offline/offline_playback_service.dart';
 import '../../services/profile_image_service.dart';
 import '../../services/stats/streaming_stats_service.dart';
-import '../../services/theme_service.dart';
 import '../../utils/image_content_type.dart';
+import '../../utils/image_decode.dart';
 import '../../utils/image_upload.dart';
-import '../../utils/server_disconnect.dart';
+import '../../utils/responsive.dart';
 import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../widgets/settings/settings_section.dart';
 import '../../widgets/settings/settings_tile.dart';
 import 'appearance_settings_screen.dart';
-import '../../utils/image_decode.dart';
-import '../../widgets/common/confirm_dialog.dart';
+import 'settings_ui_helpers.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -30,16 +30,16 @@ class ProfileScreen extends StatefulWidget {
 enum _AvatarAction { choose, remove }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  final ConnectionService _connectionService = ConnectionService();
-  final OfflinePlaybackService _offlineService = OfflinePlaybackService();
-  final StreamingStatsService _statsService = StreamingStatsService();
+  final _connection = ConnectionService();
+  final _offline = OfflinePlaybackService();
+  final _stats = StreamingStatsService();
 
-  StreamSubscription<OfflineMode>? _offlineSubscription;
-  bool _isOfflineModeEnabled = false;
-  bool _isLoadingProfile = true;
-  bool _isLoggingOut = false;
-  bool _isAvatarLoading = false;
-  bool _isAvatarUpdating = false;
+  StreamSubscription<OfflineMode>? _offlineSub;
+  bool _offlineEnabled = false;
+  bool _loadingProfile = true;
+  bool _loggingOut = false;
+  bool _avatarLoading = false;
+  bool _avatarUpdating = false;
   String? _profileError;
 
   String? _username;
@@ -52,79 +52,58 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
-    _isOfflineModeEnabled = _offlineService.isOfflineModeEnabled;
-    _username = _connectionService.username;
-    _userId = _connectionService.userId;
+    _offlineEnabled = _offline.isOfflineModeEnabled;
+    _username = _connection.username;
+    _userId = _connection.userId;
 
-    unawaited(_initializeOfflineMode());
+    unawaited(_offline.initialize().then((_) {
+      if (mounted) setState(() => _offlineEnabled = _offline.isOfflineModeEnabled);
+    }));
     unawaited(_loadProfileSnapshot());
-
-    _offlineSubscription = _offlineService.offlineModeStream.listen((_) {
-      if (!mounted) return;
-      setState(() {
-        _isOfflineModeEnabled = _offlineService.isOfflineModeEnabled;
-      });
+    _offlineSub = _offline.offlineModeStream.listen((_) {
+      if (mounted) setState(() => _offlineEnabled = _offline.isOfflineModeEnabled);
     });
   }
 
   @override
   void dispose() {
-    _offlineSubscription?.cancel();
+    _offlineSub?.cancel();
     super.dispose();
-  }
-
-  Future<void> _initializeOfflineMode() async {
-    await _offlineService.initialize();
-    if (!mounted) return;
-    setState(() {
-      _isOfflineModeEnabled = _offlineService.isOfflineModeEnabled;
-    });
   }
 
   Future<void> _loadProfileSnapshot() async {
     if (mounted) {
       setState(() {
-        _isLoadingProfile = true;
+        _loadingProfile = true;
         _profileError = null;
       });
     }
 
-    String? username = _connectionService.username;
-    String? userId = _connectionService.userId;
+    var username = _connection.username;
+    var userId = _connection.userId;
     String? deviceName;
     var hasAvatar = _hasAvatar;
-    int? avatarUpdatedAt = _avatarUpdatedAt;
-    Uint8List? avatarBytes = _avatarBytes;
+    var avatarUpdatedAt = _avatarUpdatedAt;
+    var avatarBytes = _avatarBytes;
 
     try {
-      deviceName = await _connectionService.getCurrentDeviceName();
-
-      final apiClient = _connectionService.apiClient;
-      final token = _connectionService.sessionToken;
-      if (apiClient != null && token != null) {
-        final me = await apiClient.getCurrentUser(token);
+      deviceName = await _connection.getCurrentDeviceName();
+      final api = _connection.apiClient;
+      final token = _connection.sessionToken;
+      if (api != null && token != null) {
+        final me = await api.getCurrentUser(token);
         username = (me['username'] as String?) ?? username;
         userId = (me['userId'] as String?) ?? userId;
         hasAvatar = me['hasAvatar'] == true;
         avatarUpdatedAt = (me['avatarUpdatedAt'] as num?)?.toInt();
 
         if (hasAvatar) {
-          final shouldFetchAvatar =
-              avatarBytes == null || avatarUpdatedAt != _avatarUpdatedAt;
-          if (shouldFetchAvatar) {
-            if (mounted) {
-              setState(() {
-                _isAvatarLoading = true;
-              });
-            }
-            avatarBytes = await apiClient.getCurrentUserAvatar(token);
+          if (avatarBytes == null || avatarUpdatedAt != _avatarUpdatedAt) {
+            if (mounted) setState(() => _avatarLoading = true);
+            avatarBytes = await api.getCurrentUserAvatar(token);
             hasAvatar = avatarBytes != null;
-            if (!hasAvatar) {
-              avatarUpdatedAt = null;
-            }
-            if (avatarBytes != null) {
-              unawaited(_mirrorAvatarLocally(avatarBytes));
-            }
+            if (!hasAvatar) avatarUpdatedAt = null;
+            if (avatarBytes != null) unawaited(_mirrorAvatarLocally(avatarBytes));
           }
         } else {
           avatarBytes = null;
@@ -132,10 +111,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
           unawaited(_mirrorAvatarLocally(null));
         }
 
-        final serverDeviceName = (me['deviceName'] as String?)?.trim();
-        if (serverDeviceName != null && serverDeviceName.isNotEmpty) {
-          deviceName = serverDeviceName;
-        }
+        final serverDevice = (me['deviceName'] as String?)?.trim();
+        if (serverDevice != null && serverDevice.isNotEmpty) deviceName = serverDevice;
       }
 
       if (!mounted) return;
@@ -146,8 +123,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _hasAvatar = hasAvatar;
         _avatarUpdatedAt = avatarUpdatedAt;
         _avatarBytes = avatarBytes;
-        _isAvatarLoading = false;
-        _isLoadingProfile = false;
+        _avatarLoading = false;
+        _loadingProfile = false;
       });
     } catch (_) {
       if (!mounted) return;
@@ -155,111 +132,269 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _username = username;
         _userId = userId;
         _deviceName = deviceName;
-        _isAvatarLoading = false;
+        _avatarLoading = false;
         _profileError = 'Could not refresh profile details.';
-        _isLoadingProfile = false;
+        _loadingProfile = false;
       });
     }
-  }
-
-  String _connectionStatusLabel() {
-    if (_isOfflineModeEnabled) return 'Offline mode enabled';
-    return _connectionService.isConnected ? 'Connected' : 'Disconnected';
-  }
-
-  IconData _connectionStatusIcon() {
-    if (_isOfflineModeEnabled) return Icons.wifi_off_rounded;
-    return _connectionService.isConnected
-        ? Icons.cloud_done_rounded
-        : Icons.cloud_off_rounded;
-  }
-
-  Future<void> _copyUserId(String userId) async {
-    await Clipboard.setData(ClipboardData(text: userId));
   }
 
   Future<void> _handleLogout() async {
-    if (_isLoggingOut) return;
-
-    final shouldLogout = await showConfirmDialog(
+    if (_loggingOut) return;
+    final ok = await confirmAndLogout(
       context,
-      title: 'Log out',
-      message: 'Are you sure you want to log out of this account?',
-      confirmLabel: 'Log out',
-      destructive: true,
+      _connection,
+      onConfirmed: () => setState(() => _loggingOut = true),
     );
+    if (!ok && mounted) setState(() => _loggingOut = false);
+  }
 
-    if (shouldLogout != true) return;
+  String _formatDuration(Duration d) =>
+      d.inHours > 0 ? '${d.inHours}h ${d.inMinutes % 60}m' : '${d.inMinutes}m';
 
-    final serverInfo = _connectionService.serverInfo;
+  void _toast(String msg) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
 
-    setState(() {
-      _isLoggingOut = true;
-    });
+  Future<void> _showAvatarActions() async {
+    if (_avatarUpdating) return;
+    final err = Theme.of(context).colorScheme.error;
+    final action = await showAriamiSheet<_AvatarAction>(
+      context: context,
+      header: const AriamiSheetHeader(title: 'Profile photo'),
+      items: [
+        ListTile(
+          leading: const Icon(Icons.photo_library_rounded),
+          title: const Text('Choose photo'),
+          onTap: () => Navigator.of(context).pop(_AvatarAction.choose),
+        ),
+        if (_hasAvatar)
+          ListTile(
+            leading: Icon(Icons.delete_outline_rounded, color: err),
+            title: Text('Remove photo', style: TextStyle(color: err)),
+            onTap: () => Navigator.of(context).pop(_AvatarAction.remove),
+          ),
+      ],
+    );
+    if (!mounted || action == null) return;
+    await (action == _AvatarAction.choose ? _handleChooseAvatar() : _handleRemoveAvatar());
+  }
 
+  Future<void> _runAvatarMutation({
+    required String offlineMsg,
+    required String errorFallback,
+    required Future<void> Function(ApiClient api, String token) action,
+  }) async {
+    final api = _connection.apiClient;
+    final token = _connection.sessionToken;
+    if (api == null || token == null) {
+      _toast(offlineMsg);
+      return;
+    }
+    setState(() => _avatarUpdating = true);
     try {
-      await _connectionService.logout();
-      await ThemeService().setThemeSource(ThemeSource.darkNeutral);
-      if (!mounted) return;
-
-      if (serverInfo != null) {
-        Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
-          '/auth/login',
-          (route) => false,
-          arguments: serverInfo,
-        );
-      } else {
-        navigateToWelcomeScreen(context);
-      }
+      await action(api, token);
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _isLoggingOut = false;
-      });
+      setState(() => _avatarUpdating = false);
+      _toast(_friendlyAvatarError(e, errorFallback));
     }
   }
 
-  String _formatDurationShort(Duration duration) {
-    if (duration.inHours > 0) {
-      return '${duration.inHours}h ${duration.inMinutes % 60}m';
+  Future<void> _handleChooseAvatar() async {
+    if (_connection.apiClient == null || _connection.sessionToken == null) {
+      _toast('Connect to Ariami to update your photo.');
+      return;
     }
-    return '${duration.inMinutes}m';
+
+    PlatformFile? file;
+    try {
+      file = await FilePicker.pickFile(type: FileType.image);
+    } catch (_) {
+      _toast('Could not open the photo picker.');
+      return;
+    }
+    if (!mounted || file == null) return;
+
+    Uint8List? picked;
+    try {
+      picked = await file.readAsBytes();
+    } catch (_) {}
+    if (!mounted || picked == null) {
+      _toast('Could not read that photo.');
+      return;
+    }
+
+    final bytes = await downscaleIfOversized(picked);
+    if (!mounted) return;
+    if (bytes.lengthInBytes > maxImageUploadBytes) {
+      _toast('Choose an image under 5 MB.');
+      return;
+    }
+    final contentType = detectImageContentType(
+      bytes,
+      file.name.isNotEmpty ? file.name : file.path,
+      jpegPngOnly: true,
+    );
+    if (contentType == null) {
+      _toast('Choose a JPG or PNG image.');
+      return;
+    }
+
+    await _runAvatarMutation(
+      offlineMsg: 'Connect to Ariami to update your photo.',
+      errorFallback: 'Could not update your profile photo.',
+      action: (api, token) async {
+        final response = await api.uploadCurrentUserAvatar(
+          token,
+          bytes: bytes,
+          contentType: contentType,
+        );
+        Uint8List? fresh;
+        try {
+          fresh = await api.getCurrentUserAvatar(token);
+        } catch (_) {}
+        if (!mounted) return;
+        final resolved = fresh ?? bytes;
+        setState(() {
+          _hasAvatar = true;
+          _avatarBytes = resolved;
+          _avatarUpdatedAt = (response['avatarUpdatedAt'] as num?)?.toInt() ??
+              DateTime.now().millisecondsSinceEpoch;
+          _avatarUpdating = false;
+          _profileError = null;
+        });
+        unawaited(_mirrorAvatarLocally(resolved));
+        _toast('Profile photo updated.');
+      },
+    );
   }
 
-  Widget _buildHeader({required bool isDark, required String username}) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final initial = username.isNotEmpty ? username[0].toUpperCase() : '?';
+  Future<void> _handleRemoveAvatar() => _runAvatarMutation(
+        offlineMsg: 'Connect to Ariami to remove your photo.',
+        errorFallback: 'Could not remove your profile photo.',
+        action: (api, token) async {
+          await api.deleteCurrentUserAvatar(token);
+          if (!mounted) return;
+          setState(() {
+            _hasAvatar = false;
+            _avatarUpdatedAt = null;
+            _avatarBytes = null;
+            _avatarUpdating = false;
+            _profileError = null;
+          });
+          unawaited(_mirrorAvatarLocally(null));
+          _toast('Profile photo removed.');
+        },
+      );
+
+  Future<void> _mirrorAvatarLocally(Uint8List? bytes) async {
+    try {
+      final service = ProfileImageService();
+      if (bytes == null) {
+        await service.removeImage();
+      } else {
+        await service.setImageBytes(bytes, extension: hasPngSignature(bytes) ? 'png' : 'jpg');
+      }
+    } catch (_) {}
+  }
+
+  String _friendlyAvatarError(Object error, String fallback) {
+    if (error is ApiException) {
+      if (error.code == ApiErrorCodes.invalidRequest) return 'Choose a JPG or PNG image.';
+      final lower = error.message.toLowerCase();
+      if (lower.contains('large') || lower.contains('size')) return 'Choose an image under 5 MB.';
+      if (error.message.trim().isNotEmpty) return error.message;
+    }
+    return fallback;
+  }
+
+  Widget _buildHeader(String username) {
+    final cs = Theme.of(context).colorScheme;
+    final img = _avatarBytes == null ? null : avatarImage(MemoryImage(_avatarBytes!));
+    final busy = _avatarLoading || _avatarUpdating;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 24, 16, 8),
       child: Row(
         children: [
-          _buildProfileAvatar(
-            colorScheme: colorScheme,
-            initial: initial,
+          Semantics(
+            button: true,
+            label: _hasAvatar ? 'Change profile photo' : 'Add profile photo',
+            child: InkWell(
+              onTap: busy ? null : _showAvatarActions,
+              customBorder: const CircleBorder(),
+              child: SizedBox(
+                width: 80,
+                height: 80,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Positioned.fill(
+                      child: CircleAvatar(
+                        radius: 36,
+                        backgroundImage: img,
+                        backgroundColor: cs.surfaceContainerHighest,
+                        child: img == null
+                            ? Text(
+                                username.isNotEmpty ? username[0].toUpperCase() : '?',
+                                style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: cs.onSurface),
+                              )
+                            : null,
+                      ),
+                    ),
+                    if (busy)
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.35),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Center(
+                            child: SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(strokeWidth: 2.5),
+                            ),
+                          ),
+                        ),
+                      ),
+                    Positioned(
+                      right: -1,
+                      bottom: -1,
+                      child: Container(
+                        width: 30,
+                        height: 30,
+                        decoration: BoxDecoration(
+                          color: cs.primary,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: cs.surface, width: 3),
+                        ),
+                        child: Icon(
+                          _hasAvatar ? Icons.edit_rounded : Icons.add_photo_alternate_rounded,
+                          color: cs.onPrimary,
+                          size: 16,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
           const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  username,
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: colorScheme.onSurface,
-                  ),
-                ),
+                Text(username, style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: cs.onSurface)),
                 const SizedBox(height: 4),
                 Text(
-                  _isLoadingProfile
-                      ? 'Refreshing profile...'
-                      : 'Your account hub',
+                  _loadingProfile ? 'Refreshing profile...' : 'Your account hub',
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w500,
-                    color: colorScheme.onSurface.withValues(alpha: 0.7),
+                    color: cs.onSurface.withValues(alpha: 0.7),
                   ),
                 ),
               ],
@@ -270,494 +405,162 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _buildProfileAvatar({
-    required ColorScheme colorScheme,
-    required String initial,
-  }) {
-    final imageProvider =
-        _avatarBytes == null ? null : avatarImage(MemoryImage(_avatarBytes!));
-    final isBusy = _isAvatarLoading || _isAvatarUpdating;
-
-    return Semantics(
-      button: true,
-      label: _hasAvatar ? 'Change profile photo' : 'Add profile photo',
-      child: InkWell(
-        onTap: isBusy ? null : _showAvatarActions,
-        customBorder: const CircleBorder(),
-        child: SizedBox(
-          width: 80,
-          height: 80,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned.fill(
-                child: CircleAvatar(
-                  radius: 36,
-                  backgroundImage: imageProvider,
-                  backgroundColor: colorScheme.surfaceContainerHighest,
-                  child: imageProvider == null
-                      ? Text(
-                          initial,
-                          style: TextStyle(
-                            fontSize: 32,
-                            fontWeight: FontWeight.bold,
-                            color: colorScheme.onSurface,
-                          ),
-                        )
-                      : null,
-                ),
-              ),
-              if (isBusy)
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.35),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Center(
-                      child: SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2.5),
-                      ),
-                    ),
-                  ),
-                ),
-              Positioned(
-                right: -1,
-                bottom: -1,
-                child: Container(
-                  width: 30,
-                  height: 30,
-                  decoration: BoxDecoration(
-                    color: colorScheme.primary,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: colorScheme.surface,
-                      width: 3,
-                    ),
-                  ),
-                  child: Icon(
-                    _hasAvatar
-                        ? Icons.edit_rounded
-                        : Icons.add_photo_alternate_rounded,
-                    color: colorScheme.onPrimary,
-                    size: 16,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showAvatarActions() async {
-    if (_isAvatarUpdating) return;
-
-    final action = await showAriamiSheet<_AvatarAction>(
-      context: context,
-      header: const AriamiSheetHeader(
-        title: 'Profile photo',
-      ),
-      items: [
-        ListTile(
-          leading: const Icon(Icons.photo_library_rounded),
-          title: const Text('Choose photo'),
-          onTap: () => Navigator.of(context).pop(_AvatarAction.choose),
-        ),
-        if (_hasAvatar)
-          ListTile(
-            leading: Icon(
-              Icons.delete_outline_rounded,
-              color: Theme.of(context).colorScheme.error,
-            ),
-            title: Text(
-              'Remove photo',
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-            onTap: () => Navigator.of(context).pop(_AvatarAction.remove),
-          ),
-      ],
-    );
-
-    if (!mounted || action == null) return;
-
-    switch (action) {
-      case _AvatarAction.choose:
-        await _handleChooseAvatar();
-        break;
-      case _AvatarAction.remove:
-        await _handleRemoveAvatar();
-        break;
-    }
-  }
-
-  Future<void> _handleChooseAvatar() async {
-    final apiClient = _connectionService.apiClient;
-    final token = _connectionService.sessionToken;
-    if (apiClient == null || token == null) {
-      _showProfileSnackBar('Connect to Ariami to update your photo.');
-      return;
-    }
-
-    PlatformFile? file;
-    try {
-      file = await FilePicker.pickFile(
-        type: FileType.image,
-      );
-    } catch (_) {
-      if (!mounted) return;
-      _showProfileSnackBar('Could not open the photo picker.');
-      return;
-    }
-
-    if (!mounted || file == null) return;
-
-    final pickedBytes = await _readPickedFileBytes(file);
-    if (!mounted || pickedBytes == null) {
-      _showProfileSnackBar('Could not read that photo.');
-      return;
-    }
-    final bytes = await downscaleIfOversized(pickedBytes);
-    if (!mounted) return;
-
-    if (bytes.lengthInBytes > maxImageUploadBytes) {
-      _showProfileSnackBar('Choose an image under 5 MB.');
-      return;
-    }
-
-    final contentType = detectImageContentType(
-      bytes,
-      file.name.isNotEmpty ? file.name : file.path,
-      jpegPngOnly: true,
-    );
-    if (contentType == null) {
-      _showProfileSnackBar('Choose a JPG or PNG image.');
-      return;
-    }
-
-    setState(() {
-      _isAvatarUpdating = true;
-    });
-
-    try {
-      final response = await apiClient.uploadCurrentUserAvatar(
-        token,
-        bytes: bytes,
-        contentType: contentType,
-      );
-      Uint8List? freshBytes;
-      try {
-        freshBytes = await apiClient.getCurrentUserAvatar(token);
-      } catch (_) {
-        freshBytes = null;
-      }
-      if (!mounted) return;
-
-      setState(() {
-        _hasAvatar = true;
-        _avatarBytes = freshBytes ?? bytes;
-        _avatarUpdatedAt = (response['avatarUpdatedAt'] as num?)?.toInt() ??
-            DateTime.now().millisecondsSinceEpoch;
-        _isAvatarUpdating = false;
-        _profileError = null;
-      });
-      unawaited(_mirrorAvatarLocally(freshBytes ?? bytes));
-      _showProfileSnackBar('Profile photo updated.');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isAvatarUpdating = false;
-      });
-      _showProfileSnackBar(_friendlyAvatarError(
-        e,
-        fallback: 'Could not update your profile photo.',
-      ));
-    }
-  }
-
-  Future<void> _handleRemoveAvatar() async {
-    final apiClient = _connectionService.apiClient;
-    final token = _connectionService.sessionToken;
-    if (apiClient == null || token == null) {
-      _showProfileSnackBar('Connect to Ariami to remove your photo.');
-      return;
-    }
-
-    setState(() {
-      _isAvatarUpdating = true;
-    });
-
-    try {
-      await apiClient.deleteCurrentUserAvatar(token);
-      if (!mounted) return;
-      setState(() {
-        _hasAvatar = false;
-        _avatarUpdatedAt = null;
-        _avatarBytes = null;
-        _isAvatarUpdating = false;
-        _profileError = null;
-      });
-      unawaited(_mirrorAvatarLocally(null));
-      _showProfileSnackBar('Profile photo removed.');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isAvatarUpdating = false;
-      });
-      _showProfileSnackBar(_friendlyAvatarError(
-        e,
-        fallback: 'Could not remove your profile photo.',
-      ));
-    }
-  }
-
-  /// Keeps the legacy local profile photo (shown in the Settings header via
-  /// [ProfileImageService]) in step with the account's server-side avatar.
-  Future<void> _mirrorAvatarLocally(Uint8List? bytes) async {
-    try {
-      final service = ProfileImageService();
-      if (bytes == null) {
-        await service.removeImage();
-      } else {
-        final extension = hasPngSignature(bytes) ? 'png' : 'jpg';
-        await service.setImageBytes(bytes, extension: extension);
-      }
-    } catch (_) {
-      // The mirror is cosmetic; never let it break the avatar flow.
-    }
-  }
-
-  Future<Uint8List?> _readPickedFileBytes(PlatformFile file) async {
-    try {
-      return await file.readAsBytes();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  String _friendlyAvatarError(Object error, {required String fallback}) {
-    if (error is ApiException) {
-      final message = error.message.toLowerCase();
-      if (error.code == ApiErrorCodes.invalidRequest) {
-        return 'Choose a JPG or PNG image.';
-      }
-      if (message.contains('large') || message.contains('size')) {
-        return 'Choose an image under 5 MB.';
-      }
-      if (error.message.trim().isNotEmpty) {
-        return error.message;
-      }
-    }
-    return fallback;
-  }
-
-  void _showProfileSnackBar(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
-  }
-
-  Widget _buildProfileSnapshotSection() {
-    final userId = _userId;
-    final serverInfo = _connectionService.serverInfo;
-
-    return SettingsSection(
-      title: 'Profile snapshot',
-      tiles: [
-        SettingsTile(
-          icon: Icons.account_circle_rounded,
-          title: 'Username',
-          subtitle:
-              (_username?.trim().isNotEmpty ?? false) ? _username! : 'Guest',
-        ),
-        if (userId != null && userId.isNotEmpty)
-          SettingsTile(
-            icon: Icons.badge_rounded,
-            title: 'User ID',
-            subtitle: userId,
-            trailing: IconButton(
-              icon: const Icon(Icons.copy_rounded),
-              onPressed: () => _copyUserId(userId),
-              tooltip: 'Copy user ID',
-            ),
-          ),
-        SettingsTile(
-          icon: Icons.smartphone_rounded,
-          title: 'Device',
-          subtitle: _deviceName ?? 'Mobile Device',
-        ),
-        SettingsTile(
-          icon: _connectionStatusIcon(),
-          title: 'Connection',
-          subtitle: _connectionStatusLabel(),
-        ),
-        if (!_isOfflineModeEnabled && serverInfo != null)
-          SettingsTile(
-            icon: serverInfo.isUsingLocalNetworkRoute
-                ? Icons.wifi_rounded
-                : Icons.vpn_lock_rounded,
-            title: 'Route',
-            subtitle: serverInfo.routeLabel,
-          ),
-      ],
-    );
-  }
-
-  Widget _buildListeningSnapshotSection() {
-    return ListenableBuilder(
-      listenable: _statsService,
-      builder: (context, _) {
-        final totals = _statsService.getTotalStats();
-        final avg = _statsService.getAverageDailyTime();
-        final topSongs = _statsService.getTopSongs(limit: 1);
-        final topArtists = _statsService.getTopArtists(limit: 1);
-
-        final topSong = topSongs.isNotEmpty ? topSongs.first : null;
-        final topArtist = topArtists.isNotEmpty ? topArtists.first : null;
-
-        return SettingsSection(
-          title: 'Listening snapshot',
-          tiles: [
-            SettingsTile(
-              icon: Icons.schedule_rounded,
-              title: 'Total Playtime',
-              subtitle: _formatDurationShort(totals.totalTimeStreamed),
-            ),
-            SettingsTile(
-              icon: Icons.music_note_rounded,
-              title: 'Songs Played',
-              subtitle: totals.totalSongsPlayed.toString(),
-            ),
-            SettingsTile(
-              icon: Icons.trending_up_rounded,
-              title: 'Avg Daily Listening',
-              subtitle: _formatDurationShort(avg.perActiveDay),
-            ),
-            SettingsTile(
-              icon: Icons.person_rounded,
-              title: 'Top Artist',
-              subtitle: topArtist == null
-                  ? 'No listening data yet'
-                  : '${topArtist.artistName} - ${topArtist.formattedTime}',
-            ),
-            SettingsTile(
-              icon: Icons.audiotrack_rounded,
-              title: 'Top Song',
-              subtitle: topSong == null
-                  ? 'No listening data yet'
-                  : '${topSong.songTitle ?? 'Unknown Song'} - ${topSong.formattedTime}',
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildQuickActionsSection() {
-    return SettingsSection(
-      title: 'Quick actions',
-      tiles: [
-        SettingsTile(
-          icon: Icons.palette_rounded,
-          title: 'Appearance',
-          subtitle: 'Customize app colors and theme',
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (context) => const AppearanceSettingsScreen(),
-            ),
-          ),
-        ),
-        SettingsTile(
-          icon: Icons.bar_chart_rounded,
-          title: 'Listening Stats',
-          subtitle: 'Open full listening insights',
-          onTap: () => Navigator.of(context).pushNamed('/stats'),
-        ),
-        SettingsTile(
-          icon: Icons.explore_rounded,
-          title: 'Discover Music',
-          subtitle: 'Find music based on your Ariami listening',
-          onTap: () => Navigator.of(context).pushNamed('/discover'),
-        ),
-        SettingsTile(
-          icon: Icons.cloud_done_rounded,
-          title: 'Connection Settings',
-          subtitle: 'Manage connection, account and server',
-          onTap: () => Navigator.of(context).pushNamed('/connection'),
-        ),
-        SettingsTile(
-          icon: Icons.import_export_rounded,
-          title: 'Import / Export',
-          subtitle: 'Back up or restore playlists and stats',
-          onTap: () => Navigator.of(context).pushNamed('/import-export'),
-        ),
-        SettingsTile(
-          icon: Icons.logout_rounded,
-          iconColor: const Color(0xFFFF4B4B),
-          title: _isLoggingOut ? 'Logging Out...' : 'Log Out',
-          subtitle: 'End this session on this device',
-          onTap: _isLoggingOut ? null : _handleLogout,
-        ),
-      ],
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final username =
-        (_username?.trim().isNotEmpty ?? false) ? _username! : 'Guest';
+    final username = (_username?.trim().isNotEmpty ?? false) ? _username! : 'Guest';
+    final info = _connection.serverInfo;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Profile'),
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.bold,
-          color: isDark ? Colors.white : Colors.black,
-        ),
-        centerTitle: false,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
+      appBar: settingsAppBar(
+        context,
+        'Profile',
+        chevronBack: false,
         actions: [
           IconButton(
-            icon: Icon(
-              Icons.refresh_rounded,
-              color: isDark ? Colors.white : Colors.black,
-            ),
+            icon: Icon(Icons.refresh_rounded, color: isDark ? Colors.white : Colors.black),
             onPressed: _loadProfileSnapshot,
             tooltip: 'Refresh profile',
           ),
         ],
       ),
       body: ContentWidthLimiter(
-          child: ListView(
-        padding: EdgeInsets.only(
-          bottom: getMiniPlayerScrollBottomPadding(context),
-        ),
-        children: [
-          _buildHeader(isDark: isDark, username: username),
-          if (_profileError != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Text(
-                _profileError!,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: isDark ? Colors.orange[300] : const Color(0xFFB26A00),
+        child: ListView(
+          padding: EdgeInsets.only(bottom: getMiniPlayerScrollBottomPadding(context)),
+          children: [
+            _buildHeader(username),
+            if (_profileError != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Text(
+                  _profileError!,
+                  style: TextStyle(fontSize: 13, color: isDark ? Colors.orange[300] : const Color(0xFFB26A00)),
                 ),
               ),
+            SettingsSection(
+              title: 'Profile snapshot',
+              tiles: [
+                SettingsTile(icon: Icons.account_circle_rounded, title: 'Username', subtitle: username),
+                if (_userId != null && _userId!.isNotEmpty)
+                  SettingsTile(
+                    icon: Icons.badge_rounded,
+                    title: 'User ID',
+                    subtitle: _userId!,
+                    trailing: IconButton(
+                      icon: const Icon(Icons.copy_rounded),
+                      onPressed: () => Clipboard.setData(ClipboardData(text: _userId!)),
+                      tooltip: 'Copy user ID',
+                    ),
+                  ),
+                SettingsTile(icon: Icons.smartphone_rounded, title: 'Device', subtitle: _deviceName ?? 'Mobile Device'),
+                SettingsTile(
+                  icon: _offlineEnabled
+                      ? Icons.wifi_off_rounded
+                      : (_connection.isConnected ? Icons.cloud_done_rounded : Icons.cloud_off_rounded),
+                  title: 'Connection',
+                  subtitle: _offlineEnabled
+                      ? 'Offline mode enabled'
+                      : (_connection.isConnected ? 'Connected' : 'Disconnected'),
+                ),
+                if (!_offlineEnabled && info != null)
+                  SettingsTile(
+                    icon: info.isUsingLocalNetworkRoute ? Icons.wifi_rounded : Icons.vpn_lock_rounded,
+                    title: 'Route',
+                    subtitle: info.routeLabel,
+                  ),
+              ],
             ),
-          _buildProfileSnapshotSection(),
-          _buildListeningSnapshotSection(),
-          _buildQuickActionsSection(),
-          const SizedBox(height: 24),
-        ],
-      )),
+            ListenableBuilder(
+              listenable: _stats,
+              builder: (context, _) {
+                final totals = _stats.getTotalStats();
+                final avg = _stats.getAverageDailyTime();
+                final topSong = _stats.getTopSongs(limit: 1).firstOrNull;
+                final topArtist = _stats.getTopArtists(limit: 1).firstOrNull;
+                return SettingsSection(
+                  title: 'Listening snapshot',
+                  tiles: [
+                    SettingsTile(
+                      icon: Icons.schedule_rounded,
+                      title: 'Total Playtime',
+                      subtitle: _formatDuration(totals.totalTimeStreamed),
+                    ),
+                    SettingsTile(
+                      icon: Icons.music_note_rounded,
+                      title: 'Songs Played',
+                      subtitle: '${totals.totalSongsPlayed}',
+                    ),
+                    SettingsTile(
+                      icon: Icons.trending_up_rounded,
+                      title: 'Avg Daily Listening',
+                      subtitle: _formatDuration(avg.perActiveDay),
+                    ),
+                    SettingsTile(
+                      icon: Icons.person_rounded,
+                      title: 'Top Artist',
+                      subtitle: topArtist == null
+                          ? 'No listening data yet'
+                          : '${topArtist.artistName} - ${topArtist.formattedTime}',
+                    ),
+                    SettingsTile(
+                      icon: Icons.audiotrack_rounded,
+                      title: 'Top Song',
+                      subtitle: topSong == null
+                          ? 'No listening data yet'
+                          : '${topSong.songTitle ?? 'Unknown Song'} - ${topSong.formattedTime}',
+                    ),
+                  ],
+                );
+              },
+            ),
+            SettingsSection(
+              title: 'Quick actions',
+              tiles: [
+                SettingsTile(
+                  icon: Icons.palette_rounded,
+                  title: 'Appearance',
+                  subtitle: 'Customize app colors and theme',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AppearanceSettingsScreen()),
+                  ),
+                ),
+                SettingsTile(
+                  icon: Icons.bar_chart_rounded,
+                  title: 'Listening Stats',
+                  subtitle: 'Open full listening insights',
+                  onTap: () => Navigator.of(context).pushNamed('/stats'),
+                ),
+                SettingsTile(
+                  icon: Icons.explore_rounded,
+                  title: 'Discover Music',
+                  subtitle: 'Find music based on your Ariami listening',
+                  onTap: () => Navigator.of(context).pushNamed('/discover'),
+                ),
+                SettingsTile(
+                  icon: Icons.cloud_done_rounded,
+                  title: 'Connection Settings',
+                  subtitle: 'Manage connection, account and server',
+                  onTap: () => Navigator.of(context).pushNamed('/connection'),
+                ),
+                SettingsTile(
+                  icon: Icons.import_export_rounded,
+                  title: 'Import / Export',
+                  subtitle: 'Back up or restore playlists and stats',
+                  onTap: () => Navigator.of(context).pushNamed('/import-export'),
+                ),
+                SettingsTile(
+                  icon: Icons.logout_rounded,
+                  iconColor: const Color(0xFFFF4B4B),
+                  title: _loggingOut ? 'Logging Out...' : 'Log Out',
+                  subtitle: 'End this session on this device',
+                  onTap: _loggingOut ? null : _handleLogout,
+                ),
+              ],
+            ),
+            const SizedBox(height: 24),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -1,33 +1,23 @@
 import 'dart:async';
 import 'package:ariami_core/services/search/search.dart';
 import 'package:flutter/material.dart';
-import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../models/api_models.dart';
 import '../../services/api/connection_service.dart';
 import '../../services/playlist_service.dart';
 import '../../widgets/common/cached_artwork.dart';
+import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../widgets/common/song_artwork.dart';
 import 'create_playlist_screen.dart';
+import 'utils/playlist_helpers.dart';
+import 'widgets/album_art_with_badge.dart';
 import 'widgets/playlist_cover_art.dart';
 
-/// Screen for adding songs to a playlist
-/// Can be used in two modes:
-/// 1. Add a single song to playlists (songId provided)
-/// 2. Browse and add songs to a specific playlist (playlistId provided)
+typedef _SongEntry = ({String id, String? albumId, String? title, String? artist, int? duration});
+
 class AddToPlaylistScreen extends StatefulWidget {
-  final String? songId;
-
-  final String? playlistId;
-
-  final String? playlistName;
-
+  final String? songId, playlistId, playlistName;
   final List<SongModel>? availableSongs;
-
-  /// Optional override for screens that use this picker with non-local playlists.
-  final Future<void> Function(SongModel song)? onAddSong;
-
-  /// Optional override for removing a song, for screens that use this picker with non-local playlists.
-  final Future<void> Function(SongModel song)? onRemoveSong;
+  final Future<void> Function(SongModel song)? onAddSong, onRemoveSong;
 
   const AddToPlaylistScreen({
     super.key,
@@ -47,20 +37,15 @@ class AddToPlaylistScreen extends StatefulWidget {
     String? artist,
     int? duration,
   }) {
-    final hasMeta = (title != null && title.isNotEmpty) ||
-        (artist != null && artist.isNotEmpty);
-    final subtitle = hasMeta
-        ? [
-            if (title != null && title.isNotEmpty) '"$title"',
-            if (artist != null && artist.isNotEmpty) artist,
-          ].join(' • ')
-        : null;
-
+    final parts = [
+      if (title != null && title.isNotEmpty) '"$title"',
+      if (artist != null && artist.isNotEmpty) artist,
+    ];
     return showAriamiSheet<void>(
       context: context,
       header: AriamiSheetHeader(
         title: 'Add to Playlist',
-        subtitle: subtitle,
+        subtitle: parts.isEmpty ? null : parts.join(' • '),
         leading: SongArtwork(
           song: SongModel(
             id: songId,
@@ -71,504 +56,293 @@ class AddToPlaylistScreen extends StatefulWidget {
           ),
         ),
       ),
-      child: _AddSongsToPlaylistsSheet(
-        songs: [
-          PlaylistSongEntry(
-            id: songId,
-            albumId: albumId,
-            title: title,
-            artist: artist,
-            duration: duration,
-          ),
-        ],
-      ),
+      child: _AddSongsToPlaylistsSheet(songs: [
+        (id: songId, albumId: albumId, title: title, artist: artist, duration: duration),
+      ]),
     );
   }
 
-  static Future<void> showForSongs(
-    BuildContext context,
-    List<SongModel> songs,
-  ) {
-    return showAriamiSheet<void>(
-      context: context,
-      header: AriamiSheetHeader(
-        title: 'Add to Playlist',
-        subtitle: '${songs.length} song${songs.length == 1 ? '' : 's'}',
-      ),
-      child: _AddSongsToPlaylistsSheet(
-        songs: songs.map(PlaylistSongEntry.fromSong).toList(),
-      ),
-    );
-  }
+  static Future<void> showForSongs(BuildContext context, List<SongModel> songs) =>
+      showAriamiSheet<void>(
+        context: context,
+        header: AriamiSheetHeader(title: 'Add to Playlist', subtitle: songCountLabel(songs.length)),
+        child: _AddSongsToPlaylistsSheet(songs: [
+          for (final s in songs)
+            (id: s.id, albumId: s.albumId, title: s.title, artist: s.artist, duration: s.duration),
+        ]),
+      );
 
   @override
   State<AddToPlaylistScreen> createState() => _AddToPlaylistScreenState();
 }
 
-class _AddToPlaylistScreenState extends State<AddToPlaylistScreen> {
-  final PlaylistService _playlistService = PlaylistService();
-  final Set<String> _addedSongIds = {};
+enum _TogglePhase { transitioning, added }
 
-  // Track song states: 'transitioning' or 'added'
-  final Map<String, String> _songStates = {};
-  final Map<String, Timer> _transitionTimers = {};
-
-  final TextEditingController _searchController = TextEditingController();
-  List<SongModel> _filteredSongs = [];
-  String _searchQuery = '';
+abstract class _PlaylistToggleState<T extends StatefulWidget> extends State<T> {
+  final playlistService = PlaylistService();
+  final _phases = <String, _TogglePhase>{};
+  final _timers = <String, Timer>{};
 
   @override
   void initState() {
     super.initState();
-    _playlistService.loadPlaylists();
-    _playlistService.addListener(_onPlaylistsChanged);
-    _filteredSongs = widget.availableSongs ?? [];
-    _searchController.addListener(_onSearchChanged);
+    playlistService
+      ..loadPlaylists()
+      ..addListener(_refresh);
   }
 
   @override
   void dispose() {
-    _searchController.removeListener(_onSearchChanged);
-    _searchController.dispose();
-    _playlistService.removeListener(_onPlaylistsChanged);
-    for (var timer in _transitionTimers.values) {
-      timer.cancel();
+    playlistService.removeListener(_refresh);
+    for (final t in _timers.values) {
+      t.cancel();
     }
-    _transitionTimers.clear();
+    _timers.clear();
+    super.dispose();
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  void markAdded(String id) {
+    _phases[id] = _TogglePhase.transitioning;
+    _timers[id]?.cancel();
+    _timers[id] = Timer(const Duration(seconds: 1), () {
+      _phases[id] = _TogglePhase.added;
+      _refresh();
+    });
+    _refresh();
+  }
+
+  void clearToggle(String id) {
+    _timers.remove(id)?.cancel();
+    _phases.remove(id);
+    _refresh();
+  }
+
+  ({Widget trailing, VoidCallback? onTap}) toggleControls({
+    required String id,
+    required bool isAdded,
+    required VoidCallback onAdd,
+    required VoidCallback onRemove,
+    bool addAsButton = false,
+  }) =>
+      switch (_phases[id]) {
+        _TogglePhase.transitioning => (trailing: const Icon(Icons.check, color: Colors.green), onTap: null),
+        _TogglePhase.added || null when isAdded => (
+            trailing: IconButton(icon: const Icon(Icons.remove, color: Colors.red), onPressed: onRemove),
+            onTap: onRemove,
+          ),
+        _ => (
+            trailing: addAsButton ? IconButton(icon: const Icon(Icons.add), onPressed: onAdd) : const Icon(Icons.add),
+            onTap: onAdd,
+          ),
+      };
+}
+
+Widget _emptyNotice(IconData icon, String title, {double size = 48, String? subtitle, EdgeInsetsGeometry? padding}) {
+  final child = Column(
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      Icon(icon, size: size, color: Colors.grey[400]),
+      SizedBox(height: subtitle == null ? 8 : 16),
+      Text(title, style: TextStyle(color: Colors.grey[600])),
+      if (subtitle != null) ...[
+        const SizedBox(height: 8),
+        Text(subtitle, style: TextStyle(color: Colors.grey[500], fontSize: 12)),
+      ],
+    ],
+  );
+  return padding != null ? Padding(padding: padding, child: child) : Center(child: child);
+}
+
+class _AddToPlaylistScreenState extends _PlaylistToggleState<AddToPlaylistScreen> {
+  final _addedSongIds = <String>{};
+  final _searchCtrl = TextEditingController();
+  late List<SongModel> _filtered = widget.availableSongs ?? [];
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _searchCtrl.addListener(_onSearchChanged);
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl
+      ..removeListener(_onSearchChanged)
+      ..dispose();
     super.dispose();
   }
 
   void _onSearchChanged() {
-    final query = _searchController.text.trim().toLowerCase();
-    if (query.isEmpty) {
-      setState(() {
-        _filteredSongs = widget.availableSongs ?? [];
-        _searchQuery = '';
-      });
-      return;
-    }
-
-    // Shared core engine: same normalization/ranking as the main search
-    // screen (title + artist fields only — this picker has no album data).
-    final parsed = SearchQuery.parse(query);
-    final ranked = LibrarySearchEngine.rank(
-      parsed,
-      widget.availableSongs ?? const <SongModel>[],
-      (song) => [
-        SearchField(song.title, isPrimary: true),
-        SearchField(song.artist),
-      ],
-    );
-
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final songs = widget.availableSongs ?? const <SongModel>[];
     setState(() {
-      _filteredSongs = ranked;
-      _searchQuery = query;
+      _query = q;
+      _filtered = q.isEmpty
+          ? songs
+          : LibrarySearchEngine.rank(
+              SearchQuery.parse(q),
+              songs,
+              (s) => [SearchField(s.title, isPrimary: true), SearchField(s.artist)],
+            );
     });
   }
 
-  void _clearSearch() {
-    _searchController.clear();
+  Future<void> _toggleSong(SongModel s, {required bool add}) async {
+    if (!add) clearToggle(s.id);
+    final override = add ? widget.onAddSong : widget.onRemoveSong;
+    if (override != null) {
+      await override(s);
+    } else if (widget.playlistId != null) {
+      await (add
+          ? playlistService.addSongToPlaylist(
+              playlistId: widget.playlistId!,
+              songId: s.id,
+              albumId: s.albumId,
+              title: s.title,
+              artist: s.artist,
+              duration: s.duration,
+            )
+          : playlistService.removeSongFromPlaylist(playlistId: widget.playlistId!, songId: s.id));
+    } else {
+      return;
+    }
+    if (!mounted) return;
+    if (add) {
+      _addedSongIds.add(s.id);
+      markAdded(s.id);
+    } else {
+      setState(() => _addedSongIds.remove(s.id));
+    }
   }
 
-  void _onPlaylistsChanged() {
-    setState(() {});
-  }
+  Widget _buildSearchBar(ColorScheme cs) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Container(
+          height: 44,
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: cs.outline.withValues(alpha: 0.1)),
+          ),
+          child: Center(
+            child: TextField(
+              controller: _searchCtrl,
+              textAlignVertical: TextAlignVertical.center,
+              style: TextStyle(color: cs.onSurface),
+              decoration: InputDecoration(
+                hintText: 'Search songs...',
+                hintStyle: TextStyle(color: cs.onSurfaceVariant.withValues(alpha: 0.7)),
+                prefixIcon: Icon(Icons.search_rounded, color: cs.onSurfaceVariant),
+                suffixIcon: _searchCtrl.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear_rounded),
+                        onPressed: _searchCtrl.clear,
+                        color: cs.onSurfaceVariant,
+                      )
+                    : null,
+                border: InputBorder.none,
+                isCollapsed: true,
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final hasNoSongs =
-        widget.availableSongs == null || widget.availableSongs!.isEmpty;
-
+    final baseUrl = ConnectionService().apiClient?.baseUrl;
     return Scaffold(
-      appBar: AppBar(
-        title: Text('Add to ${widget.playlistName ?? 'Playlist'}'),
-      ),
-      body: hasNoSongs
-          ? _buildNoSongsAvailable()
+      appBar: AppBar(title: Text('Add to ${widget.playlistName ?? 'Playlist'}')),
+      body: (widget.availableSongs?.isEmpty ?? true)
+          ? _emptyNotice(
+              Icons.music_off,
+              'No songs available to add',
+              size: 64,
+              subtitle: 'Connect to server to browse songs',
+            )
           : Column(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: Container(
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surfaceContainerHighest
-                          .withValues(alpha: 0.5),
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(
-                        color: theme.colorScheme.outline.withValues(alpha: 0.1),
-                      ),
-                    ),
-                    child: Center(
-                      child: TextField(
-                        controller: _searchController,
-                        autofocus: false,
-                        textAlignVertical: TextAlignVertical.center,
-                        style: TextStyle(color: theme.colorScheme.onSurface),
-                        decoration: InputDecoration(
-                          hintText: 'Search songs...',
-                          hintStyle: TextStyle(
-                            color: theme.colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.7),
-                          ),
-                          prefixIcon: Icon(
-                            Icons.search_rounded,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                          suffixIcon: _searchController.text.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear_rounded),
-                                  onPressed: _clearSearch,
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                )
-                              : null,
-                          border: InputBorder.none,
-                          isCollapsed: true,
-                          contentPadding:
-                              const EdgeInsets.symmetric(vertical: 0),
+                _buildSearchBar(Theme.of(context).colorScheme),
+                Expanded(
+                  child: _filtered.isEmpty && _query.isNotEmpty
+                      ? _emptyNotice(Icons.search_off, 'No songs match "$_query"')
+                      : ListView.builder(
+                          padding: EdgeInsets.only(bottom: getMiniPlayerScrollBottomPadding(context)),
+                          itemCount: _filtered.length,
+                          itemBuilder: (_, i) {
+                            final s = _filtered[i];
+                            final ctrl = toggleControls(
+                              id: s.id,
+                              isAdded: _addedSongIds.contains(s.id),
+                              onAdd: () => _toggleSong(s, add: true),
+                              onRemove: () => _toggleSong(s, add: false),
+                              addAsButton: true,
+                            );
+                            return ListTile(
+                              leading: buildSongThumbnail(s, baseUrl, sizeHint: ArtworkSizeHint.thumbnail),
+                              title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                              subtitle: Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+                              trailing: ctrl.trailing,
+                              onTap: ctrl.onTap,
+                            );
+                          },
                         ),
-                      ),
-                    ),
-                  ),
                 ),
-                Expanded(child: _buildSongsList()),
               ],
             ),
     );
   }
-
-  Widget _buildNoSongsAvailable() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.music_off, size: 64, color: Colors.grey[400]),
-          const SizedBox(height: 16),
-          Text(
-            'No songs available to add',
-            style: TextStyle(color: Colors.grey[600]),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Connect to server to browse songs',
-            style: TextStyle(color: Colors.grey[500], fontSize: 12),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSongsList() {
-    if (_filteredSongs.isEmpty && _searchQuery.isNotEmpty) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.search_off, size: 48, color: Colors.grey[400]),
-            const SizedBox(height: 16),
-            Text(
-              'No songs match "$_searchQuery"',
-              style: TextStyle(color: Colors.grey[600]),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return ListView.builder(
-      padding: EdgeInsets.only(
-        bottom: getMiniPlayerScrollBottomPadding(context),
-      ),
-      itemCount: _filteredSongs.length,
-      itemBuilder: (context, index) {
-        final song = _filteredSongs[index];
-        final songState = _songStates[song.id];
-        final isAdded = _addedSongIds.contains(song.id);
-
-        Widget trailing;
-        VoidCallback? onTap;
-
-        if (songState == 'transitioning') {
-          trailing = const Icon(Icons.check, color: Colors.green);
-          onTap = null;
-        } else if (songState == 'added' || isAdded) {
-          trailing = IconButton(
-            icon: const Icon(Icons.remove, color: Colors.red),
-            onPressed: () => _removeSongFromPlaylist(song),
-          );
-          onTap = () => _removeSongFromPlaylist(song);
-        } else {
-          trailing = IconButton(
-            icon: const Icon(Icons.add),
-            onPressed: () => _addSongToPlaylist(song),
-          );
-          onTap = () => _addSongToPlaylist(song);
-        }
-
-        return ListTile(
-          leading: _buildAlbumArt(song),
-          title: Text(
-            song.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text(
-            song.artist,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          trailing: trailing,
-          onTap: onTap,
-        );
-      },
-    );
-  }
-
-  Widget _buildAlbumArt(SongModel song) {
-    final connectionService = ConnectionService();
-
-    String? artworkUrl;
-    String cacheId;
-
-    if (song.albumId != null) {
-      artworkUrl = connectionService.apiClient != null
-          ? '${connectionService.apiClient!.baseUrl}/artwork/${song.albumId}'
-          : null;
-      cacheId = song.albumId!;
-    } else {
-      artworkUrl = connectionService.apiClient != null
-          ? '${connectionService.apiClient!.baseUrl}/song-artwork/${song.id}'
-          : null;
-      cacheId = 'song_${song.id}';
-    }
-
-    return CachedArtwork(
-      albumId: cacheId, // Used as cache key
-      artworkUrl: artworkUrl,
-      width: 48,
-      height: 48,
-      fit: BoxFit.cover,
-      borderRadius: BorderRadius.circular(4),
-      fallback: _buildPlaceholder(),
-      fallbackIcon: Icons.music_note,
-      fallbackIconSize: 24,
-      sizeHint: ArtworkSizeHint.thumbnail,
-    );
-  }
-
-  Widget _buildPlaceholder() {
-    return Container(
-      width: 48,
-      height: 48,
-      decoration: BoxDecoration(
-        color: Colors.grey[200],
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: const Icon(Icons.music_note, color: Colors.grey),
-    );
-  }
-
-  Future<void> _addSongToPlaylist(SongModel song) async {
-    if (widget.onAddSong != null) {
-      await widget.onAddSong!(song);
-    } else {
-      if (widget.playlistId == null) return;
-
-      await _playlistService.addSongToPlaylist(
-        playlistId: widget.playlistId!,
-        songId: song.id,
-        albumId: song.albumId,
-        title: song.title,
-        artist: song.artist,
-        duration: song.duration,
-      );
-    }
-
-    if (mounted) {
-      setState(() {
-        _addedSongIds.add(song.id);
-        _songStates[song.id] = 'transitioning';
-      });
-
-      _transitionTimers[song.id]?.cancel();
-
-      // Start 1-second timer to show minus button
-      _transitionTimers[song.id] = Timer(const Duration(seconds: 1), () {
-        if (mounted) {
-          setState(() {
-            _songStates[song.id] = 'added';
-          });
-        }
-      });
-    }
-  }
-
-  Future<void> _removeSongFromPlaylist(SongModel song) async {
-    _transitionTimers[song.id]?.cancel();
-    _transitionTimers.remove(song.id);
-
-    if (widget.onRemoveSong != null) {
-      await widget.onRemoveSong!(song);
-    } else {
-      if (widget.playlistId == null) return;
-
-      await _playlistService.removeSongFromPlaylist(
-        playlistId: widget.playlistId!,
-        songId: song.id,
-      );
-    }
-
-    if (mounted) {
-      setState(() {
-        _addedSongIds.remove(song.id);
-        _songStates.remove(song.id);
-      });
-    }
-  }
 }
 
-/// A song being added to playlists, with the metadata playlists cache for it.
-class PlaylistSongEntry {
-  const PlaylistSongEntry({
-    required this.id,
-    this.albumId,
-    this.title,
-    this.artist,
-    this.duration,
-  });
-
-  factory PlaylistSongEntry.fromSong(SongModel song) => PlaylistSongEntry(
-        id: song.id,
-        albumId: song.albumId,
-        title: song.title,
-        artist: song.artist,
-        duration: song.duration,
-      );
-
-  final String id;
-  final String? albumId;
-  final String? title;
-  final String? artist;
-  final int? duration;
-}
-
-/// Bottom sheet body for adding one or more songs to one or more playlists.
-///
-/// Rendered as the `child` of [showAriamiSheet], which provides the rounded
-/// corners, drag handle, and mini-player-aware bottom padding.
 class _AddSongsToPlaylistsSheet extends StatefulWidget {
-  final List<PlaylistSongEntry> songs;
-
+  final List<_SongEntry> songs;
   const _AddSongsToPlaylistsSheet({required this.songs});
 
   @override
-  State<_AddSongsToPlaylistsSheet> createState() =>
-      _AddSongsToPlaylistsSheetState();
+  State<_AddSongsToPlaylistsSheet> createState() => _AddSongsToPlaylistsSheetState();
 }
 
-class _AddSongsToPlaylistsSheetState extends State<_AddSongsToPlaylistsSheet> {
-  final PlaylistService _playlistService = PlaylistService();
-
-  // Track playlist states: 'transitioning' or 'added'
-  final Map<String, String> _playlistStates = {};
-  final Map<String, Timer> _transitionTimers = {};
-
-  @override
-  void initState() {
-    super.initState();
-    _playlistService.loadPlaylists();
-    _playlistService.addListener(_onPlaylistsChanged);
-  }
-
-  @override
-  void dispose() {
-    _playlistService.removeListener(_onPlaylistsChanged);
-    for (var timer in _transitionTimers.values) {
-      timer.cancel();
-    }
-    _transitionTimers.clear();
-    super.dispose();
-  }
-
-  void _onPlaylistsChanged() {
-    setState(() {});
-  }
-
-  /// Adds every song not already in [playlist]; returns how many were added.
-  Future<int> _addMissingSongs(PlaylistModel playlist) async {
+class _AddSongsToPlaylistsSheetState extends _PlaylistToggleState<_AddSongsToPlaylistsSheet> {
+  Future<int> _addMissing(PlaylistModel p) async {
     var added = 0;
-    for (final song in widget.songs) {
-      if (playlist.songIds.contains(song.id)) continue;
-      await _playlistService.addSongToPlaylist(
-        playlistId: playlist.id,
-        songId: song.id,
-        albumId: song.albumId,
-        title: song.title,
-        artist: song.artist,
-        duration: song.duration,
+    for (final s in widget.songs) {
+      if (p.songIds.contains(s.id)) continue;
+      await playlistService.addSongToPlaylist(
+        playlistId: p.id,
+        songId: s.id,
+        albumId: s.albumId,
+        title: s.title,
+        artist: s.artist,
+        duration: s.duration,
       );
       added++;
     }
     return added;
   }
 
-  Future<void> _createNewPlaylist() async {
-    final playlist = await CreatePlaylistScreen.show(context);
-    if (playlist != null && mounted) {
-      await _addMissingSongs(playlist);
-      if (mounted) {
-        Navigator.pop(context);
-      }
-    }
+  Future<void> _createNew() async {
+    final p = await CreatePlaylistScreen.show(context);
+    if (p == null || !mounted) return;
+    await _addMissing(p);
+    if (mounted) Navigator.pop(context);
   }
 
-  Future<void> _addToPlaylist(PlaylistModel playlist) async {
-    final added = await _addMissingSongs(playlist);
-    if (added == 0) {
-      return;
-    }
-
-    if (mounted) {
-      setState(() {
-        _playlistStates[playlist.id] = 'transitioning';
-      });
-
-      _transitionTimers[playlist.id]?.cancel();
-
-      // Start 1-second timer to show minus button
-      _transitionTimers[playlist.id] = Timer(const Duration(seconds: 1), () {
-        if (mounted) {
-          setState(() {
-            _playlistStates[playlist.id] = 'added';
-          });
-        }
-      });
-    }
-  }
-
-  Future<void> _removeFromPlaylist(PlaylistModel playlist) async {
-    _transitionTimers[playlist.id]?.cancel();
-    _transitionTimers.remove(playlist.id);
-
-    for (final song in widget.songs) {
-      await _playlistService.removeSongFromPlaylist(
-        playlistId: playlist.id,
-        songId: song.id,
-      );
-    }
-
-    if (mounted) {
-      setState(() {
-        _playlistStates.remove(playlist.id);
-      });
+  Future<void> _removeFrom(PlaylistModel p) async {
+    clearToggle(p.id);
+    for (final s in widget.songs) {
+      await playlistService.removeSongFromPlaylist(playlistId: p.id, songId: s.id);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final playlists = _playlistService.playlists;
-
+    final playlists = playlistService.playlists;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -577,67 +351,35 @@ class _AddSongsToPlaylistsSheetState extends State<_AddSongsToPlaylistsSheet> {
           leading: Container(
             width: 48,
             height: 48,
-            decoration: BoxDecoration(
-              color: Colors.grey[200],
-              borderRadius: BorderRadius.circular(4),
-            ),
+            decoration: BoxDecoration(color: Colors.grey[200], borderRadius: BorderRadius.circular(4)),
             child: const Icon(Icons.add, color: Colors.grey),
           ),
           title: const Text('Create New Playlist'),
-          onTap: _createNewPlaylist,
+          onTap: _createNew,
         ),
         const Divider(height: 1),
         if (playlists.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 32),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.queue_music, size: 48, color: Colors.grey[400]),
-                const SizedBox(height: 8),
-                Text(
-                  'No playlists yet',
-                  style: TextStyle(color: Colors.grey[600]),
-                ),
-              ],
-            ),
-          )
+          _emptyNotice(Icons.queue_music, 'No playlists yet', padding: const EdgeInsets.symmetric(vertical: 32))
         else
-          for (final playlist in playlists) _buildPlaylistTile(playlist),
+          for (final p in playlists)
+            () {
+              final ctrl = toggleControls(
+                id: p.id,
+                isAdded: widget.songs.every((s) => p.songIds.contains(s.id)),
+                onAdd: () async {
+                  if (await _addMissing(p) > 0 && mounted) markAdded(p.id);
+                },
+                onRemove: () => _removeFrom(p),
+              );
+              return ListTile(
+                leading: PlaylistCoverArt(playlist: p),
+                title: Text(p.name),
+                subtitle: Text(songCountLabel(p.songCount)),
+                trailing: ctrl.trailing,
+                onTap: ctrl.onTap,
+              );
+            }(),
       ],
-    );
-  }
-
-  Widget _buildPlaylistTile(PlaylistModel playlist) {
-    final isInPlaylist =
-        widget.songs.every((song) => playlist.songIds.contains(song.id));
-    final playlistState = _playlistStates[playlist.id];
-
-    Widget trailing;
-    VoidCallback? onTap;
-
-    if (playlistState == 'transitioning') {
-      trailing = const Icon(Icons.check, color: Colors.green);
-      onTap = null;
-    } else if (playlistState == 'added' || isInPlaylist) {
-      trailing = IconButton(
-        icon: const Icon(Icons.remove, color: Colors.red),
-        onPressed: () => _removeFromPlaylist(playlist),
-      );
-      onTap = () => _removeFromPlaylist(playlist);
-    } else {
-      trailing = const Icon(Icons.add);
-      onTap = () => _addToPlaylist(playlist);
-    }
-
-    return ListTile(
-      leading: PlaylistCoverArt(playlist: playlist),
-      title: Text(playlist.name),
-      subtitle: Text(
-        '${playlist.songCount} song${playlist.songCount != 1 ? 's' : ''}',
-      ),
-      trailing: trailing,
-      onTap: onTap,
     );
   }
 }

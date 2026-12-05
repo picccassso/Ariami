@@ -7,16 +7,16 @@ import 'package:sqflite/sqflite.dart';
 import '../models/cache_entry.dart';
 
 class CacheDatabase {
-  static const String _cacheEntriesKey = 'cache_entries';
-  static const String _sqliteMigrationKey = 'cache_entries_sqlite_migrated_v1';
-  static const String _sqliteMigrationVersionKey =
+  static const _cacheEntriesKey = 'cache_entries';
+  static const _sqliteMigrationKey = 'cache_entries_sqlite_migrated_v1';
+  static const _sqliteMigrationVersionKey =
       'cache_entries_sqlite_migration_version';
-  static const int _currentSqliteMigrationVersion = 2;
-  static const String _cacheLimitKey = 'cache_limit_mb';
-  static const String _cacheEnabledKey = 'cache_enabled';
-  static const String _databaseName = 'cache_metadata.db';
-  static const int _databaseVersion = 2;
-  static const String _entriesTable = 'cache_entries';
+  static const _currentSqliteMigrationVersion = 2;
+  static const _cacheLimitKey = 'cache_limit_mb';
+  static const _cacheEnabledKey = 'cache_enabled';
+  static const _databaseName = 'cache_metadata.db';
+  static const _databaseVersion = 2;
+  static const _entriesTable = 'cache_entries';
 
   final SharedPreferences _prefs;
   Database? _database;
@@ -24,30 +24,21 @@ class CacheDatabase {
   CacheDatabase._(this._prefs);
 
   static Future<CacheDatabase> create() async {
-    final prefs = await SharedPreferences.getInstance();
-    final database = CacheDatabase._(prefs);
+    final database = CacheDatabase._(await SharedPreferences.getInstance());
     await database._ensureDatabase();
     return database;
   }
 
   Future<Database> _ensureDatabase() async {
-    if (_database != null) {
-      return _database!;
-    }
-
-    final databasesPath = await getDatabasesPath();
-    final path = join(databasesPath, _databaseName);
-
+    if (_database != null) return _database!;
     final db = await openDatabase(
-      path,
+      join(await getDatabasesPath(), _databaseName),
       version: _databaseVersion,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
-
     await _migrateFromSharedPreferencesIfNeeded(db);
-    _database = db;
-    return db;
+    return _database = db;
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -63,10 +54,8 @@ class CacheDatabase {
         PRIMARY KEY (id, type)
       )
     ''');
-
     await db.execute(
-      'CREATE INDEX idx_cache_entries_type ON $_entriesTable(type)',
-    );
+        'CREATE INDEX idx_cache_entries_type ON $_entriesTable(type)');
     await db.execute(
       'CREATE INDEX idx_cache_entries_last_accessed ON $_entriesTable(last_accessed)',
     );
@@ -83,21 +72,11 @@ class CacheDatabase {
     final migrationVersion =
         _prefs.getInt(_sqliteMigrationVersionKey) ?? (legacyMigrated ? 1 : 0);
     final legacyJsonList = _prefs.getStringList(_cacheEntriesKey) ?? const [];
-
-    // Consider migration complete only when explicit version is current and
-    // no legacy payload remains. This keeps migration idempotent and safe
-    // across interrupted upgrades.
     if (migrationVersion >= _currentSqliteMigrationVersion &&
         legacyJsonList.isEmpty) {
       return;
     }
 
-    final beforeCount = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM $_entriesTable'),
-        ) ??
-        0;
-    var importedCount = 0;
-    var malformedCount = 0;
     if (legacyJsonList.isNotEmpty) {
       await db.transaction((txn) async {
         for (final json in legacyJsonList) {
@@ -110,19 +89,10 @@ class CacheDatabase {
               _entryToRow(entry),
               conflictAlgorithm: ConflictAlgorithm.replace,
             );
-            importedCount++;
-          } catch (_) {
-            malformedCount++;
-          }
+          } catch (_) {}
         }
       });
     }
-
-    final afterCount = Sqflite.firstIntValue(
-          await db.rawQuery('SELECT COUNT(*) FROM $_entriesTable'),
-        ) ??
-        0;
-    final skippedCount = legacyJsonList.length - importedCount - malformedCount;
 
     await _prefs.remove(_cacheEntriesKey);
     await _prefs.setBool(_sqliteMigrationKey, true);
@@ -130,68 +100,49 @@ class CacheDatabase {
       _sqliteMigrationVersionKey,
       _currentSqliteMigrationVersion,
     );
-
-    print(
-      '[CacheDatabase] Legacy cache migration complete '
-      '(legacy=${legacyJsonList.length}, '
-      'imported=$importedCount, malformed=$malformedCount, '
-      'skipped=$skippedCount, rowDelta=${afterCount - beforeCount}, '
-      'finalRows=$afterCount)',
-    );
   }
 
-  Map<String, Object?> _entryToRow(CacheEntry entry) {
-    return {
-      'id': entry.id,
-      'type': entry.type.toString(),
-      'path': entry.path,
-      'size': entry.size,
-      'last_accessed': entry.lastAccessed.toIso8601String(),
-      'created_at': entry.createdAt.toIso8601String(),
-      'etag': entry.etag,
-    };
-  }
+  Map<String, Object?> _entryToRow(CacheEntry entry) => {
+        'id': entry.id,
+        'type': entry.type.toString(),
+        'path': entry.path,
+        'size': entry.size,
+        'last_accessed': entry.lastAccessed.toIso8601String(),
+        'created_at': entry.createdAt.toIso8601String(),
+        'etag': entry.etag,
+      };
 
-  CacheEntry _entryFromRow(Map<String, Object?> row) {
-    return CacheEntry(
-      id: row['id'] as String,
-      type: _parseType(row['type'] as String),
-      path: row['path'] as String,
-      size: row['size'] as int? ?? 0,
-      lastAccessed: DateTime.parse(row['last_accessed'] as String),
-      createdAt: DateTime.parse(row['created_at'] as String),
-      etag: row['etag'] as String?,
-    );
-  }
-
-  CacheType _parseType(String typeString) {
-    return CacheType.values.firstWhere(
-      (type) => type.toString() == typeString,
-      orElse: () => CacheType.artwork,
-    );
-  }
+  CacheEntry _entryFromRow(Map<String, Object?> row) => CacheEntry(
+        id: row['id'] as String,
+        type: CacheType.values.firstWhere(
+          (t) => t.toString() == row['type'],
+          orElse: () => CacheType.artwork,
+        ),
+        path: row['path'] as String,
+        size: row['size'] as int? ?? 0,
+        lastAccessed: DateTime.parse(row['last_accessed'] as String),
+        createdAt: DateTime.parse(row['created_at'] as String),
+        etag: row['etag'] as String?,
+      );
 
   Future<List<CacheEntry>> loadCacheEntries() async {
-    final db = await _ensureDatabase();
-    final rows = await db.query(_entriesTable, orderBy: 'id ASC');
+    final rows =
+        await (await _ensureDatabase()).query(_entriesTable, orderBy: 'id ASC');
     return rows.map(_entryFromRow).toList();
   }
 
   Future<CacheEntry?> getCacheEntry(String id, CacheType type) async {
-    final db = await _ensureDatabase();
-    final rows = await db.query(
+    final rows = await (await _ensureDatabase()).query(
       _entriesTable,
       where: 'id = ? AND type = ?',
       whereArgs: [id, type.toString()],
       limit: 1,
     );
-    if (rows.isEmpty) return null;
-    return _entryFromRow(rows.first);
+    return rows.isEmpty ? null : _entryFromRow(rows.first);
   }
 
   Future<void> upsertCacheEntry(CacheEntry entry) async {
-    final db = await _ensureDatabase();
-    await db.insert(
+    await (await _ensureDatabase()).insert(
       _entriesTable,
       _entryToRow(entry),
       conflictAlgorithm: ConflictAlgorithm.replace,
@@ -199,8 +150,7 @@ class CacheDatabase {
   }
 
   Future<void> removeCacheEntry(String id, CacheType type) async {
-    final db = await _ensureDatabase();
-    await db.delete(
+    await (await _ensureDatabase()).delete(
       _entriesTable,
       where: 'id = ? AND type = ?',
       whereArgs: [id, type.toString()],
@@ -208,8 +158,7 @@ class CacheDatabase {
   }
 
   Future<void> touchCacheEntry(String id, CacheType type) async {
-    final db = await _ensureDatabase();
-    await db.update(
+    await (await _ensureDatabase()).update(
       _entriesTable,
       {'last_accessed': DateTime.now().toIso8601String()},
       where: 'id = ? AND type = ?',
@@ -218,8 +167,7 @@ class CacheDatabase {
   }
 
   Future<List<CacheEntry>> getEntriesByType(CacheType type) async {
-    final db = await _ensureDatabase();
-    final rows = await db.query(
+    final rows = await (await _ensureDatabase()).query(
       _entriesTable,
       where: 'type = ?',
       whereArgs: [type.toString()],
@@ -229,91 +177,49 @@ class CacheDatabase {
   }
 
   Future<void> clearAllCacheEntries() async {
-    final db = await _ensureDatabase();
-    await db.delete(_entriesTable);
+    await (await _ensureDatabase()).delete(_entriesTable);
     await _prefs.remove(_cacheEntriesKey);
   }
 
   Future<void> clearEntriesByType(CacheType type) async {
-    final db = await _ensureDatabase();
-    await db.delete(
+    await (await _ensureDatabase()).delete(
       _entriesTable,
       where: 'type = ?',
       whereArgs: [type.toString()],
     );
   }
 
-  Future<int> getTotalCacheSize() async {
+  Future<int> _aggregate(String expr, {CacheType? type}) async {
     final db = await _ensureDatabase();
-    final rows = await db
-        .rawQuery('SELECT COALESCE(SUM(size), 0) AS total FROM $_entriesTable');
-    return (rows.first['total'] as int?) ?? 0;
-  }
-
-  Future<int> getCacheSizeByType(CacheType type) async {
-    final db = await _ensureDatabase();
+    final where = type != null ? ' WHERE type = ?' : '';
     final rows = await db.rawQuery(
-      'SELECT COALESCE(SUM(size), 0) AS total FROM $_entriesTable WHERE type = ?',
-      [type.toString()],
+      'SELECT $expr AS value FROM $_entriesTable$where',
+      type != null ? [type.toString()] : null,
     );
-    return (rows.first['total'] as int?) ?? 0;
+    return (rows.first['value'] as int?) ?? 0;
   }
 
-  Future<double> getTotalCacheSizeMB() async {
-    final bytes = await getTotalCacheSize();
-    return bytes / (1024 * 1024);
-  }
+  Future<int> getTotalCacheSize() => _aggregate('COALESCE(SUM(size), 0)');
+  Future<int> getCacheSizeByType(CacheType type) =>
+      _aggregate('COALESCE(SUM(size), 0)', type: type);
+  Future<double> getTotalCacheSizeMB() async =>
+      (await getTotalCacheSize()) / (1024 * 1024);
+  Future<int> getCacheCount() => _aggregate('COUNT(*)');
+  Future<int> getCacheCountByType(CacheType type) =>
+      _aggregate('COUNT(*)', type: type);
 
-  Future<int> getCacheCount() async {
-    final db = await _ensureDatabase();
-    final rows =
-        await db.rawQuery('SELECT COUNT(*) AS count FROM $_entriesTable');
-    return (rows.first['count'] as int?) ?? 0;
-  }
+  Future<void> setCacheLimit(int limitMB) =>
+      _prefs.setInt(_cacheLimitKey, limitMB);
+  int getCacheLimit() => _prefs.getInt(_cacheLimitKey) ?? 500;
+  int getCacheLimitBytes() => getCacheLimit() * 1024 * 1024;
+  Future<void> setCacheEnabled(bool enabled) =>
+      _prefs.setBool(_cacheEnabledKey, enabled);
+  bool isCacheEnabled() => _prefs.getBool(_cacheEnabledKey) ?? true;
+  Future<bool> isCached(String id, CacheType type) async =>
+      await getCacheEntry(id, type) != null;
 
-  Future<int> getCacheCountByType(CacheType type) async {
-    final db = await _ensureDatabase();
-    final rows = await db.rawQuery(
-      'SELECT COUNT(*) AS count FROM $_entriesTable WHERE type = ?',
-      [type.toString()],
-    );
-    return (rows.first['count'] as int?) ?? 0;
-  }
-
-  /// Set cache limit in MB (default 500MB)
-  Future<void> setCacheLimit(int limitMB) async {
-    await _prefs.setInt(_cacheLimitKey, limitMB);
-  }
-
-  int getCacheLimit() {
-    return _prefs.getInt(_cacheLimitKey) ?? 500; // Default 500MB
-  }
-
-  int getCacheLimitBytes() {
-    return getCacheLimit() * 1024 * 1024;
-  }
-
-  Future<void> setCacheEnabled(bool enabled) async {
-    await _prefs.setBool(_cacheEnabledKey, enabled);
-  }
-
-  bool isCacheEnabled() {
-    return _prefs.getBool(_cacheEnabledKey) ?? true; // Default enabled
-  }
-
-  Future<bool> isCached(String id, CacheType type) async {
-    final entry = await getCacheEntry(id, type);
-    return entry != null;
-  }
-
-  /// Close the underlying database connection.
-  ///
-  /// Primarily used by tests so temporary directories can be cleaned up
-  /// deterministically between runs.
   Future<void> close() async {
-    final db = _database;
-    if (db == null) return;
-    await db.close();
+    await _database?.close();
     _database = null;
   }
 }

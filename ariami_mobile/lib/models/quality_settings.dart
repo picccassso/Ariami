@@ -1,87 +1,50 @@
 enum StreamingQuality {
-  /// Original file quality (no transcoding)
   high,
-
-  /// 128 kbps AAC
   medium,
-
-  /// 64 kbps AAC
   low;
 
   String toApiParam() => name;
 
-  static StreamingQuality fromString(String? value) {
-    switch (value?.toLowerCase()) {
-      case 'low':
-        return StreamingQuality.low;
-      case 'medium':
-        return StreamingQuality.medium;
-      case 'high':
-      default:
-        return StreamingQuality.high;
-    }
-  }
+  static StreamingQuality fromString(String? value) =>
+      switch (value?.toLowerCase()) {
+        'low' => StreamingQuality.low,
+        'medium' => StreamingQuality.medium,
+        _ => StreamingQuality.high,
+      };
 
-  String get displayName {
-    switch (this) {
-      case StreamingQuality.high:
-        return 'High (Original)';
-      case StreamingQuality.medium:
-        return 'Medium (128 kbps)';
-      case StreamingQuality.low:
-        return 'Low (64 kbps)';
-    }
-  }
+  String get displayName => switch (this) {
+        StreamingQuality.high => 'High (Original)',
+        StreamingQuality.medium => 'Medium (128 kbps)',
+        StreamingQuality.low => 'Low (64 kbps)',
+      };
 
-  String get description {
-    switch (this) {
-      case StreamingQuality.high:
-        return 'Best quality, uses more data';
-      case StreamingQuality.medium:
-        return 'Balanced quality and data usage';
-      case StreamingQuality.low:
-        return 'Saves data, lower quality';
-    }
-  }
+  String get description => switch (this) {
+        StreamingQuality.high => 'Best quality, uses more data',
+        StreamingQuality.medium => 'Balanced quality and data usage',
+        StreamingQuality.low => 'Saves data, lower quality',
+      };
 }
 
-/// Quality preset for offline downloads.
-///
-/// [original] downloads the untouched source file from the server.
-/// [high], [medium], and [low] request transcoding on the server via Sonic.
 enum DownloadQuality {
   original,
   high,
   medium,
   low;
 
-  String get displayName {
-    switch (this) {
-      case DownloadQuality.original:
-        return 'Original';
-      case DownloadQuality.high:
-        return 'High (192 kbps)';
-      case DownloadQuality.medium:
-        return 'Medium (128 kbps)';
-      case DownloadQuality.low:
-        return 'Low (64 kbps)';
-    }
-  }
+  String get displayName => switch (this) {
+        DownloadQuality.original => 'Original',
+        DownloadQuality.high => 'High (192 kbps)',
+        DownloadQuality.medium => 'Medium (128 kbps)',
+        DownloadQuality.low => 'Low (64 kbps)',
+      };
 
-  String get description {
-    switch (this) {
-      case DownloadQuality.original:
-        return 'Original source file';
-      case DownloadQuality.high:
-        return 'Best compressed quality';
-      case DownloadQuality.medium:
-        return 'Balanced quality and storage';
-      case DownloadQuality.low:
-        return 'Smallest downloads';
-    }
-  }
+  String get description => switch (this) {
+        DownloadQuality.original => 'Original source file',
+        DownloadQuality.high => 'Best compressed quality',
+        DownloadQuality.medium => 'Balanced quality and storage',
+        DownloadQuality.low => 'Smallest downloads',
+      };
 
-  /// Maps to the underlying [StreamingQuality] preset used by the API ticket
   StreamingQuality get streamingQuality => switch (this) {
         DownloadQuality.original || DownloadQuality.high => StreamingQuality.high,
         DownloadQuality.medium => StreamingQuality.medium,
@@ -93,48 +56,33 @@ enum DownloadQuality {
   static DownloadQuality fromSettings({
     required StreamingQuality quality,
     required bool isOriginal,
-  }) {
-    if (isOriginal) return DownloadQuality.original;
-    return switch (quality) {
-      StreamingQuality.high => DownloadQuality.high,
-      StreamingQuality.medium => DownloadQuality.medium,
-      StreamingQuality.low => DownloadQuality.low,
-    };
-  }
+  }) =>
+      isOriginal
+          ? DownloadQuality.original
+          : switch (quality) {
+              StreamingQuality.high => DownloadQuality.high,
+              StreamingQuality.medium => DownloadQuality.medium,
+              StreamingQuality.low => DownloadQuality.low,
+            };
 
-  static DownloadQuality fromString(String? value) {
-    switch (value?.toLowerCase()) {
-      case 'original':
-        return DownloadQuality.original;
-      case 'high':
-        return DownloadQuality.high;
-      case 'medium':
-        return DownloadQuality.medium;
-      case 'low':
-        return DownloadQuality.low;
-      default:
-        return DownloadQuality.original;
-    }
-  }
+  static DownloadQuality fromString(String? value) =>
+      switch (value?.toLowerCase()) {
+        'original' => DownloadQuality.original,
+        'high' => DownloadQuality.high,
+        'medium' => DownloadQuality.medium,
+        'low' => DownloadQuality.low,
+        _ => DownloadQuality.original,
+      };
 }
 
 class QualitySettings {
   final StreamingQuality wifiQuality;
-
   final StreamingQuality mobileDataQuality;
-
-  /// Quality for downloads (always uses this regardless of network)
   final StreamingQuality downloadQuality;
-
-  /// Prefer downloaded/cached files when online (instead of streaming)
   final bool preferLocalWhenOnline;
-
-  /// Whether downloads should use the original file (skip transcoding)
   final bool downloadOriginal;
 
-  /// Effective download quality encompassing original vs transcoded high/medium/low
-  DownloadQuality get effectiveDownloadQuality =>
-      DownloadQuality.fromSettings(
+  DownloadQuality get effectiveDownloadQuality => DownloadQuality.fromSettings(
         quality: downloadQuality,
         isOriginal: downloadOriginal,
       );
@@ -152,34 +100,29 @@ class QualitySettings {
     final rawEffectiveQuality = json['effectiveDownloadQuality'] as String?;
     final isOriginalQuality = rawDownloadQuality?.toLowerCase() == 'original' ||
         rawEffectiveQuality?.toLowerCase() == 'original';
-    final downloadOriginal =
-        (json['downloadOriginal'] as bool? ?? false) || isOriginalQuality;
-    final downloadQuality = isOriginalQuality
-        ? StreamingQuality.high
-        : (rawEffectiveQuality != null
-            ? DownloadQuality.fromString(rawEffectiveQuality).streamingQuality
-            : StreamingQuality.fromString(rawDownloadQuality));
-
     return QualitySettings(
       wifiQuality: StreamingQuality.fromString(json['wifiQuality'] as String?),
       mobileDataQuality:
           StreamingQuality.fromString(json['mobileDataQuality'] as String?),
-      downloadQuality: downloadQuality,
+      downloadQuality: isOriginalQuality
+          ? StreamingQuality.high
+          : (rawEffectiveQuality != null
+              ? DownloadQuality.fromString(rawEffectiveQuality).streamingQuality
+              : StreamingQuality.fromString(rawDownloadQuality)),
       preferLocalWhenOnline: json['preferLocalWhenOnline'] as bool? ?? false,
-      downloadOriginal: downloadOriginal,
+      downloadOriginal:
+          (json['downloadOriginal'] as bool? ?? false) || isOriginalQuality,
     );
   }
 
-  Map<String, dynamic> toJson() {
-    return {
-      'wifiQuality': wifiQuality.name,
-      'mobileDataQuality': mobileDataQuality.name,
-      'downloadQuality': downloadQuality.name,
-      'preferLocalWhenOnline': preferLocalWhenOnline,
-      'downloadOriginal': downloadOriginal,
-      'effectiveDownloadQuality': effectiveDownloadQuality.name,
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'wifiQuality': wifiQuality.name,
+        'mobileDataQuality': mobileDataQuality.name,
+        'downloadQuality': downloadQuality.name,
+        'preferLocalWhenOnline': preferLocalWhenOnline,
+        'downloadOriginal': downloadOriginal,
+        'effectiveDownloadQuality': effectiveDownloadQuality.name,
+      };
 
   QualitySettings copyWith({
     StreamingQuality? wifiQuality,
@@ -188,23 +131,19 @@ class QualitySettings {
     bool? preferLocalWhenOnline,
     bool? downloadOriginal,
     DownloadQuality? effectiveDownloadQuality,
-  }) {
-    final resolvedQuality = effectiveDownloadQuality != null
-        ? effectiveDownloadQuality.streamingQuality
-        : (downloadQuality ?? this.downloadQuality);
-    final resolvedOriginal = effectiveDownloadQuality != null
-        ? effectiveDownloadQuality.isOriginal
-        : (downloadOriginal ?? this.downloadOriginal);
-
-    return QualitySettings(
-      wifiQuality: wifiQuality ?? this.wifiQuality,
-      mobileDataQuality: mobileDataQuality ?? this.mobileDataQuality,
-      downloadQuality: resolvedQuality,
-      preferLocalWhenOnline:
-          preferLocalWhenOnline ?? this.preferLocalWhenOnline,
-      downloadOriginal: resolvedOriginal,
-    );
-  }
+  }) =>
+      QualitySettings(
+        wifiQuality: wifiQuality ?? this.wifiQuality,
+        mobileDataQuality: mobileDataQuality ?? this.mobileDataQuality,
+        downloadQuality: effectiveDownloadQuality?.streamingQuality ??
+            downloadQuality ??
+            this.downloadQuality,
+        preferLocalWhenOnline:
+            preferLocalWhenOnline ?? this.preferLocalWhenOnline,
+        downloadOriginal: effectiveDownloadQuality?.isOriginal ??
+            downloadOriginal ??
+            this.downloadOriginal,
+      );
 
   @override
   bool operator ==(Object other) =>
@@ -218,12 +157,13 @@ class QualitySettings {
           downloadOriginal == other.downloadOriginal;
 
   @override
-  int get hashCode =>
-      wifiQuality.hashCode ^
-      mobileDataQuality.hashCode ^
-      downloadQuality.hashCode ^
-      preferLocalWhenOnline.hashCode ^
-      downloadOriginal.hashCode;
+  int get hashCode => Object.hash(
+        wifiQuality,
+        mobileDataQuality,
+        downloadQuality,
+        preferLocalWhenOnline,
+        downloadOriginal,
+      );
 
   @override
   String toString() =>

@@ -1,11 +1,6 @@
 import 'package:ariami_core/services/library/library_artist_index.dart';
-
 import '../../models/api_models.dart';
 
-/// Mobile's artist lookups; the derivation lives in [CatalogArtistIndex].
-///
-/// Unlike the desktop Track, [SongModel] has no albumArtist field, so the
-/// album artist is derived from the album catalog.
 class LibraryArtistIndex
     extends CatalogArtistIndex<AlbumModel, SongModel, PlaylistModel> {
   const LibraryArtistIndex({
@@ -15,9 +10,9 @@ class LibraryArtistIndex
   });
 
   static const LibraryArtistIndex empty = LibraryArtistIndex(
-    albumsByArtist: <String, List<AlbumModel>>{},
-    tracksByArtistKey: <String, List<SongModel>>{},
-    playlistsByArtistKey: <String, List<PlaylistModel>>{},
+    albumsByArtist: {},
+    tracksByArtistKey: {},
+    playlistsByArtistKey: {},
   );
 
   static const keysFor = CatalogArtistIndex.keysFor;
@@ -32,14 +27,14 @@ class LibraryArtistIndex
       albums: albums,
       songs: songs,
       playlists: playlists,
-      albumId: (album) => album.id,
-      albumTitle: (album) => album.title,
-      albumArtist: (album) => album.artist,
-      trackId: (track) => track.id,
-      trackArtist: (track) => track.artist,
-      trackAlbumId: (track) => track.albumId,
-      trackAlbumArtist: (track, album) => album?.artist,
-      playlistSongIds: (playlist) => playlist.songIds,
+      albumId: (a) => a.id,
+      albumTitle: (a) => a.title,
+      albumArtist: (a) => a.artist,
+      trackId: (t) => t.id,
+      trackArtist: (t) => t.artist,
+      trackAlbumId: (t) => t.albumId,
+      trackAlbumArtist: (_, album) => album?.artist,
+      playlistSongIds: (p) => p.songIds,
     );
     return LibraryArtistIndex(
       albumsByArtist: index.albumsByArtist,

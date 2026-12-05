@@ -9,10 +9,6 @@ import '../../services/artist_image_service.dart';
 import 'cached_artwork.dart';
 import 'mini_player_aware_bottom_sheet.dart';
 
-/// Opens the artist's page, or prompts with a bottom sheet picker if the
-/// artist string contains multiple credited collaborating artists.
-///
-/// Returns the chosen artist's display name, or null if the picker was dismissed.
 Future<String?> openArtistOrPicker(
   BuildContext context, {
   required String artistName,
@@ -20,13 +16,10 @@ Future<String?> openArtistOrPicker(
   String? fallbackArtworkUrl,
   String? fallbackAlbumId,
 }) async {
-  final splitter = CreditedArtistSplitter();
-  final credits = splitter.split(artistName);
-
+  final credits = CreditedArtistSplitter().split(artistName);
   if (credits.length <= 1) {
     return credits.isEmpty ? artistName : credits.first.display;
   }
-
   return showArtistPickerSheet(
     context: context,
     artistName: artistName,
@@ -45,22 +38,19 @@ Future<String?> showArtistPickerSheet({
   String? fallbackArtworkUrl,
   String? fallbackAlbumId,
 }) {
-  final resolvedCredits = credits ?? CreditedArtistSplitter().split(artistName);
+  final resolved = credits ?? CreditedArtistSplitter().split(artistName);
+  final theme = Theme.of(context);
 
   return showAriamiSheet<String>(
     context: context,
-    header: AriamiSheetHeader(
-      title: 'Artists',
-      subtitle: songTitle,
-    ),
+    header: AriamiSheetHeader(title: 'Artists', subtitle: songTitle),
     items: [
-      for (final credit in resolvedCredits)
+      for (final credit in resolved)
         ListTile(
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-          leading: SizedBox(
-            width: 44,
-            height: 44,
+          leading: SizedBox.square(
+            dimension: 44,
             child: _ArtistAvatar(
               artistName: credit.display,
               fallbackArtworkUrl: fallbackArtworkUrl,
@@ -69,14 +59,12 @@ Future<String?> showArtistPickerSheet({
           ),
           title: Text(
             credit.display,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
+            style: theme.textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w600),
           ),
           trailing: Icon(
             Icons.chevron_right,
-            color:
-                Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.4),
+            color: theme.colorScheme.onSurface.withValues(alpha: 0.4),
           ),
           onTap: () => Navigator.of(context).pop(credit.display),
         ),
@@ -84,12 +72,7 @@ Future<String?> showArtistPickerSheet({
   );
 }
 
-class _ArtworkSource {
-  final String cacheId;
-  final String? url;
-
-  const _ArtworkSource({required this.cacheId, this.url});
-}
+typedef _ArtworkSource = ({String cacheId, String? url});
 
 class _ArtistAvatar extends StatefulWidget {
   const _ArtistAvatar({
@@ -107,119 +90,84 @@ class _ArtistAvatar extends StatefulWidget {
 }
 
 class _ArtistAvatarState extends State<_ArtistAvatar> {
-  _ArtworkSource? _resolvedSource;
+  late _ArtworkSource _source = _resolveArtwork();
 
   @override
-  void initState() {
-    super.initState();
-    _resolveArtwork();
-  }
-
-  @override
-  void didUpdateWidget(covariant _ArtistAvatar oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.artistName != widget.artistName ||
-        oldWidget.fallbackArtworkUrl != widget.fallbackArtworkUrl ||
-        oldWidget.fallbackAlbumId != widget.fallbackAlbumId) {
-      _resolveArtwork();
+  void didUpdateWidget(covariant _ArtistAvatar old) {
+    super.didUpdateWidget(old);
+    if (old.artistName != widget.artistName ||
+        old.fallbackArtworkUrl != widget.fallbackArtworkUrl ||
+        old.fallbackAlbumId != widget.fallbackAlbumId) {
+      _source = _resolveArtwork();
     }
   }
 
-  void _resolveArtwork() {
+  _ArtworkSource _resolveArtwork() {
+    final normalizedKey = 'artist_${normalizeArtistKey(widget.artistName)}';
     final customVersion =
         ArtistImageService().artistImageVersion(widget.artistName);
     final apiClient = ConnectionService().apiClient;
 
     if (customVersion != null && apiClient != null) {
-      _resolvedSource = _ArtworkSource(
-        cacheId:
-            'artist_${normalizeArtistKey(widget.artistName)}_v$customVersion',
+      return (
+        cacheId: '${normalizedKey}_v$customVersion',
         url: apiClient.artistImageUrl(widget.artistName, version: customVersion),
       );
-      return;
     }
 
     final library = LibraryController();
-    final candidates = <_ArtworkSource>[];
+    final unique = <String, _ArtworkSource>{};
 
-    final albums = [
+    void addAlbum(String id, String? coverArt) {
+      if (coverArt != null && coverArt.isNotEmpty) {
+        unique.putIfAbsent(id, () => (cacheId: id, url: coverArt));
+      }
+    }
+
+    for (final album in [
       ...library.artistAlbums(widget.artistName),
       ...library.artistAppearsOn(widget.artistName),
-    ];
-    for (final album in albums) {
-      if (album.coverArt != null && album.coverArt!.isNotEmpty) {
-        candidates.add(_ArtworkSource(
-          cacheId: album.id,
-          url: album.coverArt,
-        ));
-      }
+    ]) {
+      addAlbum(album.id, album.coverArt);
     }
 
-    final tracks = library.artistTracks(widget.artistName);
     final albumsById = {for (final a in library.state.albums) a.id: a};
-    for (final track in tracks) {
-      final albumId = track.albumId;
-      final album = albumId != null ? albumsById[albumId] : null;
+    for (final track in library.artistTracks(widget.artistName)) {
+      final album = track.albumId != null ? albumsById[track.albumId] : null;
       if (album?.coverArt != null && album!.coverArt!.isNotEmpty) {
-        candidates.add(_ArtworkSource(
-          cacheId: album.id,
-          url: album.coverArt,
-        ));
+        addAlbum(album.id, album.coverArt);
       } else if (apiClient != null) {
-        candidates.add(_ArtworkSource(
-          cacheId: 'song_${track.id}',
-          url: '${apiClient.baseUrl}/song-artwork/${track.id}',
-        ));
+        final id = 'song_${track.id}';
+        unique.putIfAbsent(
+          id,
+          () => (cacheId: id, url: '${apiClient.baseUrl}/song-artwork/${track.id}'),
+        );
       }
     }
 
-    // Deduplicate candidates by cacheId
-    final uniqueCandidates = <String, _ArtworkSource>{};
-    for (final c in candidates) {
-      uniqueCandidates.putIfAbsent(c.cacheId, () => c);
+    if (unique.isNotEmpty) {
+      final list = unique.values.toList();
+      return list[Random().nextInt(list.length)];
     }
 
-    if (uniqueCandidates.isNotEmpty) {
-      final list = uniqueCandidates.values.toList();
-      _resolvedSource = list[Random().nextInt(list.length)];
-      return;
-    }
-
-    if (widget.fallbackArtworkUrl != null || widget.fallbackAlbumId != null) {
-      _resolvedSource = _ArtworkSource(
-        cacheId: widget.fallbackAlbumId ??
-            'artist_${normalizeArtistKey(widget.artistName)}',
-        url: widget.fallbackArtworkUrl,
-      );
-      return;
-    }
-
-    _resolvedSource = _ArtworkSource(
-      cacheId: 'artist_${normalizeArtistKey(widget.artistName)}',
-      url: null,
+    return (
+      cacheId: widget.fallbackAlbumId ?? normalizedKey,
+      url: widget.fallbackArtworkUrl,
     );
   }
 
   @override
-  Widget build(BuildContext context) {
-    final source = _resolvedSource ??
-        _ArtworkSource(
-          cacheId: 'artist_${normalizeArtistKey(widget.artistName)}',
-          url: null,
-        );
-
-    return ClipOval(
-      child: CachedArtwork(
-        key: ValueKey('artist-picker-${source.cacheId}'),
-        albumId: source.cacheId,
-        artworkUrl: source.url,
-        width: 44,
-        height: 44,
-        fit: BoxFit.cover,
-        fallbackIcon: Icons.person_rounded,
-        fallbackIconSize: 22,
-        sizeHint: ArtworkSizeHint.thumbnail,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => ClipOval(
+        child: CachedArtwork(
+          key: ValueKey('artist-picker-${_source.cacheId}'),
+          albumId: _source.cacheId,
+          artworkUrl: _source.url,
+          width: 44,
+          height: 44,
+          fit: BoxFit.cover,
+          fallbackIcon: Icons.person_rounded,
+          fallbackIconSize: 22,
+          sizeHint: ArtworkSizeHint.thumbnail,
+        ),
+      );
 }

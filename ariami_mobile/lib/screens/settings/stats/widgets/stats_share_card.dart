@@ -33,8 +33,7 @@ class StatsShareSnapshot {
   final StatsArtworkResolver artworkResolver;
   final Map<String, AlbumModel> albumsById;
 
-  bool get hasData =>
-      songs.isNotEmpty || artists.isNotEmpty || albums.isNotEmpty;
+  bool get hasData => songs.isNotEmpty || artists.isNotEmpty || albums.isNotEmpty;
 
   bool hasDataFor(StatsShareMode mode) => switch (mode) {
         StatsShareMode.tracks => songs.isNotEmpty,
@@ -43,25 +42,18 @@ class StatsShareSnapshot {
         StatsShareMode.combined => hasData,
       };
 
-  StatsArtworkIdentity? primaryArtworkFor(StatsShareMode mode) {
-    switch (mode) {
-      case StatsShareMode.tracks:
-        return songs.isNotEmpty ? artworkResolver.forSong(songs.first) : null;
-      case StatsShareMode.artists:
-        return artists.isNotEmpty
-            ? artworkResolver.forArtist(artists.first)
-            : null;
-      case StatsShareMode.albums:
-        return albums.isNotEmpty
-            ? artworkResolver.forAlbum(albums.first)
-            : null;
-      case StatsShareMode.combined:
-        if (songs.isNotEmpty) return artworkResolver.forSong(songs.first);
-        if (artists.isNotEmpty) return artworkResolver.forArtist(artists.first);
-        if (albums.isNotEmpty) return artworkResolver.forAlbum(albums.first);
-        return null;
-    }
-  }
+  StatsArtworkIdentity? primaryArtworkFor(StatsShareMode mode) => switch (mode) {
+        StatsShareMode.tracks => songs.isNotEmpty ? artworkResolver.forSong(songs.first) : null,
+        StatsShareMode.artists => artists.isNotEmpty ? artworkResolver.forArtist(artists.first) : null,
+        StatsShareMode.albums => albums.isNotEmpty ? artworkResolver.forAlbum(albums.first) : null,
+        StatsShareMode.combined => songs.isNotEmpty
+            ? artworkResolver.forSong(songs.first)
+            : artists.isNotEmpty
+                ? artworkResolver.forArtist(artists.first)
+                : albums.isNotEmpty
+                    ? artworkResolver.forAlbum(albums.first)
+                    : null,
+      };
 }
 
 class StatsShareCard extends StatelessWidget {
@@ -80,16 +72,18 @@ class StatsShareCard extends StatelessWidget {
   final int limit;
   final PlayerColors colors;
 
+  Text _ellipsis(String text, TextStyle style) =>
+      Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
+
   @override
   Widget build(BuildContext context) {
-    final title = snapshot.range.title();
     final bounds = snapshot.range.bounds();
     final metrics = snapshot.metricsForTab(switch (mode) {
       StatsShareMode.artists => 1,
       StatsShareMode.albums => 2,
       StatsShareMode.tracks || StatsShareMode.combined => 0,
     });
-    final categoryLabel = switch (mode) {
+    final category = switch (mode) {
       StatsShareMode.tracks => 'Top tracks',
       StatsShareMode.artists => 'Top artists',
       StatsShareMode.albums => 'Top albums',
@@ -97,9 +91,8 @@ class StatsShareCard extends StatelessWidget {
     };
     final footerDate = bounds == null
         ? 'All time'
-        : (bounds.from == bounds.to
-            ? bounds.from
-            : '${bounds.from} → ${bounds.to}');
+        : (bounds.from == bounds.to ? bounds.from : '${bounds.from} → ${bounds.to}');
+    final divider = Divider(height: 1, thickness: 1, color: colors.border);
 
     return Container(
       width: cardWidth,
@@ -112,9 +105,7 @@ class StatsShareCard extends StatelessWidget {
       child: Stack(
         children: [
           Positioned.fill(
-            child: IgnorePointer(
-              child: CustomPaint(painter: _CardGlowPainter(colors)),
-            ),
+            child: IgnorePointer(child: CustomPaint(painter: _CardGlowPainter(colors))),
           ),
           Column(
             mainAxisSize: MainAxisSize.min,
@@ -125,91 +116,50 @@ class StatsShareCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      categoryLabel,
-                      style:
-                          AppTheme.heading(13, color: colors.textSecondary),
-                    ),
+                    Text(category, style: AppTheme.heading(13, color: colors.textSecondary)),
                     const SizedBox(height: 6),
-                    Text(
-                      title,
-                      style: AppTheme.display(36, color: colors.textPrimary),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    _ellipsis(snapshot.range.title(), AppTheme.display(36, color: colors.textPrimary)),
                   ],
                 ),
               ),
-              Divider(height: 1, thickness: 1, color: colors.border),
+              divider,
               Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    for (final metric in metrics)
+                    for (final m in metrics)
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              metric.value,
-                              style: AppTheme.display(
-                                28,
-                                color: colors.textPrimary,
-                              ).copyWith(fontFeatures: AppTheme.tabular),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                            _ellipsis(m.value, AppTheme.display(28, color: colors.textPrimary)
+                                .copyWith(fontFeatures: AppTheme.tabular)),
                             const SizedBox(height: 4),
-                            Text(
-                              metric.label,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: colors.textSecondary,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                            _ellipsis(m.label, TextStyle(fontSize: 11.5, color: colors.textSecondary)),
                           ],
                         ),
                       ),
                   ],
                 ),
               ),
-              Divider(height: 1, thickness: 1, color: colors.border),
-              ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 266),
-                child: _buildBody(),
-              ),
-              Divider(height: 1, thickness: 1, color: colors.border),
+              divider,
+              ConstrainedBox(constraints: const BoxConstraints(minHeight: 266), child: _buildBody()),
+              divider,
               Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                 child: Row(
                   children: [
                     ClipRRect(
                       borderRadius: BorderRadius.circular(3),
-                      child: Image.asset(
-                        'assets/Ariami_icon.png',
-                        width: 16,
-                        height: 16,
-                      ),
+                      child: Image.asset('assets/Ariami_icon.png', width: 16, height: 16),
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      'Ariami',
-                      style: AppTheme.heading(13, color: colors.textPrimary),
-                    ),
+                    Text('Ariami', style: AppTheme.heading(13, color: colors.textPrimary)),
                     const Spacer(),
-                    Text(
-                      footerDate,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: colors.textSecondary,
-                        fontFeatures: AppTheme.tabular,
-                      ),
-                    ),
+                    Text(footerDate,
+                        style: TextStyle(
+                            fontSize: 11, color: colors.textSecondary, fontFeatures: AppTheme.tabular)),
                   ],
                 ),
               ),
@@ -220,94 +170,82 @@ class StatsShareCard extends StatelessWidget {
     );
   }
 
-  Widget _buildBody() {
-    switch (mode) {
-      case StatsShareMode.tracks:
-        return _SingleListSection(
-          items: snapshot.songs.take(limit).toList(),
-          emptyText: 'No tracks in this period',
-          colors: colors,
-          itemBuilder: (song, rank) => _SingleRow(
-            rank: rank,
-            artwork: snapshot.artworkResolver.forSong(song),
-            title: song.songTitle ?? 'Unknown Track',
-            subtitle: song.songArtist ?? 'Unknown Artist',
-            playCount: song.playCount,
-            formattedTime: song.formattedTime,
-            colors: colors,
+  Widget _row({
+    required int rank,
+    required StatsArtworkIdentity artwork,
+    required String title,
+    required Widget trailing,
+    String? subtitle,
+    IconData fallbackIcon = Icons.album,
+    double rankW = 22,
+    double rankSize = 12,
+    double artSize = 38,
+    double gap = 10,
+    double titleSize = 13,
+    FontWeight titleWeight = FontWeight.w700,
+    double subSize = 11,
+    double trailingGap = 8,
+  }) =>
+      Row(
+        children: [
+          SizedBox(
+            width: rankW,
+            child: Text('$rank',
+                style: TextStyle(
+                  fontSize: rankSize,
+                  fontWeight: FontWeight.w700,
+                  color: colors.textSecondary,
+                  fontFeatures: AppTheme.tabular,
+                )),
           ),
-        );
-      case StatsShareMode.artists:
-        return _SingleListSection(
-          items: snapshot.artists.take(limit).toList(),
-          emptyText: 'No artists in this period',
-          colors: colors,
-          itemBuilder: (artist, rank) => _SingleRow(
-            rank: rank,
-            artwork: snapshot.artworkResolver.forArtist(artist),
-            fallbackIcon: Icons.person_rounded,
-            title: artist.artistName,
-            subtitle: artist.uniqueSongsCount > 0
-                ? '${artist.uniqueSongsCount} '
-                    '${artist.uniqueSongsCount == 1 ? 'song' : 'songs'}'
-                : '${artist.playCount} '
-                    '${artist.playCount == 1 ? 'play' : 'plays'}',
-            playCount: artist.playCount,
-            formattedTime: artist.formattedTime,
-            colors: colors,
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppTheme.coverRadius),
+            child: CachedArtwork(
+              albumId: artwork.cacheId,
+              artworkUrl: artwork.artworkUrl,
+              width: artSize,
+              height: artSize,
+              fit: BoxFit.cover,
+              fallbackIcon: fallbackIcon,
+              fallbackIconSize: artSize * 0.5,
+              sizeHint: ArtworkSizeHint.thumbnail,
+            ),
           ),
-        );
-      case StatsShareMode.albums:
-        return _SingleListSection(
-          items: snapshot.albums.take(limit).toList(),
-          emptyText: 'No albums in this period',
-          colors: colors,
-          itemBuilder: (album, rank) => _SingleRow(
-            rank: rank,
-            artwork: snapshot.artworkResolver.forAlbum(album),
-            title: album.albumName ??
-                snapshot.albumsById[album.albumId]?.title ??
-                'Unknown Album',
-            subtitle: album.albumArtist ??
-                snapshot.albumsById[album.albumId]?.artist ??
-                'Unknown Artist',
-            playCount: album.playCount,
-            formattedTime: album.formattedTime,
-            colors: colors,
+          SizedBox(width: gap),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _ellipsis(title, TextStyle(fontSize: titleSize, fontWeight: titleWeight, color: colors.textPrimary)),
+                if (subtitle != null)
+                  _ellipsis(subtitle, TextStyle(fontSize: subSize, fontWeight: FontWeight.w500, color: colors.textSecondary)),
+              ],
+            ),
           ),
-        );
-      case StatsShareMode.combined:
-        return _CombinedBody(snapshot: snapshot, colors: colors);
-    }
-  }
-}
+          SizedBox(width: trailingGap),
+          trailing,
+        ],
+      );
 
-class _SingleListSection<T> extends StatelessWidget {
-  const _SingleListSection({
-    required this.items,
-    required this.emptyText,
-    required this.colors,
-    required this.itemBuilder,
-  });
+  Widget _fullTrailing(int plays, String time) => Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Text('$plays ${plays == 1 ? 'play' : 'plays'}',
+              style: TextStyle(
+                  fontSize: 11.5, fontWeight: FontWeight.w600, color: colors.textPrimary, fontFeatures: AppTheme.tabular)),
+          const SizedBox(height: 1),
+          Text(time, style: TextStyle(fontSize: 10.5, color: colors.textSecondary, fontFeatures: AppTheme.tabular)),
+        ],
+      );
 
-  final List<T> items;
-  final String emptyText;
-  final PlayerColors colors;
-  final Widget Function(T item, int rank) itemBuilder;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _singleSection<T>(List<T> items, String emptyText, Widget Function(T, int) builder) {
     if (items.isEmpty) {
       return Padding(
         padding: const EdgeInsets.all(24),
-        child: Text(
-          emptyText,
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 12.5, color: colors.textSecondary),
-        ),
+        child: Text(emptyText, textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12.5, color: colors.textSecondary)),
       );
     }
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
       child: Column(
@@ -315,136 +253,89 @@ class _SingleListSection<T> extends StatelessWidget {
         children: [
           for (var i = 0; i < items.length; i++) ...[
             if (i > 0) const SizedBox(height: 12),
-            itemBuilder(items[i], i + 1),
+            builder(items[i], i + 1),
           ],
         ],
       ),
     );
   }
-}
 
-class _SingleRow extends StatelessWidget {
-  const _SingleRow({
-    required this.rank,
-    required this.artwork,
-    required this.title,
-    required this.subtitle,
-    required this.playCount,
-    required this.formattedTime,
-    required this.colors,
-    this.fallbackIcon = Icons.album,
-  });
-
-  final int rank;
-  final StatsArtworkIdentity artwork;
-  final String title;
-  final String subtitle;
-  final int playCount;
-  final String formattedTime;
-  final PlayerColors colors;
-  final IconData fallbackIcon;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 22,
-          child: Text(
-            '$rank',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: colors.textSecondary,
-              fontFeatures: AppTheme.tabular,
+  Widget _buildBody() => switch (mode) {
+        StatsShareMode.tracks => _singleSection(
+            snapshot.songs.take(limit).toList(),
+            'No tracks in this period',
+            (s, rank) => _row(
+              rank: rank,
+              artwork: snapshot.artworkResolver.forSong(s),
+              title: s.songTitle ?? 'Unknown Track',
+              subtitle: s.songArtist ?? 'Unknown Artist',
+              trailing: _fullTrailing(s.playCount, s.formattedTime),
             ),
           ),
-        ),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(AppTheme.coverRadius),
-          child: CachedArtwork(
-            albumId: artwork.cacheId,
-            artworkUrl: artwork.artworkUrl,
-            width: 38,
-            height: 38,
-            fit: BoxFit.cover,
-            fallbackIcon: fallbackIcon,
-            fallbackIconSize: 18,
-            sizeHint: ArtworkSizeHint.thumbnail,
+        StatsShareMode.artists => _singleSection(
+            snapshot.artists.take(limit).toList(),
+            'No artists in this period',
+            (a, rank) => _row(
+              rank: rank,
+              artwork: snapshot.artworkResolver.forArtist(a),
+              fallbackIcon: Icons.person_rounded,
+              title: a.artistName,
+              subtitle: a.uniqueSongsCount > 0
+                  ? '${a.uniqueSongsCount} ${a.uniqueSongsCount == 1 ? 'song' : 'songs'}'
+                  : '${a.playCount} ${a.playCount == 1 ? 'play' : 'plays'}',
+              trailing: _fullTrailing(a.playCount, a.formattedTime),
+            ),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
+        StatsShareMode.albums => _singleSection(
+            snapshot.albums.take(limit).toList(),
+            'No albums in this period',
+            (a, rank) => _row(
+              rank: rank,
+              artwork: snapshot.artworkResolver.forAlbum(a),
+              title: a.albumName ?? snapshot.albumsById[a.albumId]?.title ?? 'Unknown Album',
+              subtitle: a.albumArtist ?? snapshot.albumsById[a.albumId]?.artist ?? 'Unknown Artist',
+              trailing: _fullTrailing(a.playCount, a.formattedTime),
+            ),
+          ),
+        StatsShareMode.combined => _buildCombined(),
+      };
+
+  Widget _compactCol(String title, EdgeInsets padding, List<Widget> rows) => Expanded(
+        child: Padding(
+          padding: padding,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: colors.textPrimary,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 1),
-              Text(
-                subtitle,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  color: colors.textSecondary,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              Text(title, style: AppTheme.heading(13, color: colors.textSecondary)),
+              const SizedBox(height: 8),
+              for (var i = 0; i < rows.length; i++) ...[if (i > 0) const SizedBox(height: 7), rows[i]],
             ],
           ),
         ),
-        const SizedBox(width: 8),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Text(
-              '$playCount ${playCount == 1 ? 'play' : 'plays'}',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: colors.textPrimary,
-                fontFeatures: AppTheme.tabular,
-              ),
-            ),
-            const SizedBox(height: 1),
-            Text(
-              formattedTime,
-              style: TextStyle(
-                fontSize: 10.5,
-                color: colors.textSecondary,
-                fontFeatures: AppTheme.tabular,
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-}
+      );
 
-class _CombinedBody extends StatelessWidget {
-  const _CombinedBody({
-    required this.snapshot,
-    required this.colors,
-  });
-
-  final StatsShareSnapshot snapshot;
-  final PlayerColors colors;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildCombined() {
     final topSongs = snapshot.songs.take(5).toList();
     final topArtists = snapshot.artists.take(5).toList();
     final topAlbums = snapshot.albums.take(5).toList();
+
+    Widget compactRow(int rank, StatsArtworkIdentity art, String label, int plays,
+            {IconData fallback = Icons.album}) =>
+        _row(
+          rank: rank,
+          rankW: 14,
+          rankSize: 10.5,
+          artwork: art,
+          artSize: 24,
+          gap: 6,
+          title: label,
+          titleSize: 11.5,
+          titleWeight: FontWeight.w600,
+          trailingGap: 4,
+          fallbackIcon: fallback,
+          trailing: Text('${plays}p',
+              style: TextStyle(fontSize: 10.5, color: colors.textSecondary, fontFeatures: AppTheme.tabular)),
+        );
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -452,253 +343,61 @@ class _CombinedBody extends StatelessWidget {
       children: [
         if (topSongs.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Top tracks',
-                  style: AppTheme.heading(13, color: colors.textSecondary),
-                ),
+                Text('Top tracks', style: AppTheme.heading(13, color: colors.textSecondary)),
                 const SizedBox(height: 8),
                 for (var i = 0; i < topSongs.length; i++) ...[
                   if (i > 0) const SizedBox(height: 8),
-                  _CombinedTrackRow(
+                  _row(
                     rank: i + 1,
-                    stat: topSongs[i],
+                    rankW: 18,
+                    rankSize: 11.5,
                     artwork: snapshot.artworkResolver.forSong(topSongs[i]),
-                    colors: colors,
+                    artSize: 32,
+                    gap: 8,
+                    title: topSongs[i].songTitle ?? 'Unknown Track',
+                    subtitle: topSongs[i].songArtist ?? 'Unknown Artist',
+                    titleSize: 12.5,
+                    subSize: 10.5,
+                    trailing: Text(
+                      '${topSongs[i].playCount}p · ${topSongs[i].formattedTime}',
+                      style: TextStyle(
+                          fontSize: 11, fontWeight: FontWeight.w500, color: colors.textSecondary, fontFeatures: AppTheme.tabular),
+                    ),
                   ),
                 ],
               ],
             ),
           ),
         if (topArtists.isNotEmpty || topAlbums.isNotEmpty) ...[
-          if (topSongs.isNotEmpty)
-            Divider(height: 1, thickness: 1, color: colors.border),
+          if (topSongs.isNotEmpty) Divider(height: 1, thickness: 1, color: colors.border),
           IntrinsicHeight(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Top artists',
-                          style:
-                              AppTheme.heading(13, color: colors.textSecondary),
-                        ),
-                        const SizedBox(height: 8),
-                        for (var i = 0; i < topArtists.length; i++) ...[
-                          if (i > 0) const SizedBox(height: 7),
-                          _CompactColumnRow(
-                            rank: i + 1,
-                            artwork: snapshot.artworkResolver
-                                .forArtist(topArtists[i]),
-                            fallbackIcon: Icons.person_rounded,
-                            label: topArtists[i].artistName,
-                            playCount: topArtists[i].playCount,
-                            colors: colors,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
+                _compactCol('Top artists', const EdgeInsets.fromLTRB(20, 14, 12, 14), [
+                  for (var i = 0; i < topArtists.length; i++)
+                    compactRow(i + 1, snapshot.artworkResolver.forArtist(topArtists[i]),
+                        topArtists[i].artistName, topArtists[i].playCount,
+                        fallback: Icons.person_rounded),
+                ]),
                 VerticalDivider(width: 1, thickness: 1, color: colors.border),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 14, 20, 14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Top albums',
-                          style:
-                              AppTheme.heading(13, color: colors.textSecondary),
-                        ),
-                        const SizedBox(height: 8),
-                        for (var i = 0; i < topAlbums.length; i++) ...[
-                          if (i > 0) const SizedBox(height: 7),
-                          _CompactColumnRow(
-                            rank: i + 1,
-                            artwork:
-                                snapshot.artworkResolver.forAlbum(topAlbums[i]),
-                            label: topAlbums[i].albumName ??
-                                snapshot.albumsById[topAlbums[i].albumId]
-                                    ?.title ??
-                                'Unknown Album',
-                            playCount: topAlbums[i].playCount,
-                            colors: colors,
-                          ),
-                        ],
-                      ],
+                _compactCol('Top albums', const EdgeInsets.fromLTRB(12, 14, 20, 14), [
+                  for (var i = 0; i < topAlbums.length; i++)
+                    compactRow(
+                      i + 1,
+                      snapshot.artworkResolver.forAlbum(topAlbums[i]),
+                      topAlbums[i].albumName ?? snapshot.albumsById[topAlbums[i].albumId]?.title ?? 'Unknown Album',
+                      topAlbums[i].playCount,
                     ),
-                  ),
-                ),
+                ]),
               ],
             ),
           ),
         ],
-      ],
-    );
-  }
-}
-
-class _CombinedTrackRow extends StatelessWidget {
-  const _CombinedTrackRow({
-    required this.rank,
-    required this.stat,
-    required this.artwork,
-    required this.colors,
-  });
-
-  final int rank;
-  final SongStats stat;
-  final StatsArtworkIdentity artwork;
-  final PlayerColors colors;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 18,
-          child: Text(
-            '$rank',
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: colors.textSecondary,
-              fontFeatures: AppTheme.tabular,
-            ),
-          ),
-        ),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(AppTheme.coverRadius),
-          child: CachedArtwork(
-            albumId: artwork.cacheId,
-            artworkUrl: artwork.artworkUrl,
-            width: 32,
-            height: 32,
-            fit: BoxFit.cover,
-            fallbackIconSize: 16,
-            sizeHint: ArtworkSizeHint.thumbnail,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                stat.songTitle ?? 'Unknown Track',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: colors.textPrimary,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              Text(
-                stat.songArtist ?? 'Unknown Artist',
-                style: TextStyle(
-                  fontSize: 10.5,
-                  color: colors.textSecondary,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          '${stat.playCount}p · ${stat.formattedTime}',
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w500,
-            color: colors.textSecondary,
-            fontFeatures: AppTheme.tabular,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _CompactColumnRow extends StatelessWidget {
-  const _CompactColumnRow({
-    required this.rank,
-    required this.artwork,
-    required this.label,
-    required this.playCount,
-    required this.colors,
-    this.fallbackIcon = Icons.album,
-  });
-
-  final int rank;
-  final StatsArtworkIdentity artwork;
-  final String label;
-  final int playCount;
-  final PlayerColors colors;
-  final IconData fallbackIcon;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 14,
-          child: Text(
-            '$rank',
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              color: colors.textSecondary,
-              fontFeatures: AppTheme.tabular,
-            ),
-          ),
-        ),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(AppTheme.coverRadius),
-          child: CachedArtwork(
-            albumId: artwork.cacheId,
-            artworkUrl: artwork.artworkUrl,
-            width: 24,
-            height: 24,
-            fit: BoxFit.cover,
-            fallbackIcon: fallbackIcon,
-            fallbackIconSize: 13,
-            sizeHint: ArtworkSizeHint.thumbnail,
-          ),
-        ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: colors.textPrimary,
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-        const SizedBox(width: 4),
-        Text(
-          '${playCount}p',
-          style: TextStyle(
-            fontSize: 10.5,
-            color: colors.textSecondary,
-            fontFeatures: AppTheme.tabular,
-          ),
-        ),
       ],
     );
   }
@@ -712,28 +411,15 @@ class _CardGlowPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final bounds = Offset.zero & size;
-    final glows = [
-      (center: Offset.zero, radius: size.width * 0.85, color: colors.glowA),
-      (
-        center: Offset(size.width, size.height),
-        radius: size.width * 0.85,
-        color: colors.glowB,
-      ),
-    ];
-    for (final glow in glows) {
+    final radius = size.width * 0.85;
+    for (final (center, color) in [(Offset.zero, colors.glowA), (Offset(size.width, size.height), colors.glowB)]) {
       canvas.drawRect(
         bounds,
         Paint()
           ..shader = RadialGradient(
-            colors: [
-              glow.color.withValues(alpha: 0.35),
-              glow.color.withValues(alpha: 0.12),
-              glow.color.withValues(alpha: 0),
-            ],
+            colors: [color.withValues(alpha: 0.35), color.withValues(alpha: 0.12), color.withValues(alpha: 0)],
             stops: const [0, 0.45, 1],
-          ).createShader(
-            Rect.fromCircle(center: glow.center, radius: glow.radius),
-          ),
+          ).createShader(Rect.fromCircle(center: center, radius: radius)),
       );
     }
   }

@@ -8,49 +8,25 @@ class ShuffleService<T> {
   bool _isShuffled = false;
 
   bool get isShuffled => _isShuffled;
-
   List<T> get originalQueue => List.unmodifiable(_originalQueue);
-
   List<T> get shuffledQueue => List.unmodifiable(_shuffledQueue);
-
   List<T> get currentQueue => _isShuffled ? _shuffledQueue : _originalQueue;
 
-  /// Positional permutation into [activeQueue] that reconstructs the stored
-  /// pre-shuffle order. Identity matching keeps equal-valued duplicate
-  /// occurrences distinct.
   List<int> backingOrderFor(List<T> activeQueue) {
     if (!_isShuffled || _originalQueue.length != activeQueue.length) {
-      return List<int>.generate(activeQueue.length, (index) => index);
+      return List<int>.generate(activeQueue.length, (i) => i);
     }
-    final unmatched = activeQueue.indexed.map((entry) => entry.$1).toSet();
+    final unmatched = {for (var i = 0; i < activeQueue.length; i++) i};
     final order = <int>[];
     for (final original in _originalQueue) {
-      int? index;
-      for (final candidate in unmatched) {
-        if (identical(activeQueue[candidate], original)) {
-          index = candidate;
-          break;
-        }
-      }
-      if (index == null) {
-        for (final candidate in unmatched) {
-          if (activeQueue[candidate] == original) {
-            index = candidate;
-            break;
-          }
-        }
-      }
-      if (index == null) {
-        return List<int>.generate(activeQueue.length, (value) => value);
-      }
+      final index = _findUnmatchedIndex(activeQueue, unmatched, original);
+      if (index == null) return List<int>.generate(activeQueue.length, (i) => i);
       unmatched.remove(index);
       order.add(index);
     }
     return order;
   }
 
-  /// Restores a shuffled queue received over Connect without randomizing it
-  /// again. Both lists must contain the same positional occurrences.
   void restoreShuffled({
     required List<T> originalQueue,
     required List<T> shuffledQueue,
@@ -60,119 +36,71 @@ class ShuffleService<T> {
     _isShuffled = true;
   }
 
-  int indexOfOccurrence(List<T> queue, T item) =>
-      _indexOfOccurrence(queue, item);
+  int indexOfOccurrence(List<T> queue, T item) {
+    final identicalIdx = queue.indexWhere((c) => identical(c, item));
+    return identicalIdx == -1 ? queue.indexOf(item) : identicalIdx;
+  }
 
-  /// Enable shuffle
-  /// Keeps the current item at position, shuffles the rest
   List<T> enableShuffle(List<T> queue, T? currentItem) {
-    if (queue.isEmpty) {
-      return [];
-    }
-
-    _originalQueue = List.from(queue);
+    if (queue.isEmpty) return [];
+    _originalQueue = List<T>.from(queue);
     _isShuffled = true;
 
-    final queueCopy = List<T>.from(queue);
-
+    final rest = List<T>.from(queue);
     if (currentItem != null) {
-      final currentIndex = _indexOfOccurrence(queueCopy, currentItem);
-      if (currentIndex != -1) queueCopy.removeAt(currentIndex);
+      final idx = indexOfOccurrence(rest, currentItem);
+      if (idx != -1) rest.removeAt(idx);
     }
-
-    _fisherYatesShuffle(queueCopy);
-
-    if (currentItem != null) {
-      _shuffledQueue = [currentItem, ...queueCopy];
-    } else {
-      _shuffledQueue = queueCopy;
+    for (var i = rest.length - 1; i > 0; i--) {
+      final j = _random.nextInt(i + 1);
+      final tmp = rest[i];
+      rest[i] = rest[j];
+      rest[j] = tmp;
     }
-
+    _shuffledQueue = currentItem != null ? [currentItem, ...rest] : rest;
     return _shuffledQueue;
   }
 
-  /// Disable shuffle
-  /// Returns to original order, maintaining current item position
   List<T> disableShuffle(T? currentItem) {
     _isShuffled = false;
-
-    if (currentItem == null || _originalQueue.isEmpty) {
-      return _originalQueue;
-    }
-
-    final currentIndex = _indexOfOccurrence(_originalQueue, currentItem);
-
-    if (currentIndex == -1) {
-      // Current item not in original queue, return as is
-      return _originalQueue;
-    }
-
     return _originalQueue;
   }
 
-  /// Reconciles both shuffle representations after the active queue changes.
-  ///
-  /// Identity matches run before equality matches so removing one of several
-  /// equal-valued occurrences removes that exact occurrence. Existing items
-  /// retain their original unshuffled order; newly queued items are appended.
   void synchronizeQueue(List<T> activeQueue) {
     if (!_isShuffled) return;
+    final unmatched = {for (var i = 0; i < activeQueue.length; i++) i};
+    final matched = <int, T>{};
 
-    final unmatchedActive =
-        activeQueue.indexed.map((entry) => entry.$1).toSet();
-    final matchedByOriginalIndex = <int, T>{};
-
-    void match(bool Function(T candidate, T original) matches) {
-      for (var originalIndex = 0;
-          originalIndex < _originalQueue.length;
-          originalIndex++) {
-        if (matchedByOriginalIndex.containsKey(originalIndex)) continue;
-        final original = _originalQueue[originalIndex];
-        int? activeIndex;
-        for (final candidateIndex in unmatchedActive) {
-          if (matches(activeQueue[candidateIndex], original)) {
-            activeIndex = candidateIndex;
+    void pass(bool Function(T a, T b) eq) {
+      for (var i = 0; i < _originalQueue.length; i++) {
+        if (matched.containsKey(i)) continue;
+        final target = _originalQueue[i];
+        int? matchIdx;
+        for (final idx in unmatched) {
+          if (eq(activeQueue[idx], target)) {
+            matchIdx = idx;
             break;
           }
         }
-        if (activeIndex == null) continue;
-        matchedByOriginalIndex[originalIndex] = activeQueue[activeIndex];
-        unmatchedActive.remove(activeIndex);
+        if (matchIdx == null) continue;
+        matched[i] = activeQueue[matchIdx];
+        unmatched.remove(matchIdx);
       }
     }
 
-    match(identical);
-    match((candidate, original) => candidate == original);
+    pass(identical);
+    pass((a, b) => a == b);
 
-    final synchronizedOriginal = <T>[];
-    for (var index = 0; index < _originalQueue.length; index++) {
-      if (matchedByOriginalIndex.containsKey(index)) {
-        synchronizedOriginal.add(matchedByOriginalIndex[index] as T);
-      }
-    }
-    for (final index in unmatchedActive) {
-      synchronizedOriginal.add(activeQueue[index]);
-    }
-    _originalQueue = synchronizedOriginal;
+    _originalQueue = [
+      for (var i = 0; i < _originalQueue.length; i++)
+        if (matched.containsKey(i)) matched[i] as T,
+      for (final idx in unmatched) activeQueue[idx],
+    ];
     _shuffledQueue = List<T>.from(activeQueue);
   }
 
-  List<T> toggleShuffle(List<T> queue, T? currentItem) {
-    if (_isShuffled) {
-      return disableShuffle(currentItem);
-    } else {
-      return enableShuffle(queue, currentItem);
-    }
-  }
-
-  void _fisherYatesShuffle(List<T> list) {
-    for (int i = list.length - 1; i > 0; i--) {
-      final j = _random.nextInt(i + 1);
-      final temp = list[i];
-      list[i] = list[j];
-      list[j] = temp;
-    }
-  }
+  List<T> toggleShuffle(List<T> queue, T? currentItem) =>
+      _isShuffled ? disableShuffle(currentItem) : enableShuffle(queue, currentItem);
 
   void reset() {
     _originalQueue = [];
@@ -180,9 +108,13 @@ class ShuffleService<T> {
     _isShuffled = false;
   }
 
-  int _indexOfOccurrence(List<T> queue, T item) {
-    final identicalIndex =
-        queue.indexWhere((candidate) => identical(candidate, item));
-    return identicalIndex == -1 ? queue.indexOf(item) : identicalIndex;
+  int? _findUnmatchedIndex(List<T> queue, Set<int> unmatched, T target) {
+    for (final i in unmatched) {
+      if (identical(queue[i], target)) return i;
+    }
+    for (final i in unmatched) {
+      if (queue[i] == target) return i;
+    }
+    return null;
   }
 }

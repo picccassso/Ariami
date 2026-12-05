@@ -3,23 +3,10 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 
 class GradientColors {
-  /// Primary dominant color (used at gradient center/start)
   final Color primary;
-
-  /// Secondary color (used for gradient middle/transition)
   final Color secondary;
-
-  /// Optional accent color (for highlights)
   final Color? accent;
-
-  /// Artwork colour selected specifically for whole-app dynamic theming.
-  ///
-  /// Player gradients keep using [primary], while the app theme can prefer a
-  /// vibrant swatch without changing the established player artwork treatment.
   final Color? themeSeed;
-
-  /// Ambient glow colours for the backdrop (up to three colours: the seed
-  /// plus up to two supporting artwork swatches).
   final List<Color>? ambientColors;
 
   const GradientColors({
@@ -37,15 +24,14 @@ class GradientColors {
   );
 
   @override
-  bool operator ==(Object other) {
-    if (identical(this, other)) return true;
-    return other is GradientColors &&
-        other.primary == primary &&
-        other.secondary == secondary &&
-        other.accent == accent &&
-        other.themeSeed == themeSeed &&
-        listEquals(other.ambientColors, ambientColors);
-  }
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GradientColors &&
+          other.primary == primary &&
+          other.secondary == secondary &&
+          other.accent == accent &&
+          other.themeSeed == themeSeed &&
+          listEquals(other.ambientColors, ambientColors);
 
   @override
   int get hashCode => Object.hash(

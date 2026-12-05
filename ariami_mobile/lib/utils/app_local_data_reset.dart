@@ -9,8 +9,8 @@ import '../services/audio/playback_state_manager.dart';
 import '../services/cache/cache_manager.dart';
 import '../services/color_extraction_service.dart';
 import '../services/download/download_manager.dart';
-import '../services/offline/offline_playback_service.dart';
 import '../services/offline/offline_copy_service.dart';
+import '../services/offline/offline_playback_service.dart';
 import '../services/playback_manager.dart';
 import '../services/playlist_service.dart';
 import '../services/profile_image_service.dart';
@@ -24,7 +24,7 @@ Future<void> clearAllLocalUserData({String? userId}) async {
   Object? firstError;
   StackTrace? firstStackTrace;
 
-  Future<void> clearStep(Future<void> Function() action) async {
+  Future<void> run(Future<void> Function() action) async {
     try {
       await action();
     } catch (error, stackTrace) {
@@ -33,37 +33,35 @@ Future<void> clearAllLocalUserData({String? userId}) async {
     }
   }
 
-  // Continue through every reset step if one local store is unavailable. The
-  // server unlink is first so a partial local-cleanup failure can never leave
-  // credentials or a saved endpoint behind.
-  await clearStep(() => ConnectionService().disconnectAndForgetServer());
-  await clearStep(() => PlaybackManager().stopAndClearQueue());
-  await clearStep(() => DownloadManager().clearAllDownloads());
-  await clearStep(() => CacheManager().clearAllCache());
-  await clearStep(() async {
-    final libraryDatabase = await LibrarySyncDatabase.create();
-    await libraryDatabase.clearAllData();
+  // Unlink server first so a partial local cleanup failure never leaves credentials behind.
+  await run(() => ConnectionService().disconnectAndForgetServer());
+  await run(() => PlaybackManager().stopAndClearQueue());
+  await run(() => DownloadManager().clearAllDownloads());
+  await run(() => CacheManager().clearAllCache());
+  await run(() async => (await LibrarySyncDatabase.create()).clearAllData());
+  await run(() => PlaylistService().clearAllPlaylistData());
+  await run(() => StreamingStatsService().resetAllStats());
+  await run(() => AccountStatsService().clearLocalOnly());
+  await run(() => ProfileImageService().clear());
+  await run(() async {
+    final dir = Directory(
+      '${(await getApplicationDocumentsDirectory()).path}/playlist_images',
+    );
+    if (await dir.exists()) await dir.delete(recursive: true);
   });
-  await clearStep(() => PlaylistService().clearAllPlaylistData());
-  await clearStep(() => StreamingStatsService().resetAllStats());
-  // Local wipe only: the account's stats stay on the server for other devices.
-  await clearStep(() => AccountStatsService().clearLocalOnly());
-  await clearStep(() => ProfileImageService().clear());
-  await clearStep(_deletePlaylistImagesDirectory);
-  await clearStep(() async {
-    final playbackStateManager = PlaybackStateManager();
-    await playbackStateManager.clearState();
-    await playbackStateManager.clearCompletePlaybackState();
+  await run(() async {
+    final mgr = PlaybackStateManager();
+    await mgr.clearState();
+    await mgr.clearCompletePlaybackState();
     if (userId != null && userId.trim().isNotEmpty) {
-      await playbackStateManager.clearCompletePlaybackState(userId: userId);
+      await mgr.clearCompletePlaybackState(userId: userId);
     }
   });
-  await clearStep(() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
+  await run(() async {
+    await (await SharedPreferences.getInstance()).clear();
     await reloadSharedPrefs();
   });
-  await clearStep(() async {
+  await run(() async {
     ThemeService().resetToDefaults();
     ColorExtractionService().clearCache();
     QualitySettingsService().resetToDefaults();
@@ -74,13 +72,5 @@ Future<void> clearAllLocalUserData({String? userId}) async {
 
   if (firstError != null) {
     Error.throwWithStackTrace(firstError!, firstStackTrace!);
-  }
-}
-
-Future<void> _deletePlaylistImagesDirectory() async {
-  final appDir = await getApplicationDocumentsDirectory();
-  final playlistImagesDir = Directory('${appDir.path}/playlist_images');
-  if (await playlistImagesDir.exists()) {
-    await playlistImagesDir.delete(recursive: true);
   }
 }

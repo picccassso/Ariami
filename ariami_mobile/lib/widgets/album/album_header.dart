@@ -1,91 +1,55 @@
 import 'package:flutter/material.dart';
 import '../../services/api/connection_service.dart';
+import '../../utils/image_decode.dart';
 import '../common/cached_artwork.dart';
 import '../common/sleeve_header.dart';
-import '../../utils/image_decode.dart';
 
 class AlbumArtworkHeader extends StatelessWidget {
-  final String? coverArt;
+  final String? coverArt, albumId;
   final String albumTitle;
-  final String? albumId;
 
-  const AlbumArtworkHeader({
-    super.key,
-    this.coverArt,
-    required this.albumTitle,
-    this.albumId,
-  });
+  const AlbumArtworkHeader({super.key, this.coverArt, required this.albumTitle, this.albumId});
 
   @override
-  Widget build(BuildContext context) => SleeveHeader(cover: _buildArtwork());
+  Widget build(BuildContext context) {
+    final connection = ConnectionService();
+    final url = connection.resolveServerUrl(coverArt);
 
-  Widget _buildArtwork({BoxFit fit = BoxFit.cover}) {
-    final connectionService = ConnectionService();
-    final authHeaders = connectionService.authHeaders;
-    final resolvedCoverArt = connectionService.resolveServerUrl(coverArt);
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
+    return SleeveHeader(
+      cover: LayoutBuilder(builder: (context, constraints) {
         final w = constraints.maxWidth.isFinite ? constraints.maxWidth : null;
         final h = constraints.maxHeight.isFinite ? constraints.maxHeight : null;
 
-        // If we have an albumId, use CachedArtwork for automatic caching
-        // CachedArtwork checks cache first, so it works even without a URL (offline mode)
         if (albumId != null) {
           return CachedArtwork(
             albumId: albumId!,
-            artworkUrl: resolvedCoverArt,
-            fit: fit,
+            artworkUrl: url,
+            fit: BoxFit.cover,
             width: w,
             height: h,
-            fallback: _buildFallbackArt(),
+            fallback: _fallback(),
           );
         }
-
-        if (resolvedCoverArt != null && resolvedCoverArt.isNotEmpty) {
+        if (url != null && url.isNotEmpty) {
           return Image(
-            image: resizedForDisplay(
-              context,
-              NetworkImage(resolvedCoverArt, headers: authHeaders),
-              w ?? h,
-            ),
+            image: resizedForDisplay(context, NetworkImage(url, headers: connection.authHeaders), w ?? h),
             width: w,
             height: h,
-            fit: fit,
-            loadingBuilder: (context, child, loadingProgress) {
-              if (loadingProgress == null) return child;
-              return const Center(child: CircularProgressIndicator());
-            },
-            errorBuilder: (context, error, stackTrace) {
-              return _buildFallbackArt();
-            },
+            fit: BoxFit.cover,
+            loadingBuilder: (_, child, p) => p == null ? child : const Center(child: CircularProgressIndicator()),
+            errorBuilder: (_, __, ___) => _fallback(),
           );
         }
-
-        return _buildFallbackArt();
-      },
+        return _fallback();
+      }),
     );
   }
 
-  Widget _buildFallbackArt() {
-    final colorIndex = albumTitle.hashCode % 5;
-    final colors = [
-      Colors.grey[900]!,
-      Colors.grey[800]!,
-      Colors.grey[700]!,
-      Colors.grey[600]!,
-      Colors.grey[850]!,
-    ];
-
+  Widget _fallback() {
+    final colors = [Colors.grey[900]!, Colors.grey[800]!, Colors.grey[700]!, Colors.grey[600]!, Colors.grey[850]!];
     return Container(
-      color: colors[colorIndex],
-      child: const Center(
-        child: Icon(
-          Icons.album,
-          size: 64,
-          color: Colors.white,
-        ),
-      ),
+      color: colors[albumTitle.hashCode % colors.length],
+      child: const Center(child: Icon(Icons.album, size: 64, color: Colors.white)),
     );
   }
 }

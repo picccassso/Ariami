@@ -3,37 +3,10 @@ import '../../../widgets/collection_play_buttons.dart';
 import '../../../widgets/download/collection_download_button.dart';
 
 class PlaylistActionButtons extends StatelessWidget {
-  /// Identifies this playlist as a playback source, so its Play button can
-  /// show what's playing when the user has asked for that. Imported playlists
-  /// must pass the server's id — that is what other devices publish.
   final String sourceId;
-
-  final bool isPlaylistFullyDownloaded;
-
-  final bool hasSongs;
-
-  final bool canReorder;
-
-  final bool isReorderMode;
-
-  /// Song IDs used to calculate live collection download progress.
+  final bool isPlaylistFullyDownloaded, hasSongs, canReorder, isReorderMode;
   final List<String> songIds;
-
-  /// Starts a download or removes an already-downloaded playlist.
-  final VoidCallback? onDownloadPlaylist;
-
-  /// Cancels and removes an in-progress playlist download.
-  final VoidCallback? onCancelDownload;
-
-  final VoidCallback? onPlay;
-
-  final VoidCallback? onShuffle;
-
-  final VoidCallback? onToggleReorder;
-
-  final VoidCallback? onAddSongs;
-
-  final VoidCallback? onMoreActions;
+  final VoidCallback? onDownloadPlaylist, onCancelDownload, onPlay, onShuffle, onToggleReorder, onAddSongs, onMoreActions;
 
   const PlaylistActionButtons({
     super.key,
@@ -53,61 +26,46 @@ class PlaylistActionButtons extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
-            children: [
-              CollectionDownloadButton(
-                songIds: songIds,
-                isFullyDownloaded: isPlaylistFullyDownloaded,
-                onPressed: onDownloadPlaylist,
-                onCancel: onCancelDownload,
-                collectionLabel: 'playlist',
-                iconSize: 28,
-              ),
-              IconButton(
-                icon: Icon(
-                  isReorderMode ? Icons.check_rounded : Icons.reorder_rounded,
-                  color: isReorderMode
-                      ? Theme.of(context).colorScheme.primary
-                      : null,
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(
+              children: [
+                CollectionDownloadButton(
+                  songIds: songIds,
+                  isFullyDownloaded: isPlaylistFullyDownloaded,
+                  onPressed: onDownloadPlaylist,
+                  onCancel: onCancelDownload,
+                  collectionLabel: 'playlist',
+                  iconSize: 28,
                 ),
-                onPressed: canReorder ? onToggleReorder : null,
-                iconSize: 28,
-              ),
-              IconButton(
-                icon: const Icon(Icons.add_rounded),
-                onPressed: onAddSongs,
-                iconSize: 28,
-              ),
-              IconButton(
-                icon: const Icon(Icons.more_vert_rounded),
-                onPressed: onMoreActions,
-                iconSize: 28,
-                tooltip: 'More actions',
-              ),
-            ],
-          ),
-
-          Row(
-            children: [
-              CollectionShuffleButton(
-                sourceId: sourceId,
-                onShuffle: hasSongs ? onShuffle : null,
-              ),
-              const SizedBox(width: 8),
-              CollectionPlayButton(
-                sourceId: sourceId,
-                onPlay: hasSongs ? onPlay : null,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+                IconButton(
+                  icon: Icon(
+                    isReorderMode ? Icons.check_rounded : Icons.reorder_rounded,
+                    color: isReorderMode ? Theme.of(context).colorScheme.primary : null,
+                  ),
+                  onPressed: canReorder ? onToggleReorder : null,
+                  iconSize: 28,
+                ),
+                IconButton(icon: const Icon(Icons.add_rounded), onPressed: onAddSongs, iconSize: 28),
+                IconButton(
+                  icon: const Icon(Icons.more_vert_rounded),
+                  onPressed: onMoreActions,
+                  iconSize: 28,
+                  tooltip: 'More actions',
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                CollectionShuffleButton(sourceId: sourceId, onShuffle: hasSongs ? onShuffle : null),
+                const SizedBox(width: 8),
+                CollectionPlayButton(sourceId: sourceId, onPlay: hasSongs ? onPlay : null),
+              ],
+            ),
+          ],
+        ),
+      );
 }

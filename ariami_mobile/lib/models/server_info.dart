@@ -3,18 +3,18 @@ library;
 import 'package:ariami_core/models/server_origin.dart';
 
 class ServerInfo {
-  final String server; // IP address
-  final String? lanServer; // Local network IP address
-  final String? lanServerAlias; // Friendly display alias for LAN IP
-  final String? tailscaleServer; // Remote Tailscale IP address
-  final String? tailscaleServerAlias; // Friendly display alias for Tailscale IP
+  final String server;
+  final String? lanServer;
+  final String? lanServerAlias;
+  final String? tailscaleServer;
+  final String? tailscaleServerAlias;
   final int port;
-  final String? publicOrigin; // Explicit HTTPS origin for public deployments.
-  final String name; // Server/computer name
+  final String? publicOrigin;
+  final String name;
   final String version;
-  final bool authRequired; // Whether server requires authentication
-  final bool legacyMode; // Whether server is in legacy mode (no users yet)
-  final String? registrationToken; // QR-scoped token for non-admin signup
+  final bool authRequired;
+  final bool legacyMode;
+  final String? registrationToken;
   final DownloadLimits downloadLimits;
 
   ServerInfo({
@@ -36,15 +36,14 @@ class ServerInfo {
   factory ServerInfo.fromJson(Map<String, dynamic> json) {
     final server = json['server'] as String;
     final lanServer = json['lanServer'] as String?;
-    final explicitTailscaleServer = json['tailscaleServer'] as String?;
-    final derivedTailscaleServer = explicitTailscaleServer ??
+    final tailscaleServer = json['tailscaleServer'] as String? ??
         ((lanServer != null && lanServer != server) ? server : null);
 
     return ServerInfo(
       server: server,
       lanServer: lanServer,
       lanServerAlias: json['lanServerAlias'] as String?,
-      tailscaleServer: derivedTailscaleServer,
+      tailscaleServer: tailscaleServer,
       tailscaleServerAlias: json['tailscaleServerAlias'] as String?,
       port: json['port'] as int,
       publicOrigin: json['publicOrigin'] as String?,
@@ -59,41 +58,32 @@ class ServerInfo {
     );
   }
 
-  Map<String, dynamic> toJson() {
-    return {
-      'server': server,
-      'lanServer': lanServer,
-      if (lanServerAlias != null) 'lanServerAlias': lanServerAlias,
-      'tailscaleServer': tailscaleServer,
-      if (tailscaleServerAlias != null)
-        'tailscaleServerAlias': tailscaleServerAlias,
-      'port': port,
-      if (publicOrigin != null) 'publicOrigin': publicOrigin,
-      'name': name,
-      'version': version,
-      'authRequired': authRequired,
-      'legacyMode': legacyMode,
-      'registrationToken': registrationToken,
-      'downloadLimits': downloadLimits.toJson(),
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'server': server,
+        'lanServer': lanServer,
+        if (lanServerAlias != null) 'lanServerAlias': lanServerAlias,
+        'tailscaleServer': tailscaleServer,
+        if (tailscaleServerAlias != null)
+          'tailscaleServerAlias': tailscaleServerAlias,
+        'port': port,
+        if (publicOrigin != null) 'publicOrigin': publicOrigin,
+        'name': name,
+        'version': version,
+        'authRequired': authRequired,
+        'legacyMode': legacyMode,
+        'registrationToken': registrationToken,
+        'downloadLimits': downloadLimits.toJson(),
+      };
 
   String get baseUrl => publicOrigin ?? 'http://$server:$port';
-
   String get wsUrl => websocketOriginFor(baseUrl);
-
   bool get isSecurePublicConnection => publicOrigin != null;
-
   bool get hasLanEndpoint => lanServer != null && lanServer!.isNotEmpty;
-
   bool get hasTailscaleEndpoint =>
       tailscaleServer != null && tailscaleServer!.isNotEmpty;
-
   bool get isUsingLanRoute => hasLanEndpoint && lanServer == server;
-
   bool get isUsingLocalNetworkRoute =>
       !isSecurePublicConnection && (isUsingLanRoute || !hasTailscaleEndpoint);
-
   bool get canRegister => legacyMode || registrationToken != null;
 
   String get routeLabel => isSecurePublicConnection
@@ -106,23 +96,7 @@ class ServerInfo {
           ? tailscaleServerAlias
           : null);
 
-  ServerInfo withServer(String ip) {
-    return ServerInfo(
-      server: ip,
-      lanServer: lanServer,
-      lanServerAlias: lanServerAlias,
-      tailscaleServer: tailscaleServer,
-      tailscaleServerAlias: tailscaleServerAlias,
-      port: port,
-      publicOrigin: publicOrigin,
-      name: name,
-      version: version,
-      authRequired: authRequired,
-      legacyMode: legacyMode,
-      registrationToken: registrationToken,
-      downloadLimits: downloadLimits,
-    );
-  }
+  ServerInfo withServer(String ip) => copyWith(server: ip);
 
   ServerInfo copyWith({
     String? server,
@@ -138,38 +112,32 @@ class ServerInfo {
     bool? legacyMode,
     String? registrationToken,
     DownloadLimits? downloadLimits,
-  }) {
-    return ServerInfo(
-      server: server ?? this.server,
-      lanServer: lanServer ?? this.lanServer,
-      lanServerAlias: lanServerAlias ?? this.lanServerAlias,
-      tailscaleServer: tailscaleServer ?? this.tailscaleServer,
-      tailscaleServerAlias:
-          tailscaleServerAlias ?? this.tailscaleServerAlias,
-      port: port ?? this.port,
-      publicOrigin: publicOrigin ?? this.publicOrigin,
-      name: name ?? this.name,
-      version: version ?? this.version,
-      authRequired: authRequired ?? this.authRequired,
-      legacyMode: legacyMode ?? this.legacyMode,
-      registrationToken: registrationToken ?? this.registrationToken,
-      downloadLimits: downloadLimits ?? this.downloadLimits,
-    );
-  }
+  }) =>
+      ServerInfo(
+        server: server ?? this.server,
+        lanServer: lanServer ?? this.lanServer,
+        lanServerAlias: lanServerAlias ?? this.lanServerAlias,
+        tailscaleServer: tailscaleServer ?? this.tailscaleServer,
+        tailscaleServerAlias: tailscaleServerAlias ?? this.tailscaleServerAlias,
+        port: port ?? this.port,
+        publicOrigin: publicOrigin ?? this.publicOrigin,
+        name: name ?? this.name,
+        version: version ?? this.version,
+        authRequired: authRequired ?? this.authRequired,
+        legacyMode: legacyMode ?? this.legacyMode,
+        registrationToken: registrationToken ?? this.registrationToken,
+        downloadLimits: downloadLimits ?? this.downloadLimits,
+      );
 
   @override
-  String toString() {
-    return 'ServerInfo(server: $server, lanServer: $lanServer, lanServerAlias: $lanServerAlias, tailscaleServer: $tailscaleServer, tailscaleServerAlias: $tailscaleServerAlias, port: $port, publicOrigin: $publicOrigin, name: $name, version: $version, authRequired: $authRequired, legacyMode: $legacyMode, hasRegistrationToken: ${registrationToken != null}, downloadLimits: $downloadLimits)';
-  }
+  String toString() =>
+      'ServerInfo(server: $server, lanServer: $lanServer, lanServerAlias: $lanServerAlias, tailscaleServer: $tailscaleServer, tailscaleServerAlias: $tailscaleServerAlias, port: $port, publicOrigin: $publicOrigin, name: $name, version: $version, authRequired: $authRequired, legacyMode: $legacyMode, hasRegistrationToken: ${registrationToken != null}, downloadLimits: $downloadLimits)';
 }
 
 String? _validatePublicOrigin(String? value) {
   if (value == null) return null;
-  final normalized = normalizeSecurePublicOrigin(value);
-  if (normalized == null) {
-    throw const FormatException('Invalid secure public origin');
-  }
-  return normalized;
+  return normalizeSecurePublicOrigin(value) ??
+      (throw const FormatException('Invalid secure public origin'));
 }
 
 class DownloadLimits {
@@ -192,29 +160,25 @@ class DownloadLimits {
     required this.maxQueuePerUser,
   });
 
-  factory DownloadLimits.fromJson(Map<String, dynamic>? json) {
-    if (json == null) return fallback;
-    return DownloadLimits(
-      maxConcurrent: json['maxConcurrent'] as int? ?? fallback.maxConcurrent,
-      maxQueue: json['maxQueue'] as int? ?? fallback.maxQueue,
-      maxConcurrentPerUser:
-          json['maxConcurrentPerUser'] as int? ?? fallback.maxConcurrentPerUser,
-      maxQueuePerUser:
-          json['maxQueuePerUser'] as int? ?? fallback.maxQueuePerUser,
-    );
-  }
+  factory DownloadLimits.fromJson(Map<String, dynamic>? json) => json == null
+      ? fallback
+      : DownloadLimits(
+          maxConcurrent: json['maxConcurrent'] as int? ?? fallback.maxConcurrent,
+          maxQueue: json['maxQueue'] as int? ?? fallback.maxQueue,
+          maxConcurrentPerUser: json['maxConcurrentPerUser'] as int? ??
+              fallback.maxConcurrentPerUser,
+          maxQueuePerUser:
+              json['maxQueuePerUser'] as int? ?? fallback.maxQueuePerUser,
+        );
 
-  Map<String, dynamic> toJson() {
-    return {
-      'maxConcurrent': maxConcurrent,
-      'maxQueue': maxQueue,
-      'maxConcurrentPerUser': maxConcurrentPerUser,
-      'maxQueuePerUser': maxQueuePerUser,
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'maxConcurrent': maxConcurrent,
+        'maxQueue': maxQueue,
+        'maxConcurrentPerUser': maxConcurrentPerUser,
+        'maxQueuePerUser': maxQueuePerUser,
+      };
 
   @override
-  String toString() {
-    return 'DownloadLimits(maxConcurrent: $maxConcurrent, maxQueue: $maxQueue, maxConcurrentPerUser: $maxConcurrentPerUser, maxQueuePerUser: $maxQueuePerUser)';
-  }
+  String toString() =>
+      'DownloadLimits(maxConcurrent: $maxConcurrent, maxQueue: $maxQueue, maxConcurrentPerUser: $maxConcurrentPerUser, maxQueuePerUser: $maxQueuePerUser)';
 }

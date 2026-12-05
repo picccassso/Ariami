@@ -16,272 +16,175 @@ class ColorExtractionService extends ChangeNotifier {
       ColorExtractionService._internal();
   factory ColorExtractionService() => _instance;
   ColorExtractionService._internal() {
-    // The service lives for the app lifetime. Retry an unresolved current
-    // cover when CachedArtwork or the download pipeline adds it to disk.
     _cacheManager.cacheUpdateStream.listen(_onCacheUpdated);
   }
 
   final CacheManager _cacheManager = CacheManager();
   final ConnectionService _connectionService = ConnectionService();
-
-  // Cache of extracted colors by cacheId (albumId or song_songId)
   final Map<String, GradientColors> _colorCache = {};
+  final Set<String> _pendingExtractions = {};
 
   GradientColors _currentColors = GradientColors.fallback;
   String? _currentCacheId;
   String? _requestedCacheId;
   Song? _requestedSong;
 
-  final Set<String> _pendingExtractions = {};
-
   GradientColors get currentColors => _currentColors;
-
-  /// Artwork identity that produced [currentColors].
   String? get currentCacheId => _currentCacheId;
+
+  static String _cacheIdFor(String songId, String? albumId) =>
+      albumId ?? 'song_$songId';
 
   Future<void> extractColorsForSong(Song? song) async {
     if (song == null) {
       _requestedCacheId = null;
       _requestedSong = null;
-      _currentColors = GradientColors.fallback;
-      _currentCacheId = null;
-      notifyListeners();
+      _resetCurrent();
       return;
     }
 
-    final cacheId = song.albumId ?? 'song_${song.id}';
+    final cacheId = _cacheIdFor(song.id, song.albumId);
     _requestedCacheId = cacheId;
     _requestedSong = song;
+    if (cacheId == _currentCacheId) return;
 
-    if (cacheId == _currentCacheId) {
+    final cached = _colorCache[cacheId];
+    if (cached != null) {
+      _publishIfCurrent(cacheId, cached);
       return;
     }
-
-    if (_colorCache.containsKey(cacheId)) {
-      if (_requestedCacheId == cacheId) {
-        _currentColors = _colorCache[cacheId]!;
-        _currentCacheId = cacheId;
-        notifyListeners();
-      }
-      return;
-    }
-
-    if (_pendingExtractions.contains(cacheId)) {
-      return;
-    }
-
-    _pendingExtractions.add(cacheId);
+    if (!_pendingExtractions.add(cacheId)) return;
 
     try {
-      GradientColors? colors;
-
-      final cachedPath = await _cacheManager.getArtworkPathWithFallback(
-        song.albumId != null ? '${song.albumId}_thumb' : cacheId,
-        song.albumId != null ? cacheId : null,
-      );
-
-      if (cachedPath != null) {
-        colors = await _extractFromFile(cachedPath);
-      }
-
-      if (colors == null && _connectionService.isConnected) {
-        final artworkUrl = _getArtworkUrl(song);
-        if (artworkUrl != null) {
-          colors = await _extractFromUrl(artworkUrl);
-        }
-      }
-
+      final colors = await _extractColors(song.id, song.albumId);
       if (colors == null) {
-        // Do not cache an extraction miss. A thumbnail or locally extracted
-        // cover can appear moments later, especially during offline startup.
-        // Leaving this identity unresolved allows the next playback/cache
-        // update to retry instead of pinning the dynamic theme to a stale seed.
-        if (_requestedCacheId == cacheId) {
-          _currentColors = GradientColors.fallback;
-          _currentCacheId = null;
-          notifyListeners();
-        }
+        if (_requestedCacheId == cacheId) _resetCurrent();
         return;
       }
-
       _colorCache[cacheId] = colors;
-
-      // Artwork extraction can finish out of order during a rapid skip. Only
-      // publish the result if this artwork still belongs to the active song.
-      if (_requestedCacheId == cacheId) {
-        _currentColors = colors;
-        _currentCacheId = cacheId;
-        notifyListeners();
-      }
+      _publishIfCurrent(cacheId, colors);
     } catch (e) {
-      print('[ColorExtractionService] Error extracting colors: $e');
-      if (_requestedCacheId == cacheId) {
-        _currentColors = GradientColors.fallback;
-        _currentCacheId = null;
-        notifyListeners();
-      }
+      debugPrint('[ColorExtractionService] Error extracting colors: $e');
+      if (_requestedCacheId == cacheId) _resetCurrent();
     } finally {
       _pendingExtractions.remove(cacheId);
     }
+  }
+
+  void _publishIfCurrent(String cacheId, GradientColors colors) {
+    if (_requestedCacheId != cacheId) return;
+    _currentColors = colors;
+    _currentCacheId = cacheId;
+    notifyListeners();
+  }
+
+  void _resetCurrent() {
+    _currentColors = GradientColors.fallback;
+    _currentCacheId = null;
+    notifyListeners();
   }
 
   void _onCacheUpdated(CacheUpdateEvent event) {
     if (!event.affectsArtworkCache) return;
     final song = _requestedSong;
     if (song == null) return;
-
-    final cacheId = song.albumId ?? 'song_${song.id}';
-    if (_currentCacheId == cacheId) return;
+    if (_currentCacheId == _cacheIdFor(song.id, song.albumId)) return;
     unawaited(extractColorsForSong(song));
   }
 
-  /// Get the dominant color for a specific song without changing the current theme
   Future<Color> getDominantColorForSong(String songId, String? albumId) async {
-    final cacheId = albumId ?? 'song_$songId';
-
-    if (_colorCache.containsKey(cacheId)) {
-      return _colorCache[cacheId]!.primary;
-    }
+    final cacheId = _cacheIdFor(songId, albumId);
+    final cached = _colorCache[cacheId];
+    if (cached != null) return cached.primary;
 
     try {
-      GradientColors? colors;
-
-      final cachedPath = await _cacheManager.getArtworkPathWithFallback(
-        albumId != null ? '${albumId}_thumb' : cacheId,
-        albumId != null ? cacheId : null,
-      );
-
-      if (cachedPath != null) {
-        colors = await _extractFromFile(cachedPath);
-      }
-
-      if (colors == null && _connectionService.isConnected) {
-        final serverInfo = _connectionService.serverInfo;
-        if (serverInfo != null) {
-          final baseUrl = '${serverInfo.baseUrl}/api';
-          final artworkUrl = albumId != null
-              ? '$baseUrl/artwork/$albumId'
-              : '$baseUrl/song-artwork/$songId';
-          colors = await _extractFromUrl(artworkUrl);
-        }
-      }
-
+      final colors = await _extractColors(songId, albumId);
       if (colors == null) return GradientColors.fallback.primary;
-
       _colorCache[cacheId] = colors;
       return colors.primary;
     } catch (e) {
-      print(
-          '[ColorExtractionService] Error extracting color for song $songId: $e');
+      debugPrint(
+        '[ColorExtractionService] Error extracting color for song $songId: $e',
+      );
       return GradientColors.fallback.primary;
     }
   }
 
-  Future<GradientColors?> _extractFromFile(String filePath) async {
-    try {
-      final file = File(filePath);
-      if (!await file.exists()) {
-        return null;
+  Future<GradientColors?> _extractColors(String songId, String? albumId) async {
+    final cacheId = _cacheIdFor(songId, albumId);
+    final cachedPath = await _cacheManager.getArtworkPathWithFallback(
+      albumId != null ? '${albumId}_thumb' : cacheId,
+      albumId != null ? cacheId : null,
+    );
+    if (cachedPath != null) {
+      final file = File(cachedPath);
+      if (await file.exists()) {
+        final colors = await _extractFromProvider(FileImage(file));
+        if (colors != null) return colors;
       }
-
-      final palette = await PaletteGenerator.fromImageProvider(
-        ResizeImage.resizeIfNeeded(120, null, FileImage(file)),
-        size: const Size(120, 120),
-        maximumColorCount: 16,
-      );
-
-      return _colorsFromPalette(palette);
-    } catch (e) {
-      print('[ColorExtractionService] Error extracting from file: $e');
-      return null;
     }
+
+    if (!_connectionService.isConnected) return null;
+    final serverInfo = _connectionService.serverInfo;
+    if (serverInfo == null) return null;
+    final url = albumId != null
+        ? '${serverInfo.baseUrl}/api/artwork/$albumId'
+        : '${serverInfo.baseUrl}/api/song-artwork/$songId';
+    final separator = url.contains('?') ? '&' : '?';
+    return _extractFromProvider(
+      NetworkImage(
+        '$url${separator}size=thumbnail',
+        headers: _connectionService.authHeaders,
+      ),
+    );
   }
 
-  Future<GradientColors?> _extractFromUrl(String url) async {
+  Future<GradientColors?> _extractFromProvider(ImageProvider provider) async {
     try {
-      final separator = url.contains('?') ? '&' : '?';
-      final thumbUrl = '$url${separator}size=thumbnail';
       final palette = await PaletteGenerator.fromImageProvider(
-        ResizeImage.resizeIfNeeded(
-          120,
-          null,
-          NetworkImage(thumbUrl, headers: _connectionService.authHeaders),
-        ),
+        ResizeImage.resizeIfNeeded(120, null, provider),
         size: const Size(120, 120),
         maximumColorCount: 16,
       );
-
       return _colorsFromPalette(palette);
     } catch (e) {
-      print('[ColorExtractionService] Error extracting from URL: $e');
+      debugPrint('[ColorExtractionService] Error extracting palette: $e');
       return null;
     }
   }
 
   GradientColors _colorsFromPalette(PaletteGenerator palette) {
-    // Keep the established dominant-first player gradient independent from the
-    // vibrant-first seed used by the whole-app dynamic theme.
     final primary = palette.dominantColor?.color ??
         palette.vibrantColor?.color ??
         GradientColors.fallback.primary;
-    final swatches = palette.paletteColors
-        .map(
-          (swatch) => (
-            color: swatch.color,
-            population: swatch.population,
-          ),
-        )
-        .toList();
+    final swatches = [
+      for (final s in palette.paletteColors)
+        (color: s.color, population: s.population),
+    ];
     final themeSeed = selectDynamicThemeSeed(swatches);
-    final ambientColors = themeSeed != null
-        ? selectAmbientColors(swatches, themeSeed)
-        : null;
-
-    final secondary = palette.darkMutedColor?.color ??
-        palette.darkVibrantColor?.color ??
-        _darken(primary, 0.3);
-
-    final accent =
-        palette.lightVibrantColor?.color ?? palette.vibrantColor?.color;
-
     return GradientColors(
       primary: primary,
-      secondary: secondary,
-      accent: accent,
+      secondary: palette.darkMutedColor?.color ??
+          palette.darkVibrantColor?.color ??
+          _darken(primary, 0.3),
+      accent: palette.lightVibrantColor?.color ?? palette.vibrantColor?.color,
       themeSeed: themeSeed,
-      ambientColors: ambientColors,
+      ambientColors:
+          themeSeed != null ? selectAmbientColors(swatches, themeSeed) : null,
     );
   }
 
-  /// Darken a color by a factor (0.0 = no change, 1.0 = black)
-  Color _darken(Color color, double factor) {
-    return Color.fromARGB(
-      (color.a * 255).round(),
-      ((color.r * 255) * (1 - factor)).round(),
-      ((color.g * 255) * (1 - factor)).round(),
-      ((color.b * 255) * (1 - factor)).round(),
-    );
-  }
-
-  String? _getArtworkUrl(Song song) {
-    final serverInfo = _connectionService.serverInfo;
-    if (serverInfo == null) return null;
-
-    final baseUrl = '${serverInfo.baseUrl}/api';
-
-    if (song.albumId != null) {
-      return '$baseUrl/artwork/${song.albumId}';
-    } else {
-      return '$baseUrl/song-artwork/${song.id}';
-    }
-  }
+  Color _darken(Color color, double factor) => Color.fromARGB(
+        (color.a * 255).round(),
+        (color.r * 255 * (1 - factor)).round(),
+        (color.g * 255 * (1 - factor)).round(),
+        (color.b * 255 * (1 - factor)).round(),
+      );
 
   void clearCache() {
     _colorCache.clear();
     _requestedCacheId = null;
     _requestedSong = null;
-    _currentColors = GradientColors.fallback;
-    _currentCacheId = null;
-    notifyListeners();
+    _resetCurrent();
   }
 }

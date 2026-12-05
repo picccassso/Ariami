@@ -3,10 +3,6 @@ import 'package:flutter/material.dart';
 import '../../utils/constants.dart';
 import '../../utils/responsive.dart';
 
-/// The collapsing top of an album, playlist or artist page, used as a
-/// [SliverAppBar.flexibleSpace]: the cover, crisp and left-aligned like the
-/// front of a sleeve, matching Premium Desktop's detail header. No blurred
-/// wash or glow behind it; the page wears the screen's own ground.
 class SleeveHeader extends StatelessWidget {
   const SleeveHeader({super.key, required this.cover});
 
@@ -44,10 +40,6 @@ class SleeveHeader extends StatelessWidget {
   }
 }
 
-/// The screen-wide two-ink ground ([PlayerColors.groundGradient]) cut to a
-/// box at the top of the content area, so a pinned bar over scrolling content
-/// is opaque without a seam against the ground around it. The content area
-/// is the right of the screen; a navigation sidebar takes the rest.
 class ScreenGround extends StatelessWidget {
   const ScreenGround({super.key});
 
@@ -56,7 +48,7 @@ class ScreenGround extends StatelessWidget {
     final colors = context.colors;
     final screen = MediaQuery.sizeOf(context);
     return LayoutBuilder(
-      builder: (context, box) {
+      builder: (_, box) {
         if (box.maxWidth <= 0 || box.maxHeight <= 0) {
           return const SizedBox.shrink();
         }
@@ -75,9 +67,6 @@ class ScreenGround extends StatelessWidget {
   }
 }
 
-/// The title block under a [SleeveHeader]: the name in display type, an
-/// optional [subtitle] (the album artist, a playlist's description) and a
-/// meta line led by what the page is ("Album, 2021, 12 songs, 48 min").
 class SleeveTitle extends StatelessWidget {
   const SleeveTitle({
     super.key,
@@ -92,7 +81,6 @@ class SleeveTitle extends StatelessWidget {
   final String meta;
   final EdgeInsets padding;
 
-  /// The style for [subtitle], for callers building it.
   static TextStyle subtitleStyle(BuildContext context) => TextStyle(
         fontSize: 16,
         fontWeight: FontWeight.w500,

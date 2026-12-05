@@ -14,41 +14,33 @@ import '../services/offline/offline_playback_service.dart';
 import '../services/playback_manager.dart';
 import '../services/playlist_service.dart';
 import '../services/stats/streaming_stats_service.dart';
+import '../utils/constants.dart';
 import '../utils/image_content_type.dart';
 import '../utils/image_upload.dart';
 import '../utils/responsive.dart';
+import '../utils/song_from_model.dart';
 import '../widgets/collection_play_buttons.dart';
 import '../widgets/common/cached_artwork.dart';
 import '../widgets/common/mini_player_aware_bottom_sheet.dart';
+import '../widgets/common/sleeve_header.dart';
 import '../widgets/library/album_grid_item.dart';
 import '../widgets/library/playlist_card.dart';
 import '../widgets/library/song_list_item.dart';
-import '../utils/song_from_model.dart';
-import '../widgets/common/sleeve_header.dart';
-import '../utils/constants.dart';
 
-/// Artist page: header with play/shuffle, the artist's top songs, their
-/// albums, compilations they appear on, and the playlists their songs appear
-/// on. Everything is derived from the in-memory library — no fetch.
 class ArtistDetailScreen extends StatelessWidget {
   const ArtistDetailScreen({super.key, required this.artistName});
-
   final String artistName;
 
   @override
-  Widget build(BuildContext context) {
-    // The whole screen re-renders when the library, playlists or listening
-    // stats change (all singletons are ChangeNotifiers).
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        LibraryController(),
-        PlaylistService(),
-        StreamingStatsService(),
-        ArtistImageService(),
-      ]),
-      builder: (context, _) => _buildContent(context),
-    );
-  }
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([
+          LibraryController(),
+          PlaylistService(),
+          StreamingStatsService(),
+          ArtistImageService(),
+        ]),
+        builder: (context, _) => _buildContent(context),
+      );
 
   Widget _buildContent(BuildContext context) {
     final library = LibraryController();
@@ -56,9 +48,6 @@ class ArtistDetailScreen extends StatelessWidget {
     final playlists = library.playlistsWithArtist(artistName);
     final tracks = library.artistTracks(artistName);
     final appearsOn = library.artistAppearsOn(artistName);
-    final topTracks = _topTracks(tracks, StreamingStatsService().getAllStats());
-    final artworkAlbum = _firstAlbumWithArtwork([...albums, ...appearsOn]);
-    final artworkSong = tracks.isEmpty ? null : tracks.first;
 
     if (albums.isEmpty && playlists.isEmpty && tracks.isEmpty) {
       return Scaffold(
@@ -72,23 +61,35 @@ class ArtistDetailScreen extends StatelessWidget {
       );
     }
 
+    final topTracks = _topTracks(tracks, StreamingStatsService().getAllStats());
+    final artworkAlbum = [...albums, ...appearsOn]
+        .cast<AlbumModel?>()
+        .firstWhere((a) => a?.coverArt?.trim().isNotEmpty == true, orElse: () => null);
+    final sourceId = PlaybackManager.artistSource(artistName);
+
     return Scaffold(
       body: CustomScrollView(
         slivers: [
-          // Prefer a custom artist photo, then known album cover, then song art.
           SliverAppBar(
             pinned: true,
             expandedHeight: detailHeaderHeight(context),
-            title: _CollapsedTitle(artistName),
+            title: Builder(
+              builder: (ctx) {
+                final s = ctx.dependOnInheritedWidgetOfExactType<FlexibleSpaceBarSettings>();
+                final opacity = (s != null && s.maxExtent > s.minExtent)
+                    ? (1 - ((s.currentExtent - s.minExtent) / (s.maxExtent - s.minExtent)) * 4).clamp(0.0, 1.0)
+                    : 1.0;
+                return Opacity(opacity: opacity, child: Text(artistName));
+              },
+            ),
             flexibleSpace: SleeveHeader(
               cover: _ArtistHeaderArtwork(
                 artistName: artistName,
                 album: artworkAlbum,
-                song: artworkSong,
+                song: tracks.isEmpty ? null : tracks.first,
               ),
             ),
           ),
-
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
@@ -105,16 +106,9 @@ class ArtistDetailScreen extends StatelessWidget {
                   const SizedBox(height: 16),
                   Row(
                     children: [
-                      CollectionPlayButton(
-                        sourceId: PlaybackManager.artistSource(artistName),
-                        onPlay: tracks.isEmpty ? null : () => _playAll(tracks),
-                      ),
+                      CollectionPlayButton(sourceId: sourceId, onPlay: tracks.isEmpty ? null : () => _play(tracks)),
                       const SizedBox(width: 12),
-                      CollectionShuffleButton(
-                        sourceId: PlaybackManager.artistSource(artistName),
-                        onShuffle:
-                            tracks.isEmpty ? null : () => _shuffleAll(tracks),
-                      ),
+                      CollectionShuffleButton(sourceId: sourceId, onShuffle: tracks.isEmpty ? null : () => _play(tracks, shuffle: true)),
                       const SizedBox(width: 8),
                       _ArtistPhotoMenu(artistName: artistName),
                     ],
@@ -123,75 +117,87 @@ class ArtistDetailScreen extends StatelessWidget {
               ),
             ),
           ),
-
           if (topTracks.isNotEmpty) ...[
-            const _SectionTitle('Top songs'),
+            _sectionTitle(context, 'Top songs'),
             SliverList(
               delegate: SliverChildBuilderDelegate(
-                (context, index) => _buildTrackItem(
-                  context,
-                  topTracks[index],
-                  topTracks,
-                  index,
-                ),
+                (_, i) => _buildTrackItem(topTracks[i], topTracks, i),
                 childCount: topTracks.length,
               ),
             ),
           ],
-
-          const _SectionTitle('Albums'),
-          if (albums.isEmpty)
-            const SliverToBoxAdapter(
-              child: _EmptyLine('No albums by this artist in your library.'),
-            )
-          else
-            _buildAlbumGrid(context, albums),
-
+          _sectionTitle(context, 'Albums'),
+          if (albums.isEmpty) _emptyLine('No albums by this artist in your library.') else _albumGrid(context, albums),
           if (appearsOn.isNotEmpty) ...[
-            const _SectionTitle('Appears on'),
-            _buildAlbumGrid(context, appearsOn),
+            _sectionTitle(context, 'Appears on'),
+            _albumGrid(context, appearsOn),
           ],
-
-          const _SectionTitle('Playlists'),
+          _sectionTitle(context, 'Playlists'),
           if (playlists.isEmpty)
-            const SliverToBoxAdapter(
-              child: _EmptyLine('Not on any playlists yet.'),
-            )
+            _emptyLine('Not on any playlists yet.')
           else
-            _buildPlaylistGrid(context, playlists),
-
-          // Bottom padding for mini player + download bar.
-          SliverPadding(
-            padding: EdgeInsets.only(
-              bottom: getMiniPlayerScrollBottomPadding(context),
+            _cardGrid(
+              playlists,
+              (p) => PlaylistCard(
+                key: ValueKey('playlist-${p.id}'),
+                playlist: p,
+                albumIds: p.songAlbumIds.values.toList(),
+                onTap: () => Navigator.of(context).pushNamed('/playlist', arguments: p.id),
+              ),
             ),
-          ),
+          SliverPadding(padding: EdgeInsets.only(bottom: getMiniPlayerScrollBottomPadding(context))),
         ],
       ),
     );
   }
 
-  Widget _buildTrackItem(
-    BuildContext context,
-    SongModel track,
-    List<SongModel> tracks,
-    int index,
-  ) {
+  Widget _sectionTitle(BuildContext context, String title) => SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Text(title, style: AppTheme.heading(22, color: context.colors.textPrimary)),
+        ),
+      );
+
+  Widget _emptyLine(String message) => SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: Text(message, style: TextStyle(fontSize: 13, color: Colors.grey[600])),
+        ),
+      );
+
+  Widget _albumGrid(BuildContext context, List<AlbumModel> albums) => _cardGrid(
+        albums,
+        (a) => AlbumGridItem(
+          key: ValueKey('album-${a.id}'),
+          album: a,
+          artistLinkEnabled: false,
+          onTap: () => Navigator.of(context).pushNamed('/album', arguments: a),
+        ),
+      );
+
+  Widget _cardGrid<T>(List<T> items, Widget Function(T) buildItem) => SliverPadding(
+        padding: const EdgeInsets.all(16),
+        sliver: SliverGrid(
+          gridDelegate: responsiveCardGridDelegate(),
+          delegate: SliverChildBuilderDelegate((_, i) => buildItem(items[i]), childCount: items.length),
+        ),
+      );
+
+  Widget _buildTrackItem(SongModel track, List<SongModel> tracks, int index) {
     final state = LibraryController().state;
     final isOffline = OfflinePlaybackService().isOfflineModeEnabled;
     final isDownloaded = state.isSongDownloaded(track.id);
     final isCached = state.isSongCached(track.id);
+    final isAvailable = !isOffline || isDownloaded || isCached;
     final album = _albumFor(track.albumId);
 
     return SongListItem(
       key: ValueKey('song-${track.id}'),
       song: track,
-      onTap: (!isOffline || isDownloaded || isCached)
-          ? () => _playTrack(track, index, tracks)
-          : null,
+      onTap: isAvailable ? () => _play(tracks, tapped: track, index: index) : null,
       isDownloaded: isDownloaded,
       isCached: isCached,
-      isAvailable: !isOffline || isDownloaded || isCached,
+      isAvailable: isAvailable,
       isOfflineCopy: state.isOfflineCopySong(track.id),
       albumName: album?.title,
       albumArtist: album?.artist,
@@ -199,298 +205,94 @@ class ArtistDetailScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildAlbumGrid(BuildContext context, List<AlbumModel> albums) {
-    return SliverPadding(
-      padding: const EdgeInsets.all(16.0),
-      sliver: SliverGrid(
-        gridDelegate: responsiveCardGridDelegate(),
-        delegate: SliverChildBuilderDelegate(
-          (context, index) {
-            final album = albums[index];
-            return AlbumGridItem(
-              key: ValueKey('album-${album.id}'),
-              album: album,
-              artistLinkEnabled: false,
-              onTap: () =>
-                  Navigator.of(context).pushNamed('/album', arguments: album),
-            );
-          },
-          childCount: albums.length,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPlaylistGrid(
-    BuildContext context,
-    List<PlaylistModel> playlists,
-  ) {
-    return SliverPadding(
-      padding: const EdgeInsets.all(16.0),
-      sliver: SliverGrid(
-        gridDelegate: responsiveCardGridDelegate(),
-        delegate: SliverChildBuilderDelegate(
-          (context, index) {
-            final playlist = playlists[index];
-            return PlaylistCard(
-              key: ValueKey('playlist-${playlist.id}'),
-              playlist: playlist,
-              albumIds: playlist.songAlbumIds.values.toList(),
-              onTap: () => Navigator.of(context)
-                  .pushNamed('/playlist', arguments: playlist.id),
-            );
-          },
-          childCount: playlists.length,
-        ),
-      ),
-    );
-  }
-
-  /// Tracks that can be played in the current mode: everything online, or
-  /// only the downloaded/cached ones in offline mode.
   List<SongModel> _availableTracks(List<SongModel> tracks) {
     if (!OfflinePlaybackService().isOfflineModeEnabled) return tracks;
     final state = LibraryController().state;
-    return [
-      for (final track in tracks)
-        if (state.isSongDownloaded(track.id) || state.isSongCached(track.id))
-          track,
-    ];
+    return [for (final t in tracks) if (state.isSongDownloaded(t.id) || state.isSongCached(t.id)) t];
   }
 
-  Song _toSong(SongModel songModel) {
-    final album = _albumFor(songModel.albumId);
-    return songFromModel(
-      songModel,
-      album: album?.title,
-      albumArtist: album?.artist,
-    );
+  Song _toSong(SongModel model) {
+    final album = _albumFor(model.albumId);
+    return songFromModel(model, album: album?.title, albumArtist: album?.artist);
   }
 
-  void _playAll(List<SongModel> tracks) {
-    final songs = [
-      for (final track in _availableTracks(tracks)) _toSong(track)
-    ];
-    if (songs.isEmpty) return;
-    PlaybackManager().playSongs(
-      songs,
-      sourceId: PlaybackManager.artistSource(artistName),
-    );
-  }
-
-  void _shuffleAll(List<SongModel> tracks) {
-    final songs = [
-      for (final track in _availableTracks(tracks)) _toSong(track)
-    ];
-    if (songs.isEmpty) return;
-    PlaybackManager().playShuffled(
-      songs,
-      sourceId: PlaybackManager.artistSource(artistName),
-    );
-  }
-
-  void _playTrack(SongModel track, int index, List<SongModel> tracks) {
-    List<SongModel> queueTracks;
-    int startIndex;
-    if (OfflinePlaybackService().isOfflineModeEnabled) {
-      queueTracks = _availableTracks(tracks);
-      startIndex = queueTracks.indexWhere((song) => song.id == track.id);
-      if (startIndex == -1) startIndex = 0;
-    } else {
-      queueTracks = tracks;
-      startIndex = index;
-    }
+  void _play(List<SongModel> tracks, {bool shuffle = false, SongModel? tapped, int? index}) {
+    final isOffline = OfflinePlaybackService().isOfflineModeEnabled;
+    final queueTracks = isOffline ? _availableTracks(tracks) : tracks;
     if (queueTracks.isEmpty) return;
-
-    final songs = [
-      for (final queueTrack in queueTracks) _toSong(queueTrack),
-    ];
-    PlaybackManager().playTappedSong(
-      songs,
-      index: startIndex,
-      sourceId: PlaybackManager.artistSource(artistName),
-    );
-  }
-
-  AlbumModel? _albumFor(String? albumId) {
-    if (albumId == null) return null;
-    for (final album in LibraryController().state.albums) {
-      if (album.id == albumId) return album;
+    final songs = [for (final t in queueTracks) _toSong(t)];
+    final sourceId = PlaybackManager.artistSource(artistName);
+    if (tapped != null) {
+      final start = isOffline
+          ? queueTracks.indexWhere((s) => s.id == tapped.id).clamp(0, queueTracks.length - 1)
+          : (index ?? 0);
+      PlaybackManager().playTappedSong(songs, index: start, sourceId: sourceId);
+    } else if (shuffle) {
+      PlaybackManager().playShuffled(songs, sourceId: sourceId);
+    } else {
+      PlaybackManager().playSongs(songs, sourceId: sourceId);
     }
-    return null;
   }
 
-  String _plural(int count, String noun) =>
-      '$count $noun${count == 1 ? '' : 's'}';
+  AlbumModel? _albumFor(String? id) => id == null
+      ? null
+      : LibraryController().state.albums.cast<AlbumModel?>().firstWhere((a) => a?.id == id, orElse: () => null);
+
+  String _plural(int n, String noun) => '$n $noun${n == 1 ? '' : 's'}';
 }
 
-/// How many of an artist's songs the page lists — the full discography makes
-/// the page one long list, so the section caps at the most-listened songs.
-const int _topSongsLimit = 10;
-
-/// Ranks [tracks] by listening stats and caps the list at [_topSongsLimit].
-/// Unplayed songs keep their library order below the played ones, so the
-/// section stays short but never empty.
 List<SongModel> _topTracks(List<SongModel> tracks, List<SongStats> stats) {
-  final statsById = <String, SongStats>{
-    for (final stat in stats) stat.songId: stat,
-  };
-  final ranked = <({SongModel track, int plays, Duration listened, int index})>[
+  final byId = {for (final s in stats) s.songId: s};
+  final ranked = [
     for (var i = 0; i < tracks.length; i++)
-      (
-        track: tracks[i],
-        plays: statsById[tracks[i].id]?.playCount ?? 0,
-        listened: statsById[tracks[i].id]?.totalTime ?? Duration.zero,
-        index: i,
-      ),
+      (track: tracks[i], plays: byId[tracks[i].id]?.playCount ?? 0, listened: byId[tracks[i].id]?.totalTime ?? Duration.zero, index: i),
   ]..sort((a, b) {
       if (a.plays != b.plays) return b.plays.compareTo(a.plays);
       if (a.listened != b.listened) return b.listened.compareTo(a.listened);
-      // The sort isn't stable, so the library order breaks ties explicitly.
       return a.index.compareTo(b.index);
     });
-  return [for (final entry in ranked.take(_topSongsLimit)) entry.track];
+  return [for (final e in ranked.take(10)) e.track];
 }
 
-/// Static section title matching the library's section header text style.
-/// App bar title that only fades in once the header has collapsed, so the
-/// name isn't shown twice while the big header name is still on screen.
-class _CollapsedTitle extends StatelessWidget {
-  const _CollapsedTitle(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final settings =
-        context.dependOnInheritedWidgetOfExactType<FlexibleSpaceBarSettings>();
-    var opacity = 1.0;
-    if (settings != null && settings.maxExtent > settings.minExtent) {
-      final expanded = (settings.currentExtent - settings.minExtent) /
-          (settings.maxExtent - settings.minExtent);
-      opacity = (1 - expanded * 4).clamp(0.0, 1.0);
-    }
-    return Opacity(opacity: opacity, child: Text(text));
-  }
-}
-
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle(this.title);
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
-        child: Text(
-          title,
-          style: AppTheme.heading(22, color: context.colors.textPrimary),
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyLine extends StatelessWidget {
-  const _EmptyLine(this.message);
-
-  final String message;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 4.0),
-      child: Text(
-        message,
-        style: TextStyle(fontSize: 13, color: Colors.grey[600]),
-      ),
-    );
-  }
-}
-
-AlbumModel? _firstAlbumWithArtwork(Iterable<AlbumModel> albums) {
-  for (final album in albums) {
-    if (album.coverArt?.trim().isNotEmpty == true) return album;
-  }
-  return null;
-}
-
-/// Best available artwork as the artist header (custom photo, then album art, then song art, then placeholder).
 class _ArtistHeaderArtwork extends StatelessWidget {
-  const _ArtistHeaderArtwork({
-    required this.artistName,
-    required this.album,
-    required this.song,
-  });
-
+  const _ArtistHeaderArtwork({required this.artistName, required this.album, required this.song});
   final String artistName;
   final AlbumModel? album;
   final SongModel? song;
 
+  Widget _cover(String key, String albumId, String? url, Widget fallback) => CachedArtwork(
+        key: ValueKey(key),
+        albumId: albumId,
+        artworkUrl: url,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        fallback: fallback,
+        fallbackIcon: Icons.person_rounded,
+      );
+
   @override
   Widget build(BuildContext context) {
-    final apiClient = ConnectionService().apiClient;
-    final customImageVersion =
-        ArtistImageService().artistImageVersion(artistName);
-
-    final songArtwork = song == null
-        ? _buildPlaceholder()
-        : CachedArtwork(
-            key: ValueKey('artist-header-song-${song!.id}'),
-            albumId: 'song_${song!.id}',
-            artworkUrl: apiClient == null
-                ? null
-                : '${apiClient.baseUrl}/song-artwork/${song!.id}',
-            fit: BoxFit.cover,
-            width: double.infinity,
-            height: double.infinity,
-            fallback: _buildPlaceholder(),
-            fallbackIcon: Icons.person_rounded,
-          );
-
-    final albumArtwork = album == null
-        ? songArtwork
-        : CachedArtwork(
-            key: ValueKey('artist-header-album-${album!.id}'),
-            albumId: album!.id,
-            artworkUrl: album!.coverArt,
-            fit: BoxFit.cover,
-            width: double.infinity,
-            height: double.infinity,
-            fallback: songArtwork,
-            fallbackIcon: Icons.person_rounded,
-          );
-
-    final artworkWidget = customImageVersion != null
-        ? CachedArtwork(
-            key: ValueKey(
-                'artist-header-custom-$artistName-$customImageVersion'),
-            albumId:
-                'artist_${normalizeArtistKey(artistName)}_v$customImageVersion',
-            artworkUrl: apiClient?.artistImageUrl(
-              artistName,
-              version: customImageVersion,
-            ),
-            fit: BoxFit.cover,
-            width: double.infinity,
-            height: double.infinity,
-            fallback: albumArtwork,
-            fallbackIcon: Icons.person_rounded,
-          )
-        : albumArtwork;
-
-    return artworkWidget;
-  }
-
-  Widget _buildPlaceholder() {
-    return Container(
+    final api = ConnectionService().apiClient;
+    final version = ArtistImageService().artistImageVersion(artistName);
+    final placeholder = Container(
       color: Colors.grey[800],
-      child: const Center(
-        child: Icon(Icons.person_rounded, size: 80, color: Colors.white),
-      ),
+      child: const Center(child: Icon(Icons.person_rounded, size: 80, color: Colors.white)),
     );
+    final songArt = song == null
+        ? placeholder
+        : _cover('artist-header-song-${song!.id}', 'song_${song!.id}', api == null ? null : '${api.baseUrl}/song-artwork/${song!.id}', placeholder);
+    final albumArt = album == null
+        ? songArt
+        : _cover('artist-header-album-${album!.id}', album!.id, album!.coverArt, songArt);
+    return version == null
+        ? albumArt
+        : _cover(
+            'artist-header-custom-$artistName-$version',
+            'artist_${normalizeArtistKey(artistName)}_v$version',
+            api?.artistImageUrl(artistName, version: version),
+            albumArt,
+          );
   }
 }
 
@@ -500,120 +302,68 @@ class _ArtistPhotoMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hasCustomPhoto =
-        ArtistImageService().artistImageVersion(artistName) != null;
-
+    final hasCustom = ArtistImageService().artistImageVersion(artistName) != null;
+    PopupMenuItem<String> item(String v, IconData icon, String label) => PopupMenuItem(
+          value: v,
+          child: Row(children: [Icon(icon, size: 20), const SizedBox(width: 12), Text(label)]),
+        );
     return PopupMenuButton<String>(
       icon: const Icon(Icons.more_vert_rounded),
       tooltip: 'Artist options',
-      onSelected: (value) async {
-        if (value == 'change_photo') {
-          await _pickAndUploadPhoto(context, artistName);
-        } else if (value == 'remove_photo') {
-          await _removePhoto(context, artistName);
+      onSelected: (v) {
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        if (v == 'change') {
+          _pickAndUpload(messenger);
+        } else {
+          _remove(messenger);
         }
       },
-      itemBuilder: (context) => [
-        const PopupMenuItem(
-          value: 'change_photo',
-          child: Row(
-            children: [
-              Icon(Icons.photo_camera_rounded, size: 20),
-              SizedBox(width: 12),
-              Text('Change photo'),
-            ],
-          ),
-        ),
-        if (hasCustomPhoto)
-          const PopupMenuItem(
-            value: 'remove_photo',
-            child: Row(
-              children: [
-                Icon(Icons.delete_outline_rounded, size: 20),
-                SizedBox(width: 12),
-                Text('Remove photo'),
-              ],
-            ),
-          ),
+      itemBuilder: (_) => [
+        item('change', Icons.photo_camera_rounded, 'Change photo'),
+        if (hasCustom) item('remove', Icons.delete_outline_rounded, 'Remove photo'),
       ],
     );
   }
 
-  Future<void> _pickAndUploadPhoto(
-    BuildContext context,
-    String artistName,
-  ) async {
+  Future<void> _pickAndUpload(ScaffoldMessengerState? messenger) async {
     PlatformFile? file;
     try {
       file = await FilePicker.pickFile(type: FileType.image);
     } catch (_) {
-      if (!context.mounted) return;
-      _showToast(context, 'Could not open photo picker.');
-      return;
+      return _toast(messenger, 'Could not open photo picker.');
     }
-    if (file == null || !context.mounted) return;
+    if (file == null) return;
 
     Uint8List? bytes;
     try {
       bytes = await downscaleIfOversized(await file.readAsBytes());
-    } catch (_) {
-      bytes = null;
-    }
-
-    if (bytes == null || bytes.isEmpty) {
-      if (context.mounted) _showToast(context, 'Could not read that photo.');
-      return;
-    }
-    if (bytes.lengthInBytes > maxImageUploadBytes) {
-      if (context.mounted) {
-        _showToast(context, 'Photo is too large (max 5 MB).');
-      }
-      return;
-    }
+    } catch (_) {}
+    if (bytes == null || bytes.isEmpty) return _toast(messenger, 'Could not read that photo.');
+    if (bytes.lengthInBytes > maxImageUploadBytes) return _toast(messenger, 'Photo is too large (max 5 MB).');
 
     final contentType = detectImageContentType(bytes, file.name);
-    if (contentType == null) {
-      if (context.mounted) {
-        _showToast(context, 'Choose a JPG, PNG or WebP image.');
-      }
-      return;
-    }
+    if (contentType == null) return _toast(messenger, 'Choose a JPG, PNG or WebP image.');
 
     try {
-      await ArtistImageService().putArtistPhoto(
-        artistName,
-        bytes,
-        contentType,
-      );
-      if (context.mounted) _showToast(context, 'Artist photo updated');
+      await ArtistImageService().putArtistPhoto(artistName, bytes, contentType);
+      _toast(messenger, 'Artist photo updated');
     } catch (_) {
-      if (context.mounted) {
-        _showToast(context, 'Could not update artist photo.');
-      }
+      _toast(messenger, 'Could not update artist photo.');
     }
   }
 
-  Future<void> _removePhoto(BuildContext context, String artistName) async {
+  Future<void> _remove(ScaffoldMessengerState? messenger) async {
     try {
       await ArtistImageService().deleteArtistPhoto(artistName);
-      if (context.mounted) _showToast(context, 'Artist photo removed');
+      _toast(messenger, 'Artist photo removed');
     } catch (_) {
-      if (context.mounted) {
-        _showToast(context, 'Could not remove artist photo.');
-      }
+      _toast(messenger, 'Could not remove artist photo.');
     }
   }
 
-  void _showToast(BuildContext context, String message) {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(message),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 3),
-      ),
-    );
+  void _toast(ScaffoldMessengerState? messenger, String message) {
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message), behavior: SnackBarBehavior.floating, duration: const Duration(seconds: 3)));
   }
 }

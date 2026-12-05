@@ -2,19 +2,55 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../common/mini_player_aware_bottom_sheet.dart';
+import 'progress_fill.dart';
+
+Widget buildPlayerLyricsButton(
+  BuildContext context, {
+  required bool hasLyrics,
+  required bool isLyricsVisible,
+  VoidCallback? onToggleLyrics,
+  double iconSize = 24,
+  double inactiveAlpha = 0.7,
+  bool compact = false,
+}) {
+  final scheme = Theme.of(context).colorScheme;
+  return playerIconBtn(
+    Icons.lyrics_outlined,
+    hasLyrics ? onToggleLyrics : null,
+    size: iconSize,
+    compact: compact,
+    color: !hasLyrics
+        ? scheme.onSurface.withValues(alpha: 0.25)
+        : (isLyricsVisible ? scheme.primary : scheme.onSurface.withValues(alpha: inactiveAlpha)),
+    tooltip: hasLyrics ? (isLyricsVisible ? 'Hide lyrics' : 'Show lyrics') : 'No lyrics available',
+  );
+}
+
+Widget buildPlayerSongOptionsButton(
+  BuildContext context, {
+  VoidCallback? onAddToPlaylist,
+  VoidCallback? onPlayNext,
+  VoidCallback? onAddToQueue,
+  double iconSize = 24,
+  bool compact = false,
+}) =>
+    playerIconBtn(
+      LucideIcons.listPlus,
+      () => showPlayerSongOptionsSheet(
+        context,
+        onAddToPlaylist: onAddToPlaylist,
+        onPlayNext: onPlayNext,
+        onAddToQueue: onAddToQueue,
+      ),
+      size: iconSize,
+      compact: compact,
+      tooltip: 'Song options',
+    );
 
 class PlayerSecondaryControls extends StatelessWidget {
-  final Widget? outputButton;
-
-  /// Shown under the row, e.g. which device playback is routed to.
-  final Widget? outputCaption;
-  final VoidCallback? onOpenQueue;
-  final VoidCallback? onAddToPlaylist;
-  final VoidCallback? onPlayNext;
-  final VoidCallback? onAddToQueue;
-  final bool isLyricsVisible;
-  final bool hasLyrics;
-  final VoidCallback? onToggleLyrics;
+  final Widget? outputButton, outputCaption;
+  final VoidCallback? onOpenQueue, onAddToPlaylist, onPlayNext, onAddToQueue, onToggleLyrics;
+  final bool isLyricsVisible, hasLyrics;
 
   const PlayerSecondaryControls({
     super.key,
@@ -29,59 +65,32 @@ class PlayerSecondaryControls extends StatelessWidget {
     this.onToggleLyrics,
   });
 
-  bool get _hasSongActions =>
-      onAddToPlaylist != null || onPlayNext != null || onAddToQueue != null;
-
   @override
   Widget build(BuildContext context) {
+    final hasActions = onAddToPlaylist != null || onPlayNext != null || onAddToQueue != null;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0),
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              IconButton(
-                icon: Icon(
-                  Icons.lyrics_outlined,
-                  color: !hasLyrics
-                      ? Theme.of(context)
-                          .colorScheme
-                          .onSurface
-                          .withValues(alpha: 0.25)
-                      : (isLyricsVisible
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context)
-                              .colorScheme
-                              .onSurface
-                              .withValues(alpha: 0.7)),
-                ),
-                onPressed: hasLyrics ? onToggleLyrics : null,
-                tooltip: hasLyrics
-                    ? (isLyricsVisible ? 'Hide lyrics' : 'Show lyrics')
-                    : 'No lyrics available',
-                iconSize: 24,
+              buildPlayerLyricsButton(
+                context,
+                hasLyrics: hasLyrics,
+                isLyricsVisible: isLyricsVisible,
+                onToggleLyrics: onToggleLyrics,
               ),
               outputButton ?? const SizedBox(width: 48, height: 48),
-              if (_hasSongActions)
-                IconButton(
-                  icon: const Icon(LucideIcons.listPlus),
-                  onPressed: () => showPlayerSongOptionsSheet(
-                    context,
-                    onAddToPlaylist: onAddToPlaylist,
-                    onPlayNext: onPlayNext,
-                    onAddToQueue: onAddToQueue,
-                  ),
-                  tooltip: 'Song options',
-                  iconSize: 24,
+              if (hasActions)
+                buildPlayerSongOptionsButton(
+                  context,
+                  onAddToPlaylist: onAddToPlaylist,
+                  onPlayNext: onPlayNext,
+                  onAddToQueue: onAddToQueue,
                 ),
-              IconButton(
-                icon: const Icon(LucideIcons.listMusic),
-                onPressed: onOpenQueue,
-                tooltip: 'View queue',
-                iconSize: 24,
-              ),
+              playerIconBtn(LucideIcons.listMusic, onOpenQueue, size: 24, tooltip: 'View queue'),
             ],
           ),
           if (outputCaption != null) outputCaption!,
@@ -89,7 +98,6 @@ class PlayerSecondaryControls extends StatelessWidget {
       ),
     );
   }
-
 }
 
 Future<void> showPlayerSongOptionsSheet(
@@ -98,37 +106,21 @@ Future<void> showPlayerSongOptionsSheet(
   VoidCallback? onPlayNext,
   VoidCallback? onAddToQueue,
 }) {
+  ListTile tile(IconData icon, String title, VoidCallback onTap) => ListTile(
+        leading: Icon(icon),
+        title: Text(title),
+        onTap: () {
+          Navigator.pop(context);
+          onTap();
+        },
+      );
   return showAriamiSheet<void>(
     context: context,
     header: const AriamiSheetHeader(title: 'Song Options'),
     items: [
-      if (onAddToPlaylist != null)
-        ListTile(
-          leading: const Icon(LucideIcons.listPlus),
-          title: const Text('Add to playlist'),
-          onTap: () {
-            Navigator.pop(context);
-            onAddToPlaylist();
-          },
-        ),
-      if (onPlayNext != null)
-        ListTile(
-          leading: const Icon(Icons.skip_next_rounded),
-          title: const Text('Play next'),
-          onTap: () {
-            Navigator.pop(context);
-            onPlayNext();
-          },
-        ),
-      if (onAddToQueue != null)
-        ListTile(
-          leading: const Icon(Icons.queue_music_rounded),
-          title: const Text('Add to end of queue'),
-          onTap: () {
-            Navigator.pop(context);
-            onAddToQueue();
-          },
-        ),
+      if (onAddToPlaylist != null) tile(LucideIcons.listPlus, 'Add to playlist', onAddToPlaylist),
+      if (onPlayNext != null) tile(Icons.skip_next_rounded, 'Play next', onPlayNext),
+      if (onAddToQueue != null) tile(Icons.queue_music_rounded, 'Add to end of queue', onAddToQueue),
     ],
   );
 }

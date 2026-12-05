@@ -4,8 +4,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 typedef LegacyMusicDiscoveryApiKeyReader = Future<String?> Function();
 
-/// Stores the public Last.fm application key without using credential UI.
-/// Actual secrets and session tokens remain in secure storage elsewhere.
 class MusicDiscoveryApiKeyStore {
   const MusicDiscoveryApiKeyStore();
 
@@ -35,17 +33,10 @@ class MusicDiscoveryApiKeyStore {
 
   Future<void> write(SharedPreferences preferences, String value) async {
     await preferences.setBool(_migrationAttemptedKey, true);
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) {
-      await delete(preferences);
-      return;
-    }
-    await preferences.setString(key, trimmed);
+    await _writeOrDelete(preferences, key, value);
   }
 
   Future<void> delete(SharedPreferences preferences) async {
-    // Keep the migration marker so clearing the key cannot resurrect a
-    // legacy secure-storage copy on the next open.
     await preferences.setBool(_migrationAttemptedKey, true);
     await preferences.remove(key);
   }
@@ -53,28 +44,33 @@ class MusicDiscoveryApiKeyStore {
   Future<String?> readHouseholdCache(
     SharedPreferences preferences,
     String scope,
-  ) async {
-    return _readKey(preferences, _householdCacheKey(scope));
-  }
+  ) async =>
+      _readKey(preferences, _householdCacheKey(scope));
 
   Future<void> writeHouseholdCache(
     SharedPreferences preferences,
     String scope,
     String value,
-  ) async {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) {
-      await deleteHouseholdCache(preferences, scope);
-      return;
-    }
-    await preferences.setString(_householdCacheKey(scope), trimmed);
-  }
+  ) =>
+      _writeOrDelete(preferences, _householdCacheKey(scope), value);
 
   Future<void> deleteHouseholdCache(
     SharedPreferences preferences,
     String scope,
+  ) =>
+      preferences.remove(_householdCacheKey(scope));
+
+  static Future<void> _writeOrDelete(
+    SharedPreferences preferences,
+    String storageKey,
+    String value,
   ) async {
-    await preferences.remove(_householdCacheKey(scope));
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      await preferences.remove(storageKey);
+    } else {
+      await preferences.setString(storageKey, trimmed);
+    }
   }
 
   static String? _readKey(SharedPreferences preferences, String storageKey) {

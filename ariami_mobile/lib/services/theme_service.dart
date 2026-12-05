@@ -2,8 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import '../utils/shared_preferences_cache.dart';
+
 import '../utils/constants.dart';
+import '../utils/shared_preferences_cache.dart';
 import 'color_extraction_service.dart';
 import 'playback_manager.dart';
 
@@ -17,39 +18,35 @@ enum ThemeSource {
   staticCoverArt,
 }
 
-enum _LegacyThemeSource {
-  preset,
-  custom,
-  dynamicCoverArt,
-  staticCoverArt,
-}
+enum _LegacyThemeSource { preset, custom, dynamicCoverArt, staticCoverArt }
 
 class ThemeService extends ChangeNotifier {
   static final ThemeService _instance = ThemeService._internal();
   factory ThemeService() => _instance;
   ThemeService._internal();
 
-  static const String _themeModeKey = 'theme_mode';
-  static const String _themeSourceKey = 'theme_source'; // Legacy key
-  static const String _appearanceSourceKey = 'appearance_source';
-  static const String _presetColorKey = 'theme_preset_color';
-  static const String _customColorKey = 'theme_custom_color';
-  static const String _staticCoverArtColorKey = 'theme_static_cover_art_color';
-  static const String _staticSongIdKey = 'static_song_id';
-  static const String _staticSongTitleKey = 'static_song_title';
-  static const String _staticSongArtistKey = 'static_song_artist';
-  static const String _staticSongAlbumIdKey = 'static_song_album_id';
-  static const String _movingBackdropKey = 'moving_backdrop';
+  static const _themeModeKey = 'theme_mode';
+  static const _themeSourceKey = 'theme_source';
+  static const _appearanceSourceKey = 'appearance_source';
+  static const _presetColorKey = 'theme_preset_color';
+  static const _customColorKey = 'theme_custom_color';
+  static const _staticCoverArtColorKey = 'theme_static_cover_art_color';
+  static const _staticSongIdKey = 'static_song_id';
+  static const _staticSongTitleKey = 'static_song_title';
+  static const _staticSongArtistKey = 'static_song_artist';
+  static const _staticSongAlbumIdKey = 'static_song_album_id';
+  static const _movingBackdropKey = 'moving_backdrop';
+  static const _defaultWhite = Color(0xFFFFFFFF);
+  static const _defaultDynamic = Color(0xFF6E7A86);
 
   final ColorExtractionService _colorService = ColorExtractionService();
   final PlaybackManager _playbackManager = PlaybackManager();
 
   ThemeSource _themeSource = ThemeSource.darkNeutral;
-
-  Color _presetColor = const Color(0xFFFFFFFF); // Default pure white
-  Color _customColor = const Color(0xFFFFFFFF);
-  Color _staticCoverArtColor = const Color(0xFFFFFFFF);
-  Color _dynamicCoverArtColor = const Color(0xFF6E7A86);
+  Color _presetColor = _defaultWhite;
+  Color _customColor = _defaultWhite;
+  Color _staticCoverArtColor = _defaultWhite;
+  Color _dynamicCoverArtColor = _defaultDynamic;
   List<Color>? _dynamicCoverArtAmbient;
 
   String? _staticSongId;
@@ -58,22 +55,11 @@ class ThemeService extends ChangeNotifier {
   String? _staticSongAlbumId;
   bool _movingBackdrop = false;
 
-  ThemeMode get themeMode {
-    switch (_themeSource) {
-      case ThemeSource.systemNeutral:
-        return ThemeMode.system;
-      case ThemeSource.lightNeutral:
-        return ThemeMode.light;
-      case ThemeSource.darkNeutral:
-        return ThemeMode.dark;
-      case ThemeSource.preset:
-      case ThemeSource.custom:
-      case ThemeSource.dynamicCoverArt:
-      case ThemeSource.staticCoverArt:
-        // For color-based sources, light/dark selection is intentionally ignored.
-        return ThemeMode.dark;
-    }
-  }
+  ThemeMode get themeMode => switch (_themeSource) {
+        ThemeSource.systemNeutral => ThemeMode.system,
+        ThemeSource.lightNeutral => ThemeMode.light,
+        _ => ThemeMode.dark,
+      };
 
   ThemeSource get themeSource => _themeSource;
   Color get presetColor => _presetColor;
@@ -83,75 +69,50 @@ class ThemeService extends ChangeNotifier {
   String? get staticSongTitle => _staticSongTitle;
   String? get staticSongArtist => _staticSongArtist;
   String? get staticSongAlbumId => _staticSongAlbumId;
-
-  /// Whether the backdrop glows drift and pulse with the kick drum while
-  /// music plays on this device.
   bool get movingBackdrop => _movingBackdrop;
 
-  bool get _isNeutralSource {
-    switch (_themeSource) {
-      case ThemeSource.systemNeutral:
-      case ThemeSource.lightNeutral:
-      case ThemeSource.darkNeutral:
-        return true;
-      case ThemeSource.preset:
-      case ThemeSource.custom:
-      case ThemeSource.dynamicCoverArt:
-      case ThemeSource.staticCoverArt:
-        return false;
-    }
-  }
+  bool get _isNeutralSource => switch (_themeSource) {
+        ThemeSource.systemNeutral ||
+        ThemeSource.lightNeutral ||
+        ThemeSource.darkNeutral =>
+          true,
+        _ => false,
+      };
 
-  Color get currentSeedColor {
-    switch (_themeSource) {
-      case ThemeSource.systemNeutral:
-      case ThemeSource.lightNeutral:
-      case ThemeSource.darkNeutral:
-        return Colors.white;
-      case ThemeSource.preset:
-        return _presetColor;
-      case ThemeSource.custom:
-        return _customColor;
-      case ThemeSource.staticCoverArt:
-        return _staticCoverArtColor;
-      case ThemeSource.dynamicCoverArt:
-        return _dynamicCoverArtColor;
-    }
-  }
+  Color get currentSeedColor => switch (_themeSource) {
+        ThemeSource.systemNeutral ||
+        ThemeSource.lightNeutral ||
+        ThemeSource.darkNeutral =>
+          Colors.white,
+        ThemeSource.preset => _presetColor,
+        ThemeSource.custom => _customColor,
+        ThemeSource.staticCoverArt => _staticCoverArtColor,
+        ThemeSource.dynamicCoverArt => _dynamicCoverArtColor,
+      };
 
-  List<Color>? get currentAmbientColors => _isNeutralSource
-      ? null
-      : (_themeSource == ThemeSource.dynamicCoverArt
+  List<Color>? get currentAmbientColors =>
+      _themeSource == ThemeSource.dynamicCoverArt
           ? _dynamicCoverArtAmbient
-          : null);
+          : null;
 
-  ThemeData get lightTheme {
-    if (_isNeutralSource) {
-      return AppTheme.buildNeutralTheme(brightness: Brightness.light);
-    }
+  ThemeData get lightTheme => _isNeutralSource
+      ? AppTheme.buildNeutralTheme(brightness: Brightness.light)
+      : AppTheme.buildColorSourceTheme(
+          seedColor: currentSeedColor,
+          ambient: currentAmbientColors,
+        );
 
-    return AppTheme.buildColorSourceTheme(
-      seedColor: currentSeedColor,
-      ambient: currentAmbientColors,
-    );
-  }
-
-  ThemeData get darkTheme {
-    if (_isNeutralSource) {
-      return AppTheme.buildNeutralTheme(brightness: Brightness.dark);
-    }
-
-    return AppTheme.buildColorSourceTheme(
-      seedColor: currentSeedColor,
-      ambient: currentAmbientColors,
-    );
-  }
+  ThemeData get darkTheme => _isNeutralSource
+      ? AppTheme.buildNeutralTheme(brightness: Brightness.dark)
+      : AppTheme.buildColorSourceTheme(
+          seedColor: currentSeedColor,
+          ambient: currentAmbientColors,
+        );
 
   void init() {
     _loadSettings();
     _colorService.addListener(_onColorsChanged);
     _playbackManager.addListener(_onPlaybackChanged);
-
     if (_playbackManager.currentSong != null) {
       _colorService.extractColorsForSong(_playbackManager.currentSong);
       _syncDynamicColor();
@@ -165,90 +126,54 @@ class ThemeService extends ChangeNotifier {
   }
 
   void _loadSettings() {
-    final presetValue = sharedPrefs.getInt(_presetColorKey);
-    if (presetValue != null) _presetColor = Color(presetValue);
-
-    final customValue = sharedPrefs.getInt(_customColorKey);
-    if (customValue != null) _customColor = Color(customValue);
-
-    final staticValue = sharedPrefs.getInt(_staticCoverArtColorKey);
-    if (staticValue != null) _staticCoverArtColor = Color(staticValue);
-
+    if (sharedPrefs.getInt(_presetColorKey) case final v?) {
+      _presetColor = Color(v);
+    }
+    if (sharedPrefs.getInt(_customColorKey) case final v?) {
+      _customColor = Color(v);
+    }
+    if (sharedPrefs.getInt(_staticCoverArtColorKey) case final v?) {
+      _staticCoverArtColor = Color(v);
+    }
     _staticSongId = sharedPrefs.getString(_staticSongIdKey);
     _staticSongTitle = sharedPrefs.getString(_staticSongTitleKey);
     _staticSongArtist = sharedPrefs.getString(_staticSongArtistKey);
     _staticSongAlbumId = sharedPrefs.getString(_staticSongAlbumIdKey);
     _movingBackdrop = sharedPrefs.getBool(_movingBackdropKey) ?? false;
 
-    final sourceIndex = sharedPrefs.getInt(_appearanceSourceKey);
-    if (sourceIndex != null &&
-        sourceIndex >= 0 &&
-        sourceIndex < ThemeSource.values.length) {
-      _themeSource = ThemeSource.values[sourceIndex];
+    final savedSource = _readEnum(_appearanceSourceKey, ThemeSource.values);
+    if (savedSource != null) {
+      _themeSource = savedSource;
       return;
     }
-
-    // Fallback migration from legacy split keys (theme_mode + theme_source).
     _themeSource = _migrateLegacySelection();
     unawaited(sharedPrefs.setInt(_appearanceSourceKey, _themeSource.index));
   }
 
   ThemeSource _migrateLegacySelection() {
-    final legacySource = _readLegacyThemeSource();
-    final legacyMode = _readLegacyThemeMode() ?? ThemeMode.dark;
-
-    if (legacySource == null) {
-      return ThemeSource.darkNeutral;
-    }
-
+    final legacySource = _readEnum(_themeSourceKey, _LegacyThemeSource.values);
+    if (legacySource == null) return ThemeSource.darkNeutral;
     if (legacySource == _LegacyThemeSource.preset &&
         _presetColor.toARGB32() == Colors.white.toARGB32()) {
-      return _neutralSourceFromMode(legacyMode);
+      return switch (_readEnum(_themeModeKey, ThemeMode.values) ?? ThemeMode.dark) {
+        ThemeMode.system => ThemeSource.systemNeutral,
+        ThemeMode.light => ThemeSource.lightNeutral,
+        ThemeMode.dark => ThemeSource.darkNeutral,
+      };
     }
-
-    switch (legacySource) {
-      case _LegacyThemeSource.preset:
-        return ThemeSource.preset;
-      case _LegacyThemeSource.custom:
-        return ThemeSource.custom;
-      case _LegacyThemeSource.dynamicCoverArt:
-        return ThemeSource.dynamicCoverArt;
-      case _LegacyThemeSource.staticCoverArt:
-        return ThemeSource.staticCoverArt;
-    }
+    return switch (legacySource) {
+      _LegacyThemeSource.preset => ThemeSource.preset,
+      _LegacyThemeSource.custom => ThemeSource.custom,
+      _LegacyThemeSource.dynamicCoverArt => ThemeSource.dynamicCoverArt,
+      _LegacyThemeSource.staticCoverArt => ThemeSource.staticCoverArt,
+    };
   }
 
-  _LegacyThemeSource? _readLegacyThemeSource() {
-    final sourceIndex = sharedPrefs.getInt(_themeSourceKey);
-    if (sourceIndex == null ||
-        sourceIndex < 0 ||
-        sourceIndex >= _LegacyThemeSource.values.length) {
-      return null;
-    }
-
-    return _LegacyThemeSource.values[sourceIndex];
-  }
-
-  ThemeMode? _readLegacyThemeMode() {
-    final modeIndex = sharedPrefs.getInt(_themeModeKey);
-    if (modeIndex == null ||
-        modeIndex < 0 ||
-        modeIndex >= ThemeMode.values.length) {
-      return null;
-    }
-
-    return ThemeMode.values[modeIndex];
-  }
-
-  ThemeSource _neutralSourceFromMode(ThemeMode mode) {
-    switch (mode) {
-      case ThemeMode.system:
-        return ThemeSource.systemNeutral;
-      case ThemeMode.light:
-        return ThemeSource.lightNeutral;
-      case ThemeMode.dark:
-        return ThemeSource.darkNeutral;
-    }
+  T? _readEnum<T>(String key, List<T> values) {
+    final index = sharedPrefs.getInt(key);
+    return (index != null && index >= 0 && index < values.length)
+        ? values[index]
+        : null;
   }
 
   void _onColorsChanged() {
@@ -258,14 +183,11 @@ class ThemeService extends ChangeNotifier {
   void _syncDynamicColor() {
     final song = _playbackManager.currentSong;
     if (song == null) return;
-
     final expectedCacheId = song.albumId ?? 'song_${song.id}';
     if (_colorService.currentCacheId != expectedCacheId) return;
 
     final colors = _colorService.currentColors;
     final color = colors.themeSeed;
-    // Match Premium desktop: failed artwork extraction keeps the previous
-    // dynamic colour instead of flashing the interface back to a fallback.
     if (color == null) return;
     final ambient = colors.ambientColors;
     if (_dynamicCoverArtColor == color &&
@@ -283,18 +205,16 @@ class ThemeService extends ChangeNotifier {
     await sharedPrefs.setInt(_appearanceSourceKey, source.index);
     if (source == ThemeSource.dynamicCoverArt) {
       _syncDynamicColor();
-      unawaited(
-        _colorService.extractColorsForSong(_playbackManager.currentSong),
-      );
+      unawaited(_colorService.extractColorsForSong(_playbackManager.currentSong));
     }
     notifyListeners();
   }
 
   void resetToDefaults() {
-    _presetColor = const Color(0xFFFFFFFF);
-    _customColor = const Color(0xFFFFFFFF);
-    _staticCoverArtColor = const Color(0xFFFFFFFF);
-    _dynamicCoverArtColor = const Color(0xFF6E7A86);
+    _presetColor = _defaultWhite;
+    _customColor = _defaultWhite;
+    _staticCoverArtColor = _defaultWhite;
+    _dynamicCoverArtColor = _defaultDynamic;
     _dynamicCoverArtAmbient = null;
     _staticSongId = null;
     _staticSongTitle = null;
@@ -315,18 +235,14 @@ class ThemeService extends ChangeNotifier {
     if (_presetColor == color) return;
     _presetColor = color;
     await sharedPrefs.setInt(_presetColorKey, color.toARGB32());
-    if (_themeSource == ThemeSource.preset) {
-      notifyListeners();
-    }
+    if (_themeSource == ThemeSource.preset) notifyListeners();
   }
 
   Future<void> setCustomColor(Color color) async {
     if (_customColor == color) return;
     _customColor = color;
     await sharedPrefs.setInt(_customColorKey, color.toARGB32());
-    if (_themeSource == ThemeSource.custom) {
-      notifyListeners();
-    }
+    if (_themeSource == ThemeSource.custom) notifyListeners();
   }
 
   Future<void> setStaticSong(
@@ -351,9 +267,7 @@ class ThemeService extends ChangeNotifier {
         sharedPrefs.remove(_staticSongAlbumIdKey),
       sharedPrefs.setInt(_staticCoverArtColorKey, color.toARGB32()),
     ]);
-    if (_themeSource == ThemeSource.staticCoverArt) {
-      notifyListeners();
-    }
+    if (_themeSource == ThemeSource.staticCoverArt) notifyListeners();
   }
 
   @override

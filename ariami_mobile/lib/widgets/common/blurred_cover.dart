@@ -3,10 +3,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-/// [cover], blurred once into a small, 60%-opaque image and scaled up to
-/// fill. A live blur would be re-run by the GPU on every frame the player
-/// draws (each seek-bar tick, every frame of a moving backdrop); blurred
-/// first, the upscale shows no pixels.
 class BlurredCover extends StatefulWidget {
   const BlurredCover(this.cover, {super.key});
 
@@ -18,7 +14,6 @@ class BlurredCover extends StatefulWidget {
 
 class _BlurredCoverState extends State<BlurredCover> {
   static const _size = 48;
-  // A sixteenth of the cover, as the live blur was at window size.
   static const _sigma = _size / 16;
 
   ImageStream? _stream;
@@ -48,7 +43,6 @@ class _BlurredCoverState extends State<BlurredCover> {
   void _bake(ImageInfo info, bool _) {
     final recorder = ui.PictureRecorder();
     final cover = info.image;
-    // Centre-cropped square, like the covers themselves.
     final side = math.min(cover.width, cover.height).toDouble();
     Canvas(recorder).drawImageRect(
       cover,
@@ -59,7 +53,6 @@ class _BlurredCoverState extends State<BlurredCover> {
       ),
       const Rect.fromLTWH(0, 0, _size + 0.0, _size + 0.0),
       Paint()
-        // Baked in, so drawing it costs no extra layer.
         ..color = const Color(0x99000000)
         ..imageFilter = ui.ImageFilter.blur(
           sigmaX: _sigma,

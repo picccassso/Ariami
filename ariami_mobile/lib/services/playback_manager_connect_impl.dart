@@ -1,6 +1,14 @@
 part of 'playback_manager.dart';
 
 extension _PlaybackManagerConnectImpl on PlaybackManager {
+  void _clearConnectMirrorFields() {
+    _connectSupportsVolume = false;
+    _connectRemote = null;
+    _connectRemoteSongs = const [];
+    _connectRemoteQueue = null;
+    _sendConnectCommand = null;
+  }
+
   void _setConnectRemoteMirrorImpl(
     AriamiRemotePlayback? remote, {
     void Function(String command, [Map<String, dynamic>? arguments])?
@@ -11,13 +19,12 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
       _connectSuppressedAt = null;
       _connectSuppressionTimer?.cancel();
       _connectSuppressionTimer = null;
-    }
-    if (remote != null && _connectSuppressedAt != null) {
-      final sinceIntent = DateTime.now().difference(_connectSuppressedAt!);
-      if (sinceIntent < PlaybackManager._connectSuppression) {
+    } else if (_connectSuppressedAt case final suppressedAt?) {
+      final elapsed = DateTime.now().difference(suppressedAt);
+      if (elapsed < PlaybackManager._connectSuppression) {
         _connectSuppressionTimer?.cancel();
         _connectSuppressionTimer = Timer(
-          PlaybackManager._connectSuppression - sinceIntent,
+          PlaybackManager._connectSuppression - elapsed,
           () {
             _connectSuppressionTimer = null;
             _connectSuppressedAt = null;
@@ -32,6 +39,7 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
       }
       _connectSuppressedAt = null;
     }
+
     final previousOutputId = volumeOutputId;
     final nextSupportsVolume = remote != null &&
         (supportsVolume ??
@@ -47,25 +55,20 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     }
     _connectRemote = remote;
     if (previousOutputId != volumeOutputId) _cancelConnectVolume();
+
     if (remote == null) {
-      _sendConnectCommand = null;
-      _connectRemoteSongs = const <Song>[];
-      _connectRemoteQueue = null;
+      _clearConnectMirrorFields();
     } else {
-      final queueIdentityChanged =
+      final queueChanged =
           !identical(previous?.snapshot.queue, remote.snapshot.queue);
-      final incoming = queueIdentityChanged
+      final incoming = queueChanged
           ? remote.snapshot.queue
               .map(_songFromConnectJson)
               .whereType<Song>()
               .toList(growable: false)
           : _connectRemoteSongs;
-      // Broadcasts arrive continuously while the remote device plays
-      // (position ticks), so an unchanged queue must keep its previous Song
-      // instances: queue rows are keyed by object identity, and fresh
-      // instances would recreate every row and re-load its artwork.
-      final sameSongs = !queueIdentityChanged ||
-          _sameSongSequence(_connectRemoteSongs, incoming);
+      final sameSongs =
+          !queueChanged || _sameSongSequence(_connectRemoteSongs, incoming);
       final songs = sameSongs ? _connectRemoteSongs : incoming;
       final currentIndex = songs.isEmpty
           ? 0
@@ -80,6 +83,7 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
         );
       }
     }
+
     _syncConnectTicker();
     positionNotifier.value = position;
     _publishConnectMirrorToNotification();
@@ -87,30 +91,27 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
   }
 
   bool _connectPresentationChanged(
-    AriamiRemotePlayback? previous,
+    AriamiRemotePlayback? prev,
     AriamiRemotePlayback? next,
   ) {
-    if (previous == null || next == null) return previous != next;
-    final before = previous.snapshot;
-    final after = next.snapshot;
-    return previous.deviceId != next.deviceId ||
-        previous.deviceName != next.deviceName ||
-        previous.deviceType != next.deviceType ||
-        !identical(before.queue, after.queue) ||
-        !identical(before.backingOrder, after.backingOrder) ||
-        before.currentIndex != after.currentIndex ||
-        before.durationMs != after.durationMs ||
-        before.isPlaying != after.isPlaying ||
-        before.shuffle != after.shuffle ||
-        before.repeatMode != after.repeatMode ||
-        before.volume != after.volume ||
-        before.castDeviceName != after.castDeviceName ||
-        before.sourceId != after.sourceId;
+    if (prev == null || next == null) return prev != next;
+    final a = prev.snapshot;
+    final b = next.snapshot;
+    return prev.deviceId != next.deviceId ||
+        prev.deviceName != next.deviceName ||
+        prev.deviceType != next.deviceType ||
+        !identical(a.queue, b.queue) ||
+        !identical(a.backingOrder, b.backingOrder) ||
+        a.currentIndex != b.currentIndex ||
+        a.durationMs != b.durationMs ||
+        a.isPlaying != b.isPlaying ||
+        a.shuffle != b.shuffle ||
+        a.repeatMode != b.repeatMode ||
+        a.volume != b.volume ||
+        a.castDeviceName != b.castDeviceName ||
+        a.sourceId != b.sourceId;
   }
 
-  /// Mirrors the active device's playback into this phone's media session, so
-  /// the notification and lock screen track it even while the app is not on
-  /// screen (where the in-app UI is not being rendered at all).
   void _publishConnectMirrorToNotification() {
     final handler = audioHandler;
     if (handler == null) return;
@@ -137,9 +138,6 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     );
   }
 
-  /// Resolves mirrored artwork to an on-device file. Notification artwork
-  /// loaders cannot send session headers, and a mirrored track has no stream
-  /// ticket to authorise the server URL with, so the cache is the only source.
   Future<void> _resolveConnectMirrorArtwork(Song song) async {
     final cacheKey = song.albumId ?? 'song_${song.id}';
     var path = await _cacheManager.getArtworkPathWithFallback(
@@ -147,8 +145,7 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
       song.albumId != null ? '${song.albumId}_thumb' : null,
     );
     if (path == null) {
-      final baseUrl = _connectionService.apiClient?.baseUrl;
-      if (baseUrl != null) {
+      if (_connectionService.apiClient?.baseUrl case final baseUrl?) {
         path = await _cacheManager.cacheArtwork(
           cacheKey,
           song.albumId != null
@@ -158,24 +155,19 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
         );
       }
     }
-    // A later track may have taken over while the artwork was resolving.
     if (path == null || _connectMirrorSongId != song.id) return;
     _connectMirrorArtwork = Uri.file(path);
     _publishConnectMirrorToNotification();
   }
 
-  /// Whether both lists hold the same songs in the same order, so the
-  /// mirrored queue can keep its existing instances across a broadcast.
-  bool _sameSongSequence(List<Song> previous, List<Song> incoming) {
-    if (previous.length != incoming.length) return false;
-    for (var i = 0; i < previous.length; i++) {
-      if (previous[i].id != incoming[i].id) return false;
+  bool _sameSongSequence(List<Song> a, List<Song> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id) return false;
     }
     return true;
   }
 
-  /// Hides the mirror immediately when the user starts playback locally, ahead
-  /// of the hub confirming the takeover.
   void _suppressConnectMirror() {
     _invalidateLocalPlayback();
     _connectSuppressionTimer?.cancel();
@@ -183,26 +175,18 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     _connectSuppressedAt = DateTime.now();
     if (_connectRemote == null) return;
     _cancelConnectVolume();
-    _connectSupportsVolume = false;
-    _connectRemote = null;
-    _connectRemoteSongs = const <Song>[];
-    _connectRemoteQueue = null;
-    _sendConnectCommand = null;
+    _clearConnectMirrorFields();
     _syncConnectTicker();
     _publishConnectMirrorToNotification();
   }
 
-  /// Keeps the mirrored seek bar moving between remote state broadcasts.
   void _syncConnectTicker() {
     final ticking = _connectRemote?.snapshot.isPlaying ?? false;
     if (ticking && !(_connectTicker?.isActive ?? false)) {
-      _connectTicker = Timer.periodic(
-        const Duration(seconds: 1),
-        (_) {
-          _publishConnectMirrorToNotification();
-          positionNotifier.value = position;
-        },
-      );
+      _connectTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+        _publishConnectMirrorToNotification();
+        positionNotifier.value = position;
+      });
     } else if (!ticking) {
       _connectTicker?.cancel();
       _connectTicker = null;
@@ -212,8 +196,30 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
   void _sendConnect(String command, [Map<String, dynamic>? arguments]) =>
       _sendConnectCommand?.call(command, arguments);
 
-  /// Sends a whole new queue to the active device (Spotify-style: browsing on
-  /// a controller starts music on the remote player, not here).
+  void _mirrorUpdatedConnectSnapshot(
+    AriamiRemotePlayback remote, {
+    required List<Map<String, dynamic>> queue,
+    required int currentIndex,
+    int? positionMs,
+  }) {
+    final s = remote.snapshot;
+    setConnectRemoteMirror(
+      remote.copyWithSnapshot(
+        AriamiPlaybackSnapshot(
+          queue: queue,
+          currentIndex: currentIndex,
+          positionMs: positionMs ?? remote.positionMs,
+          durationMs: s.durationMs,
+          isPlaying: s.isPlaying,
+          shuffle: s.shuffle,
+          repeatMode: s.repeatMode,
+          volume: s.volume,
+          sourceId: s.sourceId,
+        ),
+      ),
+    );
+  }
+
   void _sendConnectPlayContext(
     List<Song> songs, {
     int currentIndex = 0,
@@ -225,46 +231,42 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     final remote = _connectRemote;
     if (remote == null || songs.isEmpty) return;
     final start = currentIndex.clamp(0, songs.length - 1);
-    final snapshot = AriamiPlaybackSnapshot(
-      queue: songs.map((song) => song.toJson()).toList(growable: false),
-      backingOrder: backingOrder,
-      currentIndex: start,
-      positionMs: 0,
-      durationMs: songs[start].duration.inMilliseconds,
-      isPlaying: true,
-      shuffle: shuffle,
-      repeatMode: forceRepeatAll
-          ? 'all'
-          : repeatModeAfterExplicitTrackChange(remote.snapshot.repeatMode),
-      volume: remote.snapshot.volume,
-      sourceId: sourceId,
+    _sendConnectSnapshot(
+      remote,
+      AriamiPlaybackSnapshot(
+        queue: [for (final s in songs) s.toJson()],
+        backingOrder: backingOrder,
+        currentIndex: start,
+        positionMs: 0,
+        durationMs: songs[start].duration.inMilliseconds,
+        isPlaying: true,
+        shuffle: shuffle,
+        repeatMode: forceRepeatAll
+            ? 'all'
+            : repeatModeAfterExplicitTrackChange(remote.snapshot.repeatMode),
+        volume: remote.snapshot.volume,
+        sourceId: sourceId,
+      ),
     );
-    _sendConnectSnapshot(remote, snapshot);
   }
 
   void _sendConnectSnapshot(
     AriamiRemotePlayback remote,
     AriamiPlaybackSnapshot snapshot,
   ) {
-    _sendConnect(AriamiConnectCommand.playContext, <String, dynamic>{
+    _sendConnect(AriamiConnectCommand.playContext, {
       'snapshot': snapshot.toJson(includeBackingOrder: true),
     });
     _connectPlayNextTail = null;
-    // Mirror the new context optimistically; the active device's own state
-    // broadcast confirms it.
     setConnectRemoteMirror(remote.copyWithSnapshot(snapshot));
   }
 
-  /// Remote counterpart of [_captureLocalQueueForUndo]: the undo sends the
-  /// active device's previous queue back to it, at the same position.
   Future<void> Function() _captureConnectQueueForUndo() {
     final remote = _connectRemote!;
     final previous = remote.snapshot;
     final positionMs = remote.positionMs;
-
     return () async {
       final current = _connectRemote;
-      // The user moved playback to another device; don't hijack it.
       if (current == null || current.deviceId != remote.deviceId) return;
       _sendConnectSnapshot(
         current,
@@ -284,169 +286,120 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     };
   }
 
-  /// Remote counterpart of [_playNowKeepingQueueImpl]. The Connect protocol
-  /// has no per-track start position, so the interrupted song restarts.
   void _playNowOnConnectKeepingQueue(AriamiRemotePlayback remote, Song song) {
-    final previous = remote.snapshot;
-    final index = previous.currentIndex;
-    // Shift the pre-shuffle order past the inserted track, which then sits
-    // just before the interrupted one there too.
+    final prev = remote.snapshot;
+    final index = prev.currentIndex;
     final order = [
-      for (final position in previous.backingOrder)
-        position >= index ? position + 1 : position,
+      for (final pos in prev.backingOrder) pos >= index ? pos + 1 : pos,
     ];
     order.insert(order.indexOf(index + 1), index);
     _sendConnectSnapshot(
       remote,
       AriamiPlaybackSnapshot(
         queue: [
-          ...previous.queue.take(index),
+          ...prev.queue.take(index),
           song.toJson(),
-          ...previous.queue.skip(index),
+          ...prev.queue.skip(index),
         ],
         backingOrder: order,
         currentIndex: index,
         positionMs: 0,
         durationMs: song.duration.inMilliseconds,
         isPlaying: true,
-        shuffle: previous.shuffle,
-        repeatMode: previous.repeatMode,
-        volume: previous.volume,
-        sourceId: previous.sourceId,
+        shuffle: prev.shuffle,
+        repeatMode: prev.repeatMode,
+        volume: prev.volume,
+        sourceId: prev.sourceId,
       ),
     );
   }
 
-  /// Removes a track from the mirrored queue: sends the edit to the active
-  /// device and applies it optimistically (the device's next state broadcast
-  /// is authoritative). Returns a removal snapshot for the undo toast.
   QueueItemRemoval? _removeConnectQueueItem(
     AriamiRemotePlayback remote,
     int index,
   ) {
-    final snapshot = remote.snapshot;
+    final s = remote.snapshot;
     if (index < 0 ||
-        index >= snapshot.queue.length ||
+        index >= s.queue.length ||
         index >= _connectRemoteSongs.length) {
       return null;
     }
     final song = _connectRemoteSongs[index];
-
-    _sendConnect(AriamiConnectCommand.removeQueueIndex, <String, dynamic>{
+    _sendConnect(AriamiConnectCommand.removeQueueIndex, {
       'index': index,
       'id': song.id,
     });
 
-    final wasCurrent = index == snapshot.currentIndex;
-    final queue = List<Map<String, dynamic>>.from(snapshot.queue)
-      ..removeAt(index);
-    var currentIndex = snapshot.currentIndex;
+    final wasCurrent = index == s.currentIndex;
+    final queue = List<Map<String, dynamic>>.from(s.queue)..removeAt(index);
+    var currentIndex = s.currentIndex;
     if (index < currentIndex) currentIndex--;
     if (currentIndex >= queue.length) currentIndex = queue.length - 1;
-    setConnectRemoteMirror(remote.copyWithSnapshot(AriamiPlaybackSnapshot(
+    _mirrorUpdatedConnectSnapshot(
+      remote,
       queue: queue,
       currentIndex: currentIndex,
       positionMs: wasCurrent ? 0 : remote.positionMs,
-      durationMs: snapshot.durationMs,
-      isPlaying: snapshot.isPlaying,
-      shuffle: snapshot.shuffle,
-      repeatMode: snapshot.repeatMode,
-      volume: snapshot.volume,
-      sourceId: snapshot.sourceId,
-    )));
-
+    );
     return QueueItemRemoval(
       song: song,
       index: index,
       wasCurrent: wasCurrent,
-      wasPlaying: snapshot.isPlaying,
+      wasPlaying: s.isPlaying,
       wasOneShot: false,
       wasRemote: true,
     );
   }
 
-  /// Sends a controller's undo of a mirrored-queue removal back to the active
-  /// device and re-inserts the track into the mirror optimistically.
   void _undoConnectQueueRemoval(QueueItemRemoval removal) {
     final remote = _connectRemote;
     if (remote == null) return;
-    final trackJson = removal.song.toJson();
-
-    _sendConnect(AriamiConnectCommand.insertQueueTrack, <String, dynamic>{
+    final track = removal.song.toJson();
+    _sendConnect(AriamiConnectCommand.insertQueueTrack, {
       'index': removal.index,
-      'track': trackJson,
+      'track': track,
     });
 
-    final snapshot = remote.snapshot;
-    final queue = List<Map<String, dynamic>>.from(snapshot.queue);
+    final s = remote.snapshot;
+    final queue = List<Map<String, dynamic>>.from(s.queue);
     final clamped = removal.index.clamp(0, queue.length);
-    queue.insert(clamped, trackJson);
-    var currentIndex = snapshot.currentIndex;
-    if (removal.wasCurrent) {
-      // Undoing a removed now-playing track makes it current again.
-      currentIndex = clamped;
-    } else if (clamped <= currentIndex) {
-      currentIndex++;
-    }
-    setConnectRemoteMirror(remote.copyWithSnapshot(AriamiPlaybackSnapshot(
+    queue.insert(clamped, track);
+    final currentIndex = removal.wasCurrent
+        ? clamped
+        : (clamped <= s.currentIndex ? s.currentIndex + 1 : s.currentIndex);
+    _mirrorUpdatedConnectSnapshot(
+      remote,
       queue: queue,
       currentIndex: currentIndex,
       positionMs: removal.wasCurrent ? 0 : remote.positionMs,
-      durationMs: snapshot.durationMs,
-      isPlaying: snapshot.isPlaying,
-      shuffle: snapshot.shuffle,
-      repeatMode: snapshot.repeatMode,
-      volume: snapshot.volume,
-      sourceId: snapshot.sourceId,
-    )));
+    );
   }
 
-  /// Appends songs to the active device's mirrored queue and reflects the
-  /// change immediately while that device processes the insert commands.
-  /// Returns the index of the first appended song (-1 if [songs] is empty).
-  int _appendConnectQueue(
-    AriamiRemotePlayback remote,
-    List<Song> songs,
-  ) {
+  int _appendConnectQueue(AriamiRemotePlayback remote, List<Song> songs) {
     if (songs.isEmpty) return -1;
-    final snapshot = remote.snapshot;
-    final queue = List<Map<String, dynamic>>.from(snapshot.queue);
+    final queue = List<Map<String, dynamic>>.from(remote.snapshot.queue);
     final firstIndex = queue.length;
     for (final song in songs) {
-      final index = queue.length;
       final track = song.toJson();
-      _sendConnect(AriamiConnectCommand.insertQueueTrack, <String, dynamic>{
-        'index': index,
+      _sendConnect(AriamiConnectCommand.insertQueueTrack, {
+        'index': queue.length,
         'track': track,
       });
       queue.add(track);
     }
-    setConnectRemoteMirror(remote.copyWithSnapshot(AriamiPlaybackSnapshot(
+    _mirrorUpdatedConnectSnapshot(
+      remote,
       queue: queue,
-      currentIndex: snapshot.currentIndex,
-      positionMs: remote.positionMs,
-      durationMs: snapshot.durationMs,
-      isPlaying: snapshot.isPlaying,
-      shuffle: snapshot.shuffle,
-      repeatMode: snapshot.repeatMode,
-      volume: snapshot.volume,
-      sourceId: snapshot.sourceId,
-    )));
+      currentIndex: remote.snapshot.currentIndex,
+    );
     return firstIndex;
   }
 
-  /// Inserts [song] right after the active device's current track — a
-  /// controller's "play next", stacked by this device's own setting — and
-  /// mirrors the result optimistically. Returns the index it landed at.
-  int _playNextConnectQueue(
-    AriamiRemotePlayback remote,
-    Song song,
-  ) {
-    final snapshot = remote.snapshot;
-    final queue = List<Map<String, dynamic>>.from(snapshot.queue);
+  int _playNextConnectQueue(AriamiRemotePlayback remote, Song song) {
+    final queue = List<Map<String, dynamic>>.from(remote.snapshot.queue);
     final tail = _connectPlayNextTail;
     final index = playNextPosition(
-      current: snapshot.currentIndex,
+      current: remote.snapshot.currentIndex,
       length: queue.length,
       stack: StackPlayNextService().isEnabled,
       tailHint: tail?.$1,
@@ -454,50 +407,33 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     );
     _connectPlayNextTail = (index, song.id);
     final track = song.toJson();
-    _sendConnect(AriamiConnectCommand.insertQueueTrack, <String, dynamic>{
+    _sendConnect(AriamiConnectCommand.insertQueueTrack, {
       'index': index,
       'track': track,
     });
     queue.insert(index, track);
-    setConnectRemoteMirror(remote.copyWithSnapshot(AriamiPlaybackSnapshot(
+    _mirrorUpdatedConnectSnapshot(
+      remote,
       queue: queue,
-      currentIndex: snapshot.currentIndex,
-      positionMs: remote.positionMs,
-      durationMs: snapshot.durationMs,
-      isPlaying: snapshot.isPlaying,
-      shuffle: snapshot.shuffle,
-      repeatMode: snapshot.repeatMode,
-      volume: snapshot.volume,
-      sourceId: snapshot.sourceId,
-    )));
+      currentIndex: remote.snapshot.currentIndex,
+    );
     return index;
   }
 
-  /// Atomically clears every item except Now Playing on the active device.
   void _clearConnectQueue(AriamiRemotePlayback remote) {
-    final snapshot = remote.snapshot;
-    final queue = snapshot.queue;
-    if (queue.isEmpty) return;
-    final currentIndex = snapshot.currentIndex;
-    if (currentIndex < 0 || currentIndex >= queue.length) return;
-
+    final queue = remote.snapshot.queue;
+    final currentIndex = remote.snapshot.currentIndex;
+    if (queue.isEmpty || currentIndex < 0 || currentIndex >= queue.length) {
+      return;
+    }
     _sendConnect(AriamiConnectCommand.clearQueue);
-
-    setConnectRemoteMirror(remote.copyWithSnapshot(AriamiPlaybackSnapshot(
-      queue: <Map<String, dynamic>>[queue[currentIndex]],
+    _mirrorUpdatedConnectSnapshot(
+      remote,
+      queue: [queue[currentIndex]],
       currentIndex: 0,
-      positionMs: remote.positionMs,
-      durationMs: snapshot.durationMs,
-      isPlaying: snapshot.isPlaying,
-      shuffle: snapshot.shuffle,
-      repeatMode: snapshot.repeatMode,
-      volume: snapshot.volume,
-      sourceId: snapshot.sourceId,
-    )));
+    );
   }
 
-  /// Applies an optimistic local adjustment to the mirrored snapshot so the UI
-  /// responds instantly; the active device's next broadcast is authoritative.
   void _applyConnectOptimistic({
     bool? isPlaying,
     int? positionMs,
@@ -505,23 +441,19 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
   }) {
     final remote = _connectRemote;
     if (remote == null) return;
-    _connectRemote = remote.copyWithSnapshot(remote.snapshot.copyWith(
-      // Re-anchor at the currently extrapolated position so toggling
-      // play/pause doesn't rewind the bar to the last broadcast position.
-      positionMs: positionMs ?? remote.positionMs,
-      isPlaying: isPlaying,
-      volume: volume,
-    ));
+    _connectRemote = remote.copyWithSnapshot(
+      remote.snapshot.copyWith(
+        positionMs: positionMs ?? remote.positionMs,
+        isPlaying: isPlaying,
+        volume: volume,
+      ),
+    );
     _syncConnectTicker();
     positionNotifier.value = position;
     _publishConnectMirrorToNotification();
     _notifyStateChanged();
   }
 
-  /// Runs a Connect command against the local engine, bypassing the remote
-  /// mirror. The hub only routes commands here for this device's own playback
-  /// (including the takeover pause sent to a device that just lost the
-  /// session), so they must never bounce back out as remote commands.
   Future<void> _handleConnectCommandImpl(
     String command,
     Map<String, dynamic> arguments,
@@ -531,16 +463,13 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
         command != AriamiConnectCommand.setVolume) {
       _invalidateLocalPlayback();
     }
-    // A transfer commit marks this device active before the controller's
-    // onChanged callback clears the previous owner's mirror. Drop that stale
-    // mirror first so this command always reaches the local playback engine.
     if (_connectRemote != null) setConnectRemoteMirror(null);
+
     switch (command) {
       case AriamiConnectCommand.play:
         if (!_localIsPlaying) await _togglePlayPauseImpl();
       case AriamiConnectCommand.pause:
         if (_localIsPlaying) {
-          // An ordinary pause keeps an attached Cast receiver connected.
           await _togglePlayPauseImpl();
         } else {
           _invalidateLocalPlayback(suspend: true);
@@ -553,28 +482,26 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
       case AriamiConnectCommand.previous:
         await _skipPreviousImpl();
       case AriamiConnectCommand.seek:
-        await _seekImpl(Duration(
-          milliseconds: (arguments['positionMs'] as num?)?.toInt() ?? 0,
-        ));
+        await _seekImpl(
+          Duration(
+            milliseconds: (arguments['positionMs'] as num?)?.toInt() ?? 0,
+          ),
+        );
       case AriamiConnectCommand.toggleShuffle:
         _toggleShuffleImpl();
       case AriamiConnectCommand.cycleRepeat:
         _toggleRepeatImpl();
       case AriamiConnectCommand.playQueueIndex:
-        await _skipToQueueItemImpl(
-          (arguments['index'] as num?)?.toInt() ?? -1,
-        );
+        await _skipToQueueItemImpl((arguments['index'] as num?)?.toInt() ?? -1);
       case AriamiConnectCommand.removeQueueIndex:
         await _removeQueueItemForConnect(
           (arguments['index'] as num?)?.toInt() ?? -1,
           arguments['id'] as String?,
         );
       case AriamiConnectCommand.insertQueueTrack:
-        final rawTrack = arguments['track'];
-        if (rawTrack is Map) {
-          final song =
-              _songFromConnectJson(Map<String, dynamic>.from(rawTrack));
-          if (song != null) {
+        if (arguments['track'] case final Map rawTrack) {
+          if (_songFromConnectJson(Map<String, dynamic>.from(rawTrack))
+              case final song?) {
             _insertQueueItemImpl(
               (arguments['index'] as num?)?.toInt() ?? _queue.length,
               song,
@@ -584,15 +511,12 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
       case AriamiConnectCommand.clearQueue:
         await _clearUpcomingImpl();
       case AriamiConnectCommand.playContext:
-        final raw = arguments['snapshot'];
-        if (raw is Map) {
-          final snapshot = AriamiPlaybackSnapshot.fromJson(
-            Map<String, dynamic>.from(raw),
-          );
+        if (arguments['snapshot'] case final Map raw) {
+          final snap =
+              AriamiPlaybackSnapshot.fromJson(Map<String, dynamic>.from(raw));
           await applyConnectSnapshot(
-            snapshot.copyWith(
-              repeatMode:
-                  repeatModeAfterExplicitTrackChange(snapshot.repeatMode),
+            snap.copyWith(
+              repeatMode: repeatModeAfterExplicitTrackChange(snap.repeatMode),
             ),
           );
         }
@@ -605,64 +529,66 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
       try {
         await _castService.disconnect(stopCasting: false);
       } catch (e) {
-        debugPrint(
-          '[PlaybackManager] Error disconnecting cast during handoff: $e',
-        );
+        debugPrint('[PlaybackManager] Error disconnecting cast on handoff: $e');
       }
     }
     try {
-      // Also cancel a pending native load that has not started playing yet.
       await _audioPlayer.pauseLocal();
     } catch (e) {
-      debugPrint(
-          '[PlaybackManager] Error pausing local audio during handoff: $e');
+      debugPrint('[PlaybackManager] Error pausing local audio on handoff: $e');
     }
   }
 
-  Future<void> _applyConnectSnapshotImpl(
-      AriamiPlaybackSnapshot snapshot) async {
-    _invalidateLocalPlayback(suspend: !snapshot.isPlaying);
-    if (snapshot.queue.isEmpty) {
-      await _clearQueueImpl();
-      _sourceId = null;
-      _isShuffleEnabled = snapshot.shuffle;
-      _repeatMode = switch (snapshot.repeatMode) {
-        'all' => RepeatMode.all,
-        'one' => RepeatMode.one,
-        _ => RepeatMode.none,
-      };
-      _notifyStateChanged();
-      return;
-    }
-    final songs = snapshot.queue
-        .map(_songFromConnectJson)
-        .whereType<Song>()
-        .toList(growable: false);
-    if (songs.isEmpty) return;
-    await _audioPlayer.pauseLocal();
-    _invalidatePendingRestore('ariami-connect');
+  void _adoptConnectQueueState(
+    List<Song> songs,
+    AriamiPlaybackSnapshot snapshot,
+  ) {
     _queue = PlaybackQueue(
       songs: songs,
       currentIndex: snapshot.currentIndex.clamp(0, songs.length - 1),
     );
     _oneShotQueuedSongs.clear();
     _shuffleService.reset();
-    // Adopt the collection the handing-over device was playing, so this
-    // device keeps publishing it and the marker doesn't move or vanish.
     _sourceId = snapshot.sourceId;
     _isShuffleEnabled = snapshot.shuffle;
     if (snapshot.shuffle) {
       _shuffleService.restoreShuffled(
-        originalQueue:
-            snapshot.backingOrder.map((index) => songs[index]).toList(),
+        originalQueue: [for (final i in snapshot.backingOrder) songs[i]],
         shuffledQueue: songs,
       );
     }
-    _repeatMode = switch (snapshot.repeatMode) {
-      'all' => RepeatMode.all,
-      'one' => RepeatMode.one,
-      _ => RepeatMode.none,
-    };
+    _repeatMode = PlaybackManager._repeatModeFromConnect(snapshot.repeatMode);
+  }
+
+  GoogleCastDevice? _findCastDeviceByName(String normalizedName) {
+    for (final d in _castService.devices) {
+      if (d.friendlyName.trim().toLowerCase() == normalizedName) return d;
+    }
+    return null;
+  }
+
+  Future<void> _applyConnectSnapshotImpl(
+    AriamiPlaybackSnapshot snapshot,
+  ) async {
+    _invalidateLocalPlayback(suspend: !snapshot.isPlaying);
+    if (snapshot.queue.isEmpty) {
+      await _clearQueueImpl();
+      _sourceId = null;
+      _isShuffleEnabled = snapshot.shuffle;
+      _repeatMode = PlaybackManager._repeatModeFromConnect(snapshot.repeatMode);
+      _notifyStateChanged();
+      return;
+    }
+
+    final songs = snapshot.queue
+        .map(_songFromConnectJson)
+        .whereType<Song>()
+        .toList(growable: false);
+    if (songs.isEmpty) return;
+
+    await _audioPlayer.pauseLocal();
+    _invalidatePendingRestoreImpl('ariami-connect');
+    _adoptConnectQueueState(songs, snapshot);
     _restoredPosition = Duration(milliseconds: snapshot.positionMs);
     _pendingUiPosition = _restoredPosition;
 
@@ -672,62 +598,45 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     }
 
     var preservedExistingCast = false;
-    if (snapshot.castDeviceName != null) {
-      final targetName = snapshot.castDeviceName!.trim().toLowerCase();
+    if (snapshot.castDeviceName case final castName?) {
+      final targetName = castName.trim().toLowerCase();
       if (_castService.isConnected) {
         final sameReceiver =
             _castService.connectedDeviceName?.trim().toLowerCase() ==
                 targetName;
         if (!sameReceiver || !_castService.attachedToExistingPlayback) {
           throw StateError(
-            'Stop this phone\'s current Cast session before handing off.',
+            "Stop this phone's current Cast session before handing off.",
           );
         }
         preservedExistingCast = true;
       } else {
-        var device = _castService.devices.cast<GoogleCastDevice?>().firstWhere(
-              (d) => d?.friendlyName.trim().toLowerCase() == targetName,
-              orElse: () => null,
-            );
+        var device = _findCastDeviceByName(targetName);
         if (device == null) {
-          final wasDiscoveryActive = _castService.isDiscoveryActive;
-          if (!wasDiscoveryActive) {
-            await _castService.startDiscovery();
-          }
-          final deadline =
-              DateTime.now().add(const Duration(milliseconds: 5000));
+          final wasDiscovering = _castService.isDiscoveryActive;
+          if (!wasDiscovering) await _castService.startDiscovery();
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
           while (DateTime.now().isBefore(deadline) && device == null) {
             await Future.delayed(const Duration(milliseconds: 100));
-            device = _castService.devices.cast<GoogleCastDevice?>().firstWhere(
-                  (d) => d?.friendlyName.trim().toLowerCase() == targetName,
-                  orElse: () => null,
-                );
+            device = _findCastDeviceByName(targetName);
           }
-          if (!wasDiscoveryActive) {
-            unawaited(_castService.stopDiscovery());
-          }
+          if (!wasDiscovering) unawaited(_castService.stopDiscovery());
         }
         if (device == null) {
-          throw StateError(
-            'Could not find ${snapshot.castDeviceName} for Cast handoff.',
-          );
+          throw StateError('Could not find $castName for Cast handoff.');
         }
         await _castService.attachToExistingPlayback(device);
         preservedExistingCast = true;
       }
     }
 
-    // Joining an existing receiver must not write the snapshot volume back to
-    // it. Older Mobile snapshots reported the local fixed volume (1.0), which
-    // made a successful handoff jump the speaker to full volume.
     if (_castService.isConnected && !preservedExistingCast) {
       _castService.setDeviceVolume(snapshot.volume);
     }
-
     if (!preservedExistingCast) {
-      await _playCurrentSong(autoPlay: snapshot.isPlaying);
+      await _playCurrentSongImpl(autoPlay: snapshot.isPlaying);
     }
-    await _saveState();
+    await _saveStateImpl();
     _notifyStateChanged();
   }
 

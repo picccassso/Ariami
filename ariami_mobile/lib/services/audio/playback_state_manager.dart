@@ -1,42 +1,59 @@
 import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../../models/playback_queue.dart';
 import '../../models/repeat_mode.dart';
 import '../../models/song.dart';
 
 class PlaybackStateManager {
-  // Legacy keys (kept for backward compatibility)
-  static const String _keyCurrentSongId = 'playback_current_song_id';
-  static const String _keyCurrentSongPath = 'playback_current_song_path';
-  static const String _keyPosition = 'playback_position';
-  static const String _keyIsPlaying = 'playback_is_playing';
-  static const String _keyVolume = 'playback_volume';
-  static const String _keySpeed = 'playback_speed';
+  static const _keyCurrentSongId = 'playback_current_song_id';
+  static const _keyCurrentSongPath = 'playback_current_song_path';
+  static const _keyPosition = 'playback_position';
+  static const _keyIsPlaying = 'playback_is_playing';
+  static const _keyVolume = 'playback_volume';
+  static const _keySpeed = 'playback_speed';
 
-  static const String _keyQueue = 'playback_queue';
-  static const String _keyShuffle = 'playback_shuffle';
-  static const String _keyRepeat = 'playback_repeat';
-  static const String _keyOriginalQueue = 'playback_original_queue';
-  static const String _keySourceId = 'playback_source_id';
-  static const String _keyStateVersion = 'playback_state_version';
-  static const int _currentVersion = 1;
+  static const _keyQueue = 'playback_queue';
+  static const _keyShuffle = 'playback_shuffle';
+  static const _keyRepeat = 'playback_repeat';
+  static const _keyOriginalQueue = 'playback_original_queue';
+  static const _keySourceId = 'playback_source_id';
+  static const _keyStateVersion = 'playback_state_version';
+  static const _currentVersion = 1;
+
+  static const _legacyKeys = [
+    _keyCurrentSongId,
+    _keyCurrentSongPath,
+    _keyPosition,
+    _keyIsPlaying,
+    _keyVolume,
+    _keySpeed,
+  ];
+
+  static const _completeKeys = [
+    _keyStateVersion,
+    _keyQueue,
+    _keyShuffle,
+    _keyRepeat,
+    _keyPosition,
+    _keyOriginalQueue,
+    _keySourceId,
+  ];
 
   String _scopedKey(String key, String? userId) {
     final normalized = userId?.trim();
-    if (normalized == null || normalized.isEmpty) {
-      return key;
-    }
-    return '${key}_$normalized';
+    return (normalized == null || normalized.isEmpty)
+        ? key
+        : '${key}_$normalized';
   }
 
   Future<void> clearState() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_keyCurrentSongId);
-    await prefs.remove(_keyCurrentSongPath);
-    await prefs.remove(_keyPosition);
-    await prefs.remove(_keyIsPlaying);
-    await prefs.remove(_keyVolume);
-    await prefs.remove(_keySpeed);
+    for (final key in _legacyKeys) {
+      await prefs.remove(key);
+    }
   }
 
   Future<void> saveCompletePlaybackState({
@@ -50,49 +67,34 @@ class PlaybackStateManager {
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final stateVersionKey = _scopedKey(_keyStateVersion, userId);
-      final queueKey = _scopedKey(_keyQueue, userId);
-      final shuffleKey = _scopedKey(_keyShuffle, userId);
-      final repeatKey = _scopedKey(_keyRepeat, userId);
-      final positionKey = _scopedKey(_keyPosition, userId);
-      final originalQueueKey = _scopedKey(_keyOriginalQueue, userId);
-      final sourceIdKey = _scopedKey(_keySourceId, userId);
+      String k(String key) => _scopedKey(key, userId);
 
-      await prefs.setInt(stateVersionKey, _currentVersion);
-
+      await prefs.setInt(k(_keyStateVersion), _currentVersion);
       if (queue.isNotEmpty) {
-        final queueJson = jsonEncode(queue.toJson());
-        await prefs.setString(queueKey, queueJson);
+        await prefs.setString(k(_keyQueue), jsonEncode(queue.toJson()));
       } else {
-        await prefs.remove(queueKey);
+        await prefs.remove(k(_keyQueue));
       }
+      await prefs.setBool(k(_keyShuffle), isShuffleEnabled);
+      await prefs.setString(k(_keyRepeat), repeatMode.toStorageString());
+      await prefs.setInt(k(_keyPosition), position.inMilliseconds);
 
-      await prefs.setBool(shuffleKey, isShuffleEnabled);
-
-      await prefs.setString(repeatKey, repeatMode.toStorageString());
-
-      await prefs.setInt(positionKey, position.inMilliseconds);
-
-      if (originalQueue != null &&
-          originalQueue.isNotEmpty &&
-          isShuffleEnabled) {
-        final originalQueueJson = jsonEncode(
-          originalQueue.map((song) => song.toJson()).toList(),
+      if (originalQueue != null && originalQueue.isNotEmpty && isShuffleEnabled) {
+        await prefs.setString(
+          k(_keyOriginalQueue),
+          jsonEncode([for (final s in originalQueue) s.toJson()]),
         );
-        await prefs.setString(originalQueueKey, originalQueueJson);
       } else {
-        await prefs.remove(originalQueueKey);
+        await prefs.remove(k(_keyOriginalQueue));
       }
 
-      // Save the collection the queue came from, so the "now playing" marker
-      // on that album/playlist survives a restart.
       if (sourceId != null) {
-        await prefs.setString(sourceIdKey, sourceId);
+        await prefs.setString(k(_keySourceId), sourceId);
       } else {
-        await prefs.remove(sourceIdKey);
+        await prefs.remove(k(_keySourceId));
       }
     } catch (e) {
-      print('[PlaybackStateManager] Error saving complete state: $e');
+      debugPrint('[PlaybackStateManager] Error saving complete state: $e');
     }
   }
 
@@ -101,59 +103,36 @@ class PlaybackStateManager {
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final stateVersionKey = _scopedKey(_keyStateVersion, userId);
-      final queueKey = _scopedKey(_keyQueue, userId);
-      final shuffleKey = _scopedKey(_keyShuffle, userId);
-      final repeatKey = _scopedKey(_keyRepeat, userId);
-      final positionKey = _scopedKey(_keyPosition, userId);
-      final originalQueueKey = _scopedKey(_keyOriginalQueue, userId);
-      final sourceIdKey = _scopedKey(_keySourceId, userId);
+      String k(String key) => _scopedKey(key, userId);
 
-      final version = prefs.getInt(stateVersionKey);
-      if (version == null) {
-        return null;
-      }
+      if (prefs.getInt(k(_keyStateVersion)) == null) return null;
+      final queueStr = prefs.getString(k(_keyQueue));
+      if (queueStr == null) return null;
 
-      final queueJsonString = prefs.getString(queueKey);
-      if (queueJsonString == null) {
-        return null;
-      }
-
-      final queueJson = jsonDecode(queueJsonString) as Map<String, dynamic>;
-      final queue = PlaybackQueue.fromJson(queueJson);
-
-      if (queue.isEmpty) {
-        return null;
-      }
-
-      final isShuffleEnabled = prefs.getBool(shuffleKey) ?? false;
-
-      final repeatModeString = prefs.getString(repeatKey) ?? 'none';
-      final repeatMode = RepeatMode.fromStorageString(repeatModeString);
-
-      final positionMs = prefs.getInt(positionKey) ?? 0;
-      final position = Duration(milliseconds: positionMs);
+      final queue =
+          PlaybackQueue.fromJson(jsonDecode(queueStr) as Map<String, dynamic>);
+      if (queue.isEmpty) return null;
 
       List<Song>? originalQueue;
-      final originalQueueJsonString = prefs.getString(originalQueueKey);
-      if (originalQueueJsonString != null) {
-        final originalQueueJson =
-            jsonDecode(originalQueueJsonString) as List<dynamic>;
-        originalQueue = originalQueueJson
-            .map((songJson) => Song.fromJson(songJson as Map<String, dynamic>))
-            .toList();
+      if (prefs.getString(k(_keyOriginalQueue)) case final raw?) {
+        originalQueue = [
+          for (final item in jsonDecode(raw) as List)
+            Song.fromJson(item as Map<String, dynamic>),
+        ];
       }
 
       return CompletePlaybackState(
         queue: queue,
-        isShuffleEnabled: isShuffleEnabled,
-        repeatMode: repeatMode,
-        position: position,
+        isShuffleEnabled: prefs.getBool(k(_keyShuffle)) ?? false,
+        repeatMode: RepeatMode.fromStorageString(
+          prefs.getString(k(_keyRepeat)) ?? 'none',
+        ),
+        position: Duration(milliseconds: prefs.getInt(k(_keyPosition)) ?? 0),
         originalQueue: originalQueue,
-        sourceId: prefs.getString(sourceIdKey),
+        sourceId: prefs.getString(k(_keySourceId)),
       );
     } catch (e) {
-      print('[PlaybackStateManager] Error loading complete state: $e');
+      debugPrint('[PlaybackStateManager] Error loading complete state: $e');
       await clearCompletePlaybackState(userId: userId);
       return null;
     }
@@ -161,27 +140,18 @@ class PlaybackStateManager {
 
   Future<void> clearCompletePlaybackState({String? userId}) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_scopedKey(_keyStateVersion, userId));
-    await prefs.remove(_scopedKey(_keyQueue, userId));
-    await prefs.remove(_scopedKey(_keyShuffle, userId));
-    await prefs.remove(_scopedKey(_keyRepeat, userId));
-    await prefs.remove(_scopedKey(_keyPosition, userId));
-    await prefs.remove(_scopedKey(_keyOriginalQueue, userId));
-    await prefs.remove(_scopedKey(_keySourceId, userId));
+    for (final key in _completeKeys) {
+      await prefs.remove(_scopedKey(key, userId));
+    }
   }
 
-  /// One-time migration path from legacy global playback state to a user scope.
   Future<void> migrateLegacyCompletePlaybackStateToUser(String userId) async {
     final normalized = userId.trim();
-    if (normalized.isEmpty) {
-      return;
-    }
+    if (normalized.isEmpty) return;
 
     final prefs = await SharedPreferences.getInstance();
     final scopedVersionKey = _scopedKey(_keyStateVersion, normalized);
-    if (prefs.containsKey(scopedVersionKey)) {
-      return;
-    }
+    if (prefs.containsKey(scopedVersionKey)) return;
 
     final legacyVersion = prefs.getInt(_keyStateVersion);
     final legacyQueue = prefs.getString(_keyQueue);
@@ -191,30 +161,18 @@ class PlaybackStateManager {
 
     await prefs.setInt(scopedVersionKey, legacyVersion);
     await prefs.setString(_scopedKey(_keyQueue, normalized), legacyQueue);
-
-    final legacyShuffle = prefs.getBool(_keyShuffle);
-    if (legacyShuffle != null) {
-      await prefs.setBool(_scopedKey(_keyShuffle, normalized), legacyShuffle);
+    if (prefs.getBool(_keyShuffle) case final v?) {
+      await prefs.setBool(_scopedKey(_keyShuffle, normalized), v);
     }
-
-    final legacyRepeat = prefs.getString(_keyRepeat);
-    if (legacyRepeat != null) {
-      await prefs.setString(_scopedKey(_keyRepeat, normalized), legacyRepeat);
+    if (prefs.getString(_keyRepeat) case final v?) {
+      await prefs.setString(_scopedKey(_keyRepeat, normalized), v);
     }
-
-    final legacyPosition = prefs.getInt(_keyPosition);
-    if (legacyPosition != null) {
-      await prefs.setInt(_scopedKey(_keyPosition, normalized), legacyPosition);
+    if (prefs.getInt(_keyPosition) case final v?) {
+      await prefs.setInt(_scopedKey(_keyPosition, normalized), v);
     }
-
-    final legacyOriginalQueue = prefs.getString(_keyOriginalQueue);
-    if (legacyOriginalQueue != null) {
-      await prefs.setString(
-        _scopedKey(_keyOriginalQueue, normalized),
-        legacyOriginalQueue,
-      );
+    if (prefs.getString(_keyOriginalQueue) case final v?) {
+      await prefs.setString(_scopedKey(_keyOriginalQueue, normalized), v);
     }
-
     await clearCompletePlaybackState();
   }
 }
@@ -225,8 +183,6 @@ class CompletePlaybackState {
   final RepeatMode repeatMode;
   final Duration position;
   final List<Song>? originalQueue;
-
-  /// The album/playlist the queue was started from, if it came from one.
   final String? sourceId;
 
   CompletePlaybackState({

@@ -19,16 +19,10 @@ class AlbumStats {
     required this.uniqueSongsCount,
   });
 
-  /// Format total time as "1h 20m" or "20m" (no leading zeros)
   String get formattedTime {
     final hours = totalTime.inHours;
     final minutes = totalTime.inMinutes % 60;
-
-    if (hours > 0) {
-      return '${hours}h ${minutes}m';
-    } else {
-      return '${minutes}m';
-    }
+    return hours > 0 ? '${hours}h ${minutes}m' : '${minutes}m';
   }
 
   AlbumStats copyWith({
@@ -40,24 +34,21 @@ class AlbumStats {
     DateTime? firstPlayed,
     DateTime? lastPlayed,
     int? uniqueSongsCount,
-  }) {
-    return AlbumStats(
-      albumId: albumId ?? this.albumId,
-      albumName: albumName ?? this.albumName,
-      albumArtist: albumArtist ?? this.albumArtist,
-      playCount: playCount ?? this.playCount,
-      totalTime: totalTime ?? this.totalTime,
-      firstPlayed: firstPlayed ?? this.firstPlayed,
-      lastPlayed: lastPlayed ?? this.lastPlayed,
-      uniqueSongsCount: uniqueSongsCount ?? this.uniqueSongsCount,
-    );
-  }
+  }) =>
+      AlbumStats(
+        albumId: albumId ?? this.albumId,
+        albumName: albumName ?? this.albumName,
+        albumArtist: albumArtist ?? this.albumArtist,
+        playCount: playCount ?? this.playCount,
+        totalTime: totalTime ?? this.totalTime,
+        firstPlayed: firstPlayed ?? this.firstPlayed,
+        lastPlayed: lastPlayed ?? this.lastPlayed,
+        uniqueSongsCount: uniqueSongsCount ?? this.uniqueSongsCount,
+      );
 
   @override
-  bool operator ==(Object other) {
-    if (identical(this, other)) return true;
-    return other is AlbumStats && other.albumId == albumId;
-  }
+  bool operator ==(Object other) =>
+      identical(this, other) || other is AlbumStats && other.albumId == albumId;
 
   @override
   int get hashCode => albumId.hashCode;

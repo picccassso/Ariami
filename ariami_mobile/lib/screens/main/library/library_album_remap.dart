@@ -14,13 +14,12 @@ class AlbumKeyRemapResult {
   bool get hasChanges => pinsChanged || recentsChanged;
 }
 
-String? _albumIdFromKey(String key) =>
-    key.startsWith('album:') ? key.substring('album:'.length) : null;
+String? _remapKey(String key, Map<String, String> oldToNew) {
+  if (!key.startsWith('album:')) return null;
+  final newId = oldToNew[key.substring(6)];
+  return newId == null ? null : 'album:$newId';
+}
 
-/// Re-points `album:<id>` keys in pins and recents from old album IDs to current
-/// ones using the exact [oldToNew] pairs. Playlist keys (and any non-album keys)
-/// are left untouched. When both the old and new key exist in recents, the most
-/// recent timestamp wins.
 AlbumKeyRemapResult remapAlbumKeys({
   required Set<String> pins,
   required Map<String, DateTime> recents,
@@ -38,23 +37,17 @@ AlbumKeyRemapResult remapAlbumKeys({
   var pinsChanged = false;
   final updatedPins = <String>{};
   for (final key in pins) {
-    final albumId = _albumIdFromKey(key);
-    final newId = albumId == null ? null : oldToNew[albumId];
-    if (newId != null) {
-      updatedPins.add('album:$newId');
-      pinsChanged = true;
-    } else {
-      updatedPins.add(key);
-    }
+    final remapped = _remapKey(key, oldToNew);
+    if (remapped != null) pinsChanged = true;
+    updatedPins.add(remapped ?? key);
   }
 
   var recentsChanged = false;
   final updatedRecents = <String, DateTime>{};
   recents.forEach((key, value) {
-    final albumId = _albumIdFromKey(key);
-    final newId = albumId == null ? null : oldToNew[albumId];
-    final targetKey = newId != null ? 'album:$newId' : key;
-    if (newId != null) recentsChanged = true;
+    final remapped = _remapKey(key, oldToNew);
+    if (remapped != null) recentsChanged = true;
+    final targetKey = remapped ?? key;
     final existing = updatedRecents[targetKey];
     if (existing == null || value.isAfter(existing)) {
       updatedRecents[targetKey] = value;

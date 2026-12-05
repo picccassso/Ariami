@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../models/quality_settings.dart';
 import '../../../../widgets/settings/option_sheet.dart';
+import 'download_ui_kit.dart';
 
 class DownloadModeCard extends StatelessWidget {
   const DownloadModeCard({
@@ -33,26 +34,24 @@ class DownloadModeCard extends StatelessWidget {
     return DownloadQuality.high;
   }
 
-  void _showQualityPicker(BuildContext context) {
-    showOptionSheet<DownloadQuality>(
-      context,
-      header: 'Download quality',
-      values: DownloadQuality.values,
-      current: _effectiveQuality,
-      iconOf: downloadQualityIcon,
-      titleOf: (q) => q.displayName,
-      subtitleOf: (q) => q.description,
-      onSelected: (quality) {
-        onQualityChanged?.call(quality);
-        onChanged?.call(quality == DownloadQuality.original);
-      },
-    );
-  }
+  void _showQualityPicker(BuildContext context) => showOptionSheet<DownloadQuality>(
+        context,
+        header: 'Download quality',
+        values: DownloadQuality.values,
+        current: _effectiveQuality,
+        iconOf: downloadQualityIcon,
+        titleOf: (q) => q.displayName,
+        subtitleOf: (q) => q.description,
+        onSelected: (quality) {
+          onQualityChanged?.call(quality);
+          onChanged?.call(quality == DownloadQuality.original);
+        },
+      );
 
   @override
   Widget build(BuildContext context) {
     final quality = _effectiveQuality;
-    final colorScheme = Theme.of(context).colorScheme;
+    final onSurfaceVariant = Theme.of(context).colorScheme.onSurfaceVariant;
 
     return Material(
       color: Colors.transparent,
@@ -62,32 +61,17 @@ class DownloadModeCard extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           child: Row(
             children: [
-              Icon(
-                Icons.speed_rounded,
-                size: 20,
-                color: isDark ? Colors.white : Colors.black,
-              ),
+              Icon(Icons.speed_rounded, size: 20, color: DownloadColors.fg(isDark)),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Download Quality',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: isDark ? Colors.white : Colors.black,
-                      ),
-                    ),
+                    Text('Download Quality', style: DownloadColors.text(isDark, 14, FontWeight.w700)),
                     const SizedBox(height: 4),
                     Text(
                       quality.description,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: isDark ? Colors.grey[500] : Colors.grey[600],
-                      ),
+                      style: DownloadColors.text(isDark, 12, FontWeight.w500, color: DownloadColors.muted(isDark)),
                     ),
                   ],
                 ),
@@ -102,19 +86,11 @@ class DownloadModeCard extends StatelessWidget {
                         quality.displayName,
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.right,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
+                        style: DownloadColors.text(isDark, 14, FontWeight.w500, color: onSurfaceVariant),
                       ),
                     ),
                     const SizedBox(width: 4),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      color: colorScheme.onSurfaceVariant,
-                      size: 20,
-                    ),
+                    Icon(Icons.chevron_right_rounded, color: onSurfaceVariant, size: 20),
                   ],
                 ),
               ),

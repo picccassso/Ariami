@@ -27,3 +27,8 @@ export 'package:ariami_core/models/download_job_models.dart'
 
 part 'api_models/library_models.dart';
 part 'api_models/v2_sync_models.dart';
+
+String _fixString(String value) => EncodingUtils.fixEncoding(value) ?? value;
+
+List<String> _stringList(dynamic value) =>
+    (value as List<dynamic>? ?? const <dynamic>[]).cast<String>();

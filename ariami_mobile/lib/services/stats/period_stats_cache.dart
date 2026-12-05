@@ -4,11 +4,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../models/server_info.dart';
 
-/// Persistent, account-scoped cache for server-derived listening periods.
-///
-/// Each exact inclusive day range is stored separately. This lets the stats
-/// screen reuse a previously viewed day, week, month, or year when the server
-/// is offline without ever falling back to another account's data.
 class PeriodStatsCache {
   factory PeriodStatsCache() => _instance;
 
@@ -25,41 +20,34 @@ class PeriodStatsCache {
         _now = DateTime.now;
 
   static final PeriodStatsCache _instance = PeriodStatsCache._();
-
-  static const String _dataKeyPrefix = 'stats_period_cache_v1_data_';
-  static const String _manifestKey = 'stats_period_cache_v1_manifest';
+  static const _dataKeyPrefix = 'stats_period_cache_v1_data_';
+  static const _manifestKey = 'stats_period_cache_v1_manifest';
 
   SharedPreferences? _preferences;
   final int _maxEntries;
   final DateTime Function() _now;
   Future<void> _pendingMutation = Future<void>.value();
 
-  /// Builds a stable scope across LAN/Tailscale route changes for one user.
   static String? scopeFor({
     required String? userId,
     required ServerInfo? serverInfo,
   }) {
-    final normalizedUser = userId?.trim();
-    if (normalizedUser == null ||
-        normalizedUser.isEmpty ||
-        serverInfo == null) {
-      return null;
-    }
+    final user = userId?.trim();
+    if (user == null || user.isEmpty || serverInfo == null) return null;
 
-    final endpoints = <String>{
-      for (final endpoint in <String?>[
+    final endpoints = {
+      for (final e in [
         serverInfo.publicOrigin,
         serverInfo.lanServer,
         serverInfo.tailscaleServer,
         serverInfo.server,
       ])
-        if (endpoint != null && endpoint.trim().isNotEmpty)
-          endpoint.trim().toLowerCase(),
+        if (e != null && e.trim().isNotEmpty) e.trim().toLowerCase(),
     }.toList()
       ..sort();
 
-    return <String>[
-      normalizedUser,
+    return [
+      user,
       serverInfo.name.trim().toLowerCase(),
       '${serverInfo.port}',
       endpoints.join(','),
@@ -73,12 +61,10 @@ class PeriodStatsCache {
   }) async {
     await _pendingMutation;
     try {
-      final preferences = await _prefs();
-      final encoded = preferences.getString(_dataKey(scope, from, to));
+      final encoded = (await _prefs()).getString(_dataKey(scope, from, to));
       if (encoded == null) return null;
       final decoded = jsonDecode(encoded);
-      if (decoded is! Map) return null;
-      return Map<String, dynamic>.from(decoded);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
     } catch (_) {
       return null;
     }
@@ -89,114 +75,97 @@ class PeriodStatsCache {
     required String from,
     required String to,
     required Map<String, dynamic> stats,
-  }) {
-    return _mutate(() async {
-      final preferences = await _prefs();
-      final key = _dataKey(scope, from, to);
-      await preferences.setString(key, jsonEncode(stats));
+  }) =>
+      _mutate(() async {
+        final prefs = await _prefs();
+        final key = _dataKey(scope, from, to);
+        await prefs.setString(key, jsonEncode(stats));
 
-      final manifest = _readManifest(preferences);
-      manifest[key] = _ManifestEntry(
-        scope: scope,
-        savedAtMs: _now().millisecondsSinceEpoch,
-      );
+        final manifest = _readManifest(prefs);
+        manifest[key] = _ManifestEntry(
+          scope: scope,
+          savedAtMs: _now().millisecondsSinceEpoch,
+        );
 
-      if (manifest.length > _maxEntries) {
-        final oldest = manifest.entries.toList()
-          ..sort((a, b) => a.value.savedAtMs.compareTo(b.value.savedAtMs));
-        final overflow = manifest.length - _maxEntries;
-        for (final entry in oldest.take(overflow)) {
-          await preferences.remove(entry.key);
-          manifest.remove(entry.key);
+        if (manifest.length > _maxEntries) {
+          final oldest = manifest.entries.toList()
+            ..sort((a, b) => a.value.savedAtMs.compareTo(b.value.savedAtMs));
+          for (final entry in oldest.take(manifest.length - _maxEntries)) {
+            await prefs.remove(entry.key);
+            manifest.remove(entry.key);
+          }
         }
-      }
-
-      await preferences.setString(
-        _manifestKey,
-        jsonEncode({
-          for (final entry in manifest.entries) entry.key: entry.value.toJson(),
-        }),
-      );
-    });
-  }
+        await _persistManifest(prefs, manifest);
+      });
 
   Future<void> clearScope(String? scope) {
     if (scope == null || scope.isEmpty) return Future<void>.value();
     return _mutate(() async {
-      final preferences = await _prefs();
-      final manifest = _readManifest(preferences);
-      final keys = manifest.entries
-          .where((entry) => entry.value.scope == scope)
-          .map((entry) => entry.key)
-          .toList();
+      final prefs = await _prefs();
+      final manifest = _readManifest(prefs);
+      final keys = [
+        for (final e in manifest.entries)
+          if (e.value.scope == scope) e.key,
+      ];
       for (final key in keys) {
-        await preferences.remove(key);
+        await prefs.remove(key);
         manifest.remove(key);
       }
-      await _persistManifest(preferences, manifest);
+      await _persistManifest(prefs, manifest);
     });
   }
 
-  Future<void> clearAll() {
-    return _mutate(() async {
-      final preferences = await _prefs();
-      final manifest = _readManifest(preferences);
-      for (final key in manifest.keys) {
-        await preferences.remove(key);
-      }
-      await preferences.remove(_manifestKey);
-    });
-  }
+  Future<void> clearAll() => _mutate(() async {
+        final prefs = await _prefs();
+        for (final key in _readManifest(prefs).keys) {
+          await prefs.remove(key);
+        }
+        await prefs.remove(_manifestKey);
+      });
 
   Future<SharedPreferences> _prefs() async =>
       _preferences ??= await SharedPreferences.getInstance();
 
   Future<void> _mutate(Future<void> Function() action) {
-    final operation = _pendingMutation.then((_) => action());
-    _pendingMutation = operation.catchError((_) {});
-    return operation;
+    final op = _pendingMutation.then((_) => action());
+    _pendingMutation = op.catchError((_) {});
+    return op;
   }
 
-  Map<String, _ManifestEntry> _readManifest(
-    SharedPreferences preferences,
-  ) {
+  Map<String, _ManifestEntry> _readManifest(SharedPreferences prefs) {
     try {
-      final encoded = preferences.getString(_manifestKey);
-      if (encoded == null) return <String, _ManifestEntry>{};
+      final encoded = prefs.getString(_manifestKey);
+      if (encoded == null) return {};
       final decoded = jsonDecode(encoded);
-      if (decoded is! Map) return <String, _ManifestEntry>{};
-      return <String, _ManifestEntry>{
-        for (final entry in decoded.entries)
-          if (entry.key is String && entry.value is Map)
-            entry.key as String: _ManifestEntry.fromJson(
-              Map<String, dynamic>.from(entry.value as Map),
+      if (decoded is! Map) return {};
+      return {
+        for (final e in decoded.entries)
+          if (e.key is String && e.value is Map)
+            e.key as String: _ManifestEntry.fromJson(
+              Map<String, dynamic>.from(e.value as Map),
             ),
       };
     } catch (_) {
-      return <String, _ManifestEntry>{};
+      return {};
     }
   }
 
   Future<void> _persistManifest(
-    SharedPreferences preferences,
+    SharedPreferences prefs,
     Map<String, _ManifestEntry> manifest,
-  ) async {
-    if (manifest.isEmpty) {
-      await preferences.remove(_manifestKey);
-      return;
-    }
-    await preferences.setString(
-      _manifestKey,
-      jsonEncode({
-        for (final entry in manifest.entries) entry.key: entry.value.toJson(),
-      }),
-    );
-  }
+  ) =>
+      manifest.isEmpty
+          ? prefs.remove(_manifestKey)
+          : prefs.setString(
+              _manifestKey,
+              jsonEncode({
+                for (final e in manifest.entries) e.key: e.value.toJson(),
+              }),
+            );
 
   String _dataKey(String scope, String from, String to) {
-    final encodedScope =
-        base64Url.encode(utf8.encode(scope)).replaceAll('=', '');
-    return '$_dataKeyPrefix${encodedScope}_${from}_$to';
+    final encoded = base64Url.encode(utf8.encode(scope)).replaceAll('=', '');
+    return '$_dataKeyPrefix${encoded}_${from}_$to';
   }
 }
 
@@ -206,10 +175,7 @@ class _ManifestEntry {
   final String scope;
   final int savedAtMs;
 
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'scope': scope,
-        'savedAtMs': savedAtMs,
-      };
+  Map<String, dynamic> toJson() => {'scope': scope, 'savedAtMs': savedAtMs};
 
   factory _ManifestEntry.fromJson(Map<String, dynamic> json) => _ManifestEntry(
         scope: json['scope'] as String? ?? '',

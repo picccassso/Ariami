@@ -27,117 +27,108 @@ class ServerPlaylistsSheet extends StatelessWidget {
       minChildSize: 0.3,
       maxChildSize: 0.9,
       expand: false,
-      builder: (context, scrollController) {
-        return SafeArea(
-          minimum: EdgeInsets.only(
-            bottom: getMiniPlayerAwareBottomPadding(context),
-          ),
-          child: Column(
-            children: [
-              Container(
-                margin: const EdgeInsets.symmetric(vertical: 12),
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey[400],
-                  borderRadius: BorderRadius.circular(2),
-                ),
+      builder: (context, scrollController) => SafeArea(
+        minimum: EdgeInsets.only(
+          bottom: getMiniPlayerAwareBottomPadding(context),
+        ),
+        child: Column(
+          children: [
+            Container(
+              margin: const EdgeInsets.symmetric(vertical: 12),
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey[400],
+                borderRadius: BorderRadius.circular(2),
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    Icon(Icons.cloud_download, color: Colors.blue[700]),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: Text(
-                        'Server Playlists',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Icon(Icons.cloud_download, color: Colors.blue[700]),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Server Playlists',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                     ),
-                    if (visiblePlaylists.isNotEmpty)
-                      TextButton.icon(
-                        onPressed: onImportAll,
-                        icon: const Icon(Icons.download, size: 18),
-                        label: const Text('Import All'),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(
-                  'Folder playlists found on your server. Tap to edit in place, or use the download button to import a local copy.',
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: Colors.grey[600],
                   ),
-                ),
+                  if (visiblePlaylists.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: onImportAll,
+                      icon: const Icon(Icons.download, size: 18),
+                      label: const Text('Import All'),
+                    ),
+                ],
               ),
-              const SizedBox(height: 16),
-              const Divider(height: 1),
-              Expanded(
-                child: visiblePlaylists.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.check_circle,
-                                size: 48, color: Colors.green[400]),
-                            const SizedBox(height: 16),
-                            Text(
-                              'All playlists imported!',
-                              style: TextStyle(
-                                fontSize: 16,
-                                color: Colors.grey[600],
-                              ),
+            ),
+            const SizedBox(height: 8),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text(
+                'Folder playlists found on your server. Tap to edit in place, or use the download button to import a local copy.',
+                style: TextStyle(fontSize: 14, color: Colors.grey[600]),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Divider(height: 1),
+            Expanded(
+              child: visiblePlaylists.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.check_circle,
+                            size: 48,
+                            color: Colors.green[400],
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            'All playlists imported!',
+                            style: TextStyle(
+                              fontSize: 16,
+                              color: Colors.grey[600],
                             ),
-                          ],
-                        ),
-                      )
-                    : ListView.builder(
-                        controller: scrollController,
-                        itemCount: visiblePlaylists.length,
-                        itemBuilder: (context, index) {
-                          final serverPlaylist = visiblePlaylists[index];
-                          return ListTile(
-                            leading: Container(
-                              width: 48,
-                              height: 48,
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [
-                                    Colors.blue[400]!,
-                                    Colors.blue[700]!
-                                  ],
-                                ),
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              child:
-                                  const Icon(Icons.folder, color: Colors.white),
-                            ),
-                            title: Text(serverPlaylist.name),
-                            subtitle: Text('${serverPlaylist.songCount} songs'),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.download),
-                              tooltip: 'Import',
-                              onPressed: () => onImportPlaylist(serverPlaylist),
-                            ),
-                            onTap: () => onOpenPlaylist(serverPlaylist),
-                          );
-                        },
+                          ),
+                        ],
                       ),
-              ),
-            ],
-          ),
-        );
-      },
+                    )
+                  : ListView.builder(
+                      controller: scrollController,
+                      itemCount: visiblePlaylists.length,
+                      itemBuilder: (context, index) {
+                        final sp = visiblePlaylists[index];
+                        return ListTile(
+                          leading: Container(
+                            width: 48,
+                            height: 48,
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: [Colors.blue[400]!, Colors.blue[700]!],
+                              ),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Icon(Icons.folder, color: Colors.white),
+                          ),
+                          title: Text(sp.name),
+                          subtitle: Text('${sp.songCount} songs'),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.download),
+                            tooltip: 'Import',
+                            onPressed: () => onImportPlaylist(sp),
+                          ),
+                          onTap: () => onOpenPlaylist(sp),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -148,20 +139,16 @@ Future<void> showServerPlaylistsSheet({
   required Function(ServerPlaylist) onOpenPlaylist,
   required Function(ServerPlaylist) onImportPlaylist,
   required VoidCallback onImportAll,
-}) {
-  return showModalBottomSheet(
-    context: context,
-    isScrollControlled: true,
-    // Keep the sheet a readable width on tablets.
-    constraints: const BoxConstraints(maxWidth: kBottomSheetMaxWidth),
-    builder: (BuildContext context) {
-      return ServerPlaylistsSheet(
+}) =>
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: kBottomSheetMaxWidth),
+      builder: (_) => ServerPlaylistsSheet(
         playlistService: playlistService,
         visiblePlaylists: playlistService.visibleServerPlaylists,
         onOpenPlaylist: onOpenPlaylist,
         onImportPlaylist: onImportPlaylist,
         onImportAll: onImportAll,
-      );
-    },
-  );
-}
+      ),
+    );

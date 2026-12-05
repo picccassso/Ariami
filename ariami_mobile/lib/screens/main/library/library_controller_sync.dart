@@ -2,69 +2,50 @@ part of 'library_controller.dart';
 
 extension _LibraryControllerSync on LibraryController {
   void _onCurationServiceChanged() {
-    if (_offlineService.isOfflineModeEnabled) {
-      notifyListeners();
+    if (!_offlineService.isOfflineModeEnabled && hasRawCatalog) {
+      _applyFilteredOnlineState();
       return;
     }
-    if (hasRawCatalog) {
-      _applyFilteredOnlineState();
-    } else {
-      notifyListeners();
-    }
+    _notifyListeners();
   }
 
   void _setupStreamListeners() {
     _offlineSubscription = _offlineService.offlineModeStream.listen((_) {
       unawaited(_loadLibrary(background: true));
     });
-
     _connectionSubscription =
         _connectionService.connectionStateStream.listen((isConnected) {
-      if (isConnected) {
-        unawaited(LibraryCurationService().loadFromServer());
-        unawaited(_loadLibrary(background: true));
-        unawaited(_loadDownloadedSongs());
-        unawaited(_loadServerPlaylistEditsIfConnected());
-        unawaited(ArtistImageService().loadArtistImages());
-      }
+      if (!isConnected) return;
+      unawaited(LibraryCurationService().loadFromServer());
+      unawaited(_loadLibrary(background: true));
+      unawaited(_loadDownloadedSongs());
+      unawaited(_loadServerPlaylistEditsIfConnected());
+      unawaited(ArtistImageService().loadArtistImages());
     });
-
     _cacheSubscription = _cacheManager.cacheUpdateStream.listen((event) {
-      if (!event.affectsSongCache) return;
-      _scheduleCachedSongsRefresh();
+      if (event.affectsSongCache) _scheduleCachedSongsRefresh();
     });
-
-    _downloadSubscription = _downloadManager.queueStream.listen((tasks) {
-      _scheduleDownloadedSongsRefresh(tasks);
-    });
-
-    _webSocketSubscription = _connectionService.webSocketMessages.listen(
-      _handleWebSocketMessage,
-    );
+    _downloadSubscription =
+        _downloadManager.queueStream.listen(_scheduleDownloadedSongsRefresh);
+    _webSocketSubscription =
+        _connectionService.webSocketMessages.listen(_handleWebSocketMessage);
   }
 
   void _handleWebSocketMessage(WsMessage message) {
-    if (message.type == WsMessageType.pinsChanged) {
-      unawaited(_loadPinnedItems());
-      return;
-    }
-    if (message.type == WsMessageType.playlistEditsChanged) {
-      unawaited(_loadServerPlaylistEditsIfConnected());
-      return;
-    }
-    if (message.type == WsMessageType.artistImagesChanged) {
-      unawaited(ArtistImageService().loadArtistImages());
-      return;
-    }
-    if (message.type == WsMessageType.curationChanged ||
-        message.type == WsMessageType.hiddenChanged) {
-      unawaited(LibraryCurationService().loadFromServer());
-      return;
-    }
-    if (message.type == WsMessageType.syncTokenAdvanced) {
-      final latestToken = _parseLatestToken(message.data?['latestToken']);
-      unawaited(_handleSyncTokenAdvanced(latestToken));
-      return;
+    switch (message.type) {
+      case WsMessageType.pinsChanged:
+        unawaited(_loadPinnedItems());
+      case WsMessageType.playlistEditsChanged:
+        unawaited(_loadServerPlaylistEditsIfConnected());
+      case WsMessageType.artistImagesChanged:
+        unawaited(ArtistImageService().loadArtistImages());
+      case WsMessageType.curationChanged || WsMessageType.hiddenChanged:
+        unawaited(LibraryCurationService().loadFromServer());
+      case WsMessageType.syncTokenAdvanced:
+        final token = _parseLatestToken(message.data?['latestToken']);
+        unawaited(_handleSyncTokenAdvanced(token));
+      default:
+        break;
     }
   }
 
@@ -74,67 +55,53 @@ extension _LibraryControllerSync on LibraryController {
         _connectionService.apiClient == null) {
       return;
     }
-
     try {
       await _playlistService.loadServerPlaylistEdits();
     } catch (error) {
-      // Library/catalog refreshes can still succeed if this account-scoped
-      // overlay request hits a transient network failure. A reconnect, manual
-      // refresh, or the next WebSocket notification retries it.
       debugPrint('[LibraryController] Failed to load playlist edits: $error');
     }
   }
 
   Future<void> _handleSyncTokenAdvanced(int latestToken) async {
-    if (latestToken > 0 && latestToken <= _lastHandledSyncToken) {
-      return;
-    }
-    final refreshed = await _refreshFromSyncToken(latestToken);
-    if (refreshed && latestToken > 0) {
+    if (latestToken > 0 && latestToken <= _lastHandledSyncToken) return;
+    if (await _refreshFromSyncToken(latestToken) && latestToken > 0) {
       _lastHandledSyncToken = latestToken;
     }
   }
 
-  int _parseLatestToken(dynamic value) {
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value) ?? 0;
-    return 0;
-  }
+  int _parseLatestToken(dynamic value) => switch (value) {
+        final int v => v,
+        final num v => v.toInt(),
+        final String v => int.tryParse(v) ?? 0,
+        _ => 0,
+      };
 
   Future<bool> _refreshFromSyncToken(int latestToken) async {
     if (_isLibraryLoadInFlight) {
       _pendingBackgroundReload = true;
       return false;
     }
-
-    if (latestToken <= 0) {
-      await _loadLibrary(background: true);
-      return true;
-    }
-
-    for (var attempt = 0; attempt < 10; attempt++) {
-      final appliedToken = await _connectionService.libraryReadFacade
-          .getActiveLastAppliedToken();
-      if (appliedToken != null && appliedToken >= latestToken) {
-        await _loadLibrary(background: true);
-        return true;
+    if (latestToken > 0) {
+      for (var i = 0; i < 10; i++) {
+        final applied = await _connectionService.libraryReadFacade
+            .getActiveLastAppliedToken();
+        if (applied != null && applied >= latestToken) break;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 200));
     }
-
     await _loadLibrary(background: true);
     return true;
   }
 
   void _scheduleDurationRetry() {
     if (_durationRetryCount >= LibraryController._maxDurationRetries) return;
-
     _durationRetryTimer?.cancel();
     _durationRetryTimer = Timer(LibraryController._durationRetryDelay, () {
-      if (!_durationsPending || _isLibraryLoadInFlight) return;
-      if (_durationRetryCount >= LibraryController._maxDurationRetries) return;
-
+      if (!_durationsPending ||
+          _isLibraryLoadInFlight ||
+          _durationRetryCount >= LibraryController._maxDurationRetries) {
+        return;
+      }
       _durationRetryCount++;
       unawaited(_loadLibrary(background: true));
     });

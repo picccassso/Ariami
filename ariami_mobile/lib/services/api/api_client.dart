@@ -1,16 +1,18 @@
-import 'package:ariami_core/models/library_curation.dart';
-import 'package:ariami_core/models/music_availability.dart';
-import 'package:ariami_core/models/lyrics_models.dart';
-import 'package:ariami_core/models/wrapped_models.dart';
 import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:ariami_core/models/library_curation.dart';
+import 'package:ariami_core/models/lyrics_models.dart';
+import 'package:ariami_core/models/music_availability.dart';
+import 'package:ariami_core/models/wrapped_models.dart';
 import 'package:ariami_core/services/recommendations/music_discovery_api_key_config.dart';
 import 'package:ariami_core/services/recommendations/music_recommendation_models.dart';
 import 'package:http/http.dart' as http;
+
 import '../../models/api_models.dart';
 import '../../models/auth_models.dart';
-import '../../models/server_info.dart';
 import '../../models/quality_settings.dart';
+import '../../models/server_info.dart';
 
 class ApiClient {
   MusicAvailability musicAvailability = MusicAvailability.unknown;
@@ -21,12 +23,7 @@ class ApiClient {
   final String? deviceId;
   final String? deviceName;
   final http.Client _client;
-
-  /// Session token for authenticated requests (set after login/register)
   String? sessionToken;
-
-  /// Callback invoked when session expires (401 with SESSION_EXPIRED or AUTH_REQUIRED)
-  /// Set by ConnectionService to trigger session expiry handling
   void Function()? onSessionExpired;
 
   ApiClient({
@@ -39,7 +36,6 @@ class ApiClient {
     http.Client? client,
   }) : _client = client ?? http.Client();
 
-  /// Release pooled sockets when this endpoint is replaced or disconnected.
   void close() {
     onMusicAvailabilityChanged = null;
     _client.close();
@@ -48,606 +44,323 @@ class ApiClient {
   String get baseUrl => '${serverInfo.baseUrl}/api';
 
   Future<Map<String, dynamic>> ping({String? deviceId}) async {
-    final endpoint = deviceId == null
-        ? '/ping'
-        : '/ping?deviceId=${Uri.encodeComponent(deviceId)}';
-    final response = await _get(endpoint);
+    final response = await _get(
+      deviceId == null
+          ? '/ping'
+          : '/ping?deviceId=${Uri.encodeComponent(deviceId)}',
+    );
     musicAvailability =
         MusicAvailability.fromJson(response['musicAvailability']);
     onMusicAvailabilityChanged?.call(musicAvailability);
     return response;
   }
 
-  Future<ConnectResponse> connect(ConnectRequest request) async {
-    final response = await _post('/connect', request.toJson());
-    return ConnectResponse.fromJson(response);
-  }
+  Future<ConnectResponse> connect(ConnectRequest request) async =>
+      ConnectResponse.fromJson(await _post('/connect', request.toJson()));
 
-  Future<DisconnectResponse> disconnect(DisconnectRequest request) async {
-    final response = await _post('/disconnect', request.toJson());
-    return DisconnectResponse.fromJson(response);
-  }
+  Future<DisconnectResponse> disconnect(DisconnectRequest request) async =>
+      DisconnectResponse.fromJson(await _post('/disconnect', request.toJson()));
 
-  /// Update display aliases for LAN and Tailscale endpoints (Admin only).
   Future<Map<String, dynamic>> updateEndpointAliases({
     String? lanAlias,
     String? tailscaleAlias,
-  }) async {
-    final payload = <String, dynamic>{
-      'lanAlias': lanAlias,
-      'tailscaleAlias': tailscaleAlias,
-    };
-    if (sessionToken != null && sessionToken!.isNotEmpty) {
-      return _postWithAuth('/server-info/aliases', payload, sessionToken!);
-    }
-    return _post('/server-info/aliases', payload);
-  }
+  }) =>
+      _post(
+        '/server-info/aliases',
+        {'lanAlias': lanAlias, 'tailscaleAlias': tailscaleAlias},
+        tokenOverride: (sessionToken?.isNotEmpty ?? false) ? sessionToken : null,
+      );
 
-  Future<RegisterResponse> register(RegisterRequest request) async {
-    final response = await _post('/auth/register', request.toJson());
-    return RegisterResponse.fromJson(response);
-  }
+  Future<RegisterResponse> register(RegisterRequest request) async =>
+      RegisterResponse.fromJson(await _post('/auth/register', request.toJson()));
 
-  Future<LoginResponse> login(LoginRequest request) async {
-    final response = await _post('/auth/login', request.toJson());
-    return LoginResponse.fromJson(response);
-  }
+  Future<LoginResponse> login(LoginRequest request) async =>
+      LoginResponse.fromJson(await _post('/auth/login', request.toJson()));
 
-  Future<LogoutResponse> logout(String sessionToken) async {
-    final response = await _postWithAuth('/auth/logout', {}, sessionToken);
-    return LogoutResponse.fromJson(response);
-  }
+  Future<LogoutResponse> logout(String sessionToken) async =>
+      LogoutResponse.fromJson(
+        await _post('/auth/logout', const {}, tokenOverride: sessionToken),
+      );
 
-  Future<Map<String, dynamic>> getCurrentUser(String sessionToken) async {
-    final response = await _getWithAuth('/me', sessionToken);
-    return response;
-  }
+  Future<Map<String, dynamic>> getCurrentUser(String sessionToken) =>
+      _get('/me', tokenOverride: sessionToken);
 
-  /// Fetches lyrics for the given [songId], or null if unavailable.
   Future<SongLyrics?> getLyrics(String songId) async {
     try {
-      final response = await _get('/lyrics/${Uri.encodeComponent(songId)}');
-      return SongLyrics.fromJson(response);
+      return SongLyrics.fromJson(
+        await _get('/lyrics/${Uri.encodeComponent(songId)}'),
+      );
     } catch (_) {
       return null;
     }
   }
 
-  /// Fetch the current user's avatar bytes, or null if no avatar is set.
-  Future<Uint8List?> getCurrentUserAvatar(String sessionToken) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse('$baseUrl/me/avatar'));
-      final response = await _client.get(
-        uri,
-        headers: {'Authorization': 'Bearer $sessionToken'},
-      ).timeout(timeout);
-
-      if (response.statusCode == 404) return null;
-      _throwIfByteResponseFailed(response);
-      return response.bodyBytes;
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
-      );
-    }
-  }
+  Future<Uint8List?> getCurrentUserAvatar(String sessionToken) =>
+      _getBytes('/me/avatar', tokenOverride: sessionToken);
 
   Future<Map<String, dynamic>> uploadCurrentUserAvatar(
     String sessionToken, {
     required Uint8List bytes,
     required String contentType,
-  }) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse('$baseUrl/me/avatar'));
-      final response = await http
-          .put(
-            uri,
-            headers: {
-              'Authorization': 'Bearer $sessionToken',
-              'Content-Type': contentType,
-            },
-            body: bytes,
-          )
-          .timeout(timeout);
-
-      return _handleResponse(response);
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
+  }) =>
+      _putBytesJson(
+        '/me/avatar',
+        bytes: bytes,
+        contentType: contentType,
+        tokenOverride: sessionToken,
       );
-    }
-  }
 
-  Future<void> deleteCurrentUserAvatar(String sessionToken) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse('$baseUrl/me/avatar'));
-      final response = await _client.delete(
-        uri,
-        headers: {'Authorization': 'Bearer $sessionToken'},
-      ).timeout(timeout);
-
-      _throwIfByteResponseFailed(response);
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
+  Future<void> deleteCurrentUserAvatar(String sessionToken) => _send(
+        '/me/avatar',
+        (uri, headers) => _client.delete(uri, headers: headers),
+        _checkStatus,
+        tokenOverride: sessionToken,
       );
-    }
-  }
 
-  Future<ServerInfo> getServerInfo() async {
-    final response = await _get('/server-info');
-    return ServerInfo.fromJson(response);
-  }
+  Future<ServerInfo> getServerInfo() async =>
+      ServerInfo.fromJson(await _get('/server-info'));
 
-  Future<List<AlbumModel>> getAlbums() async {
-    final response = await _get('/albums');
-    final albums = (response['albums'] as List<dynamic>? ?? [])
-        .map((e) => AlbumModel.fromJson(e as Map<String, dynamic>))
-        .toList();
-    return albums;
-  }
+  Future<List<AlbumModel>> getAlbums() =>
+      _getModelList('/albums', 'albums', AlbumModel.fromJson);
 
-  Future<AlbumDetailResponse> getAlbumDetail(String albumId) async {
-    final response = await _get('/albums/$albumId');
-    return AlbumDetailResponse.fromJson(response);
-  }
+  Future<AlbumDetailResponse> getAlbumDetail(String albumId) async =>
+      AlbumDetailResponse.fromJson(await _get('/albums/$albumId'));
 
-  Future<List<SongModel>> getSongs() async {
-    final response = await _get('/songs');
-    final songs = (response['songs'] as List<dynamic>? ?? [])
-        .map((e) => SongModel.fromJson(e as Map<String, dynamic>))
-        .toList();
-    return songs;
-  }
+  Future<List<SongModel>> getSongs() =>
+      _getModelList('/songs', 'songs', SongModel.fromJson);
 
-  Future<V2BootstrapResponse> getV2BootstrapPage(
-      String? cursor, int limit) async {
-    final endpoint = _buildEndpointWithQuery(
-      '/v2/bootstrap',
-      <String, String?>{
-        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
-        'limit': '$limit',
-      },
-    );
-    final response = await _get(endpoint);
-    return V2BootstrapResponse.fromJson(response);
-  }
+  Future<V2BootstrapResponse> getV2BootstrapPage(String? cursor, int limit) async =>
+      V2BootstrapResponse.fromJson(await _get(_endpointWithQuery(
+        '/v2/bootstrap',
+        {if (cursor != null && cursor.isNotEmpty) 'cursor': cursor, 'limit': '$limit'},
+      )));
 
-  Future<V2ChangesResponse> getV2Changes(int since, int limit) async {
-    final endpoint = _buildEndpointWithQuery(
-      '/v2/changes',
-      <String, String?>{
-        'since': '$since',
-        'limit': '$limit',
-      },
-    );
-    final response = await _get(endpoint);
-    return V2ChangesResponse.fromJson(response);
-  }
+  Future<V2ChangesResponse> getV2Changes(int since, int limit) async =>
+      V2ChangesResponse.fromJson(await _get(
+        _endpointWithQuery('/v2/changes', {'since': '$since', 'limit': '$limit'}),
+      ));
 
   Future<DownloadJobCreateResponse> createV2DownloadJob(
     DownloadJobCreateRequest request,
-  ) async {
-    final response = await _post('/v2/download-jobs', request.toJson());
-    return DownloadJobCreateResponse.fromJson(response);
-  }
+  ) async =>
+      DownloadJobCreateResponse.fromJson(
+        await _post('/v2/download-jobs', request.toJson()),
+      );
 
-  Future<DownloadJobStatusResponse> getV2DownloadJobStatus(String jobId) async {
-    final encodedJobId = Uri.encodeComponent(jobId);
-    final response = await _get('/v2/download-jobs/$encodedJobId');
-    return DownloadJobStatusResponse.fromJson(response);
-  }
+  Future<DownloadJobStatusResponse> getV2DownloadJobStatus(String jobId) async =>
+      DownloadJobStatusResponse.fromJson(
+        await _get('/v2/download-jobs/${Uri.encodeComponent(jobId)}'),
+      );
 
   Future<DownloadJobItemsResponse> getV2DownloadJobItems(
     String jobId, {
     String? cursor,
     int limit = 100,
-  }) async {
-    final encodedJobId = Uri.encodeComponent(jobId);
-    final endpoint = _buildEndpointWithQuery(
-      '/v2/download-jobs/$encodedJobId/items',
-      <String, String?>{
-        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
-        'limit': '$limit',
-      },
-    );
-    final response = await _get(endpoint);
-    return DownloadJobItemsResponse.fromJson(response);
-  }
+  }) async =>
+      DownloadJobItemsResponse.fromJson(await _get(_endpointWithQuery(
+        '/v2/download-jobs/${Uri.encodeComponent(jobId)}/items',
+        {if (cursor != null && cursor.isNotEmpty) 'cursor': cursor, 'limit': '$limit'},
+      )));
 
-  Future<DownloadJobCancelResponse> cancelV2DownloadJob(String jobId) async {
-    final encodedJobId = Uri.encodeComponent(jobId);
-    final response = await _post('/v2/download-jobs/$encodedJobId/cancel', {});
-    return DownloadJobCancelResponse.fromJson(response);
-  }
+  Future<DownloadJobCancelResponse> cancelV2DownloadJob(String jobId) async =>
+      DownloadJobCancelResponse.fromJson(
+        await _post('/v2/download-jobs/${Uri.encodeComponent(jobId)}/cancel', const {}),
+      );
 
-  /// Upload a batch of listening events (idempotent by eventId).
   Future<Map<String, dynamic>> postListeningEvents(
     List<Map<String, dynamic>> events,
-  ) async {
-    return _post('/v2/listening/events', {'events': events});
-  }
+  ) =>
+      _post('/v2/listening/events', {'events': events});
 
-  Future<Map<String, dynamic>> getListeningSummary() async {
-    return _get('/v2/listening/summary');
-  }
+  Future<Map<String, dynamic>> getListeningSummary() =>
+      _get('/v2/listening/summary');
 
-  /// Fetch totals plus top songs / credited artists / albums for one local
-  /// day (`yyyy-mm-dd`). A [limit] of 0 requests every ranked entry
-  /// (older servers reject 0). Requires a server with the stats
-  /// derivation layer; older servers respond 404 and callers must degrade
-  /// gracefully.
-  Future<Map<String, dynamic>> getListeningDay(
-    String date, {
-    int limit = 50,
-  }) async {
-    final endpoint = _buildEndpointWithQuery(
-      '/v2/listening/day',
-      <String, String?>{'date': date, 'limit': '$limit'},
-    );
-    return _get(endpoint);
-  }
+  Future<Map<String, dynamic>> getListeningDay(String date, {int limit = 50}) =>
+      _get(_endpointWithQuery('/v2/listening/day', {'date': date, 'limit': '$limit'}));
 
-  /// Fetch totals, per-day breakdown and top songs / credited artists /
-  /// albums for an inclusive local-day range (`yyyy-mm-dd`).
   Future<Map<String, dynamic>> getListeningPeriod({
     required String from,
     required String to,
     int limit = 50,
-  }) async {
-    final endpoint = _buildEndpointWithQuery(
-      '/v2/listening/period',
-      <String, String?>{'from': from, 'to': to, 'limit': '$limit'},
-    );
-    return _get(endpoint);
-  }
+  }) =>
+      _get(_endpointWithQuery(
+        '/v2/listening/period',
+        {'from': from, 'to': to, 'limit': '$limit'},
+      ));
 
-  /// Fetch top credited artists (multi-artist strings split server-side),
-  /// all-time when [days] is null. A [limit] of 0 requests every artist
-  /// (older servers reject 0).
-  Future<Map<String, dynamic>> getListeningArtists({
-    int? days,
-    int limit = 50,
-  }) async {
-    final endpoint = _buildEndpointWithQuery(
-      '/v2/listening/artists',
-      <String, String?>{if (days != null) 'days': '$days', 'limit': '$limit'},
-    );
-    return _get(endpoint);
-  }
+  Future<Map<String, dynamic>> getListeningArtists({int? days, int limit = 50}) =>
+      _get(_endpointWithQuery(
+        '/v2/listening/artists',
+        {if (days != null) 'days': '$days', 'limit': '$limit'},
+      ));
 
-  Future<Map<String, dynamic>> postListeningReset() async {
-    return _post('/v2/listening/reset', {});
-  }
+  Future<Map<String, dynamic>> postListeningReset() =>
+      _post('/v2/listening/reset', const {});
 
-  Future<WrappedYearsSummary?> getWrappedYears({
-    bool includeImported = true,
-  }) async {
-    try {
-      final endpoint = _buildEndpointWithQuery(
-        '/v2/listening/wrapped/years',
-        <String, String?>{'includeImported': '$includeImported'},
+  Future<WrappedYearsSummary?> getWrappedYears({bool includeImported = true}) =>
+      _getOrNullOn404(
+        _endpointWithQuery('/v2/listening/wrapped/years', {'includeImported': '$includeImported'}),
+        WrappedYearsSummary.fromJson,
       );
-      return WrappedYearsSummary.fromJson(await _get(endpoint));
-    } catch (e) {
-      if (e.toString().contains('404')) return null;
-      rethrow;
-    }
-  }
 
   Future<WrappedReport?> getWrappedReport({
     WrappedScope scope = WrappedScope.year,
     int? year,
     bool includeImported = true,
-  }) async {
-    try {
-      final endpoint = _buildEndpointWithQuery(
-        '/v2/listening/wrapped',
-        <String, String?>{
+  }) =>
+      _getOrNullOn404(
+        _endpointWithQuery('/v2/listening/wrapped', {
           'scope': scope.wire,
           if (scope == WrappedScope.year && year != null) 'year': '$year',
           'includeImported': '$includeImported',
-        },
+        }),
+        WrappedReport.fromJson,
       );
-      return WrappedReport.fromJson(await _get(endpoint));
-    } catch (e) {
-      if (e.toString().contains('404')) return null;
-      rethrow;
-    }
-  }
 
-  Future<List<Map<String, dynamic>>> getPins() async {
-    final response = await _get('/pins');
-    return (response['pins'] as List<dynamic>? ?? const <dynamic>[])
-        .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList(growable: false);
-  }
+  Future<List<Map<String, dynamic>>> getPins() async =>
+      _mapList((await _get('/pins'))['pins']);
 
-  Future<void> pinItem(String type, String targetId) async {
-    await _post('/pins', <String, dynamic>{
-      'type': type,
-      'targetId': targetId,
-    });
-  }
+  Future<void> pinItem(String type, String targetId) async =>
+      _post('/pins', {'type': type, 'targetId': targetId});
 
-  Future<void> unpinItem(String type, String targetId) async {
-    await _delete(
-      '/pins/${Uri.encodeComponent(type)}/${Uri.encodeComponent(targetId)}',
-    );
-  }
+  Future<void> unpinItem(String type, String targetId) async => _delete(
+        '/pins/${Uri.encodeComponent(type)}/${Uri.encodeComponent(targetId)}',
+      );
 
-  Future<UserLibraryCuration> getCuration() async {
-    final response = await _get('/v2/curation');
-    return UserLibraryCuration.fromJson(response);
-  }
+  Future<UserLibraryCuration> getCuration() async =>
+      UserLibraryCuration.fromJson(await _get('/v2/curation'));
 
-  Future<UserLibraryCuration> putCuration(Map<String, dynamic> body) async {
-    final response = await _put('/v2/curation', body);
-    return UserLibraryCuration.fromJson(response);
-  }
+  Future<UserLibraryCuration> putCuration(Map<String, dynamic> body) async =>
+      UserLibraryCuration.fromJson(await _put('/v2/curation', body));
 
   Future<List<Map<String, dynamic>>> importPins(
     List<dynamic> pins, {
     required bool replace,
-  }) async {
-    final response = await _post('/pins/import', <String, dynamic>{
-      'pins': pins,
-      'replace': replace,
-    });
-    return (response['pins'] as List<dynamic>? ?? const <dynamic>[])
-        .whereType<Map>()
-        .map((item) => Map<String, dynamic>.from(item))
-        .toList(growable: false);
-  }
+  }) async =>
+      _mapList((await _post('/pins/import', {'pins': pins, 'replace': replace}))['pins']);
 
-  /// Fetch playlist edits together with the custom cover-image manifest the
-  /// server returns on the same endpoint.
   Future<
       ({
         List<Map<String, dynamic>> edits,
-        List<Map<String, dynamic>> images
+        List<Map<String, dynamic>> images,
       })> getPlaylistEditsAndImages() async {
     final response = await _get('/playlists/edits');
-    return (
-      edits: _mapList(response['edits']),
-      images: _mapList(response['images']),
-    );
+    return (edits: _mapList(response['edits']), images: _mapList(response['images']));
   }
-
-  List<Map<String, dynamic>> _mapList(dynamic value) =>
-      (value as List<dynamic>? ?? const <dynamic>[])
-          .whereType<Map>()
-          .map((item) => Map<String, dynamic>.from(item))
-          .toList(growable: false);
 
   Future<void> putPlaylistEdit(
     String playlistId, {
     required List<String> songIds,
     String? name,
     required List<String> baseSnapshot,
-  }) async {
-    await _put(
-      '/playlists/${Uri.encodeComponent(playlistId)}/edit',
-      <String, dynamic>{
+  }) async =>
+      _put('/playlists/${Uri.encodeComponent(playlistId)}/edit', {
         'songIds': songIds,
         'name': name,
         'baseSnapshot': baseSnapshot,
-      },
-    );
-  }
+      });
 
-  Future<void> deletePlaylistEdit(String playlistId) async {
-    await _delete('/playlists/${Uri.encodeComponent(playlistId)}/edit');
-  }
+  Future<void> deletePlaylistEdit(String playlistId) async =>
+      _delete('/playlists/${Uri.encodeComponent(playlistId)}/edit');
 
-  /// Upload/replace a playlist's custom cover image. Returns the server's new
-  /// image version (updatedAt milliseconds), or null if the response omitted
-  /// it.
   Future<int?> putPlaylistImage(
     String playlistId, {
     required Uint8List bytes,
     required String contentType,
-  }) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse(
-        '$baseUrl/playlists/${Uri.encodeComponent(playlistId)}/image',
-      ));
-      final headers = <String, String>{'Content-Type': contentType};
-      if (sessionToken != null) {
-        headers['Authorization'] = 'Bearer $sessionToken';
-      }
-      final response = await _client
-          .put(uri, headers: headers, body: bytes)
-          .timeout(timeout);
-      final json = _handleResponse(response);
-      final image = json['image'];
-      if (image is! Map) return null;
-      return (image['updatedAt'] as num?)?.toInt();
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
+  }) =>
+      _putVersionedImage(
+        '/playlists/${Uri.encodeComponent(playlistId)}/image',
+        bytes: bytes,
+        contentType: contentType,
       );
-    }
-  }
 
-  Future<Uint8List?> getPlaylistImage(String playlistId) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse(
-        '$baseUrl/playlists/${Uri.encodeComponent(playlistId)}/image',
-      ));
-      final headers = <String, String>{};
-      if (sessionToken != null) {
-        headers['Authorization'] = 'Bearer $sessionToken';
-      }
-      final response =
-          await _client.get(uri, headers: headers).timeout(timeout);
-      if (response.statusCode == 404) return null;
-      _throwIfByteResponseFailed(response);
-      return response.bodyBytes;
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
-      );
-    }
-  }
+  Future<Uint8List?> getPlaylistImage(String playlistId) =>
+      _getBytes('/playlists/${Uri.encodeComponent(playlistId)}/image');
 
-  Future<void> deletePlaylistImage(String playlistId) async {
-    await _delete('/playlists/${Uri.encodeComponent(playlistId)}/image');
-  }
+  Future<void> deletePlaylistImage(String playlistId) async =>
+      _delete('/playlists/${Uri.encodeComponent(playlistId)}/image');
 
-  /// Fetches the user's custom artist image versions manifest. Returns a map of
-  /// normalized artistKey -> updatedAt.
   Future<Map<String, int>> getArtistImages() async {
     try {
-      final json = await _get('/v2/artists/images');
-      final list = json['images'];
-      if (list is! List) return const <String, int>{};
-      final result = <String, int>{};
-      for (final item in list) {
-        if (item is Map) {
-          final key = item['artistKey'] as String? ?? '';
-          final version = (item['updatedAt'] as num?)?.toInt();
-          if (key.isNotEmpty && version != null) {
-            result[key] = version;
-          }
-        }
-      }
-      return result;
+      final list = (await _get('/v2/artists/images'))['images'];
+      if (list is! List) return const {};
+      return {
+        for (final item in list.whereType<Map>())
+          if ((item['artistKey'] as String? ?? '').isNotEmpty &&
+              item['updatedAt'] is num)
+            item['artistKey'] as String: (item['updatedAt'] as num).toInt(),
+      };
     } catch (_) {
-      return const <String, int>{};
+      return const {};
     }
   }
 
-  /// Builds the URL for an artist's synced custom image. [version]
-  /// (the updatedAt timestamp) cache-busts replaced images.
-  String artistImageUrl(String artistName, {int? version}) {
-    final uri = Uri.parse(
-      '$baseUrl/artists/${Uri.encodeComponent(artistName)}/image',
-    );
-    if (version == null) return uri.toString();
-    return uri.replace(queryParameters: {'v': '$version'}).toString();
-  }
+  String artistImageUrl(String artistName, {int? version}) => _mediaUrl(
+        '/artists/${Uri.encodeComponent(artistName)}/image',
+        {if (version != null) 'v': '$version'},
+      );
 
-  /// Upload/replace an artist's custom image. Returns the server's new
-  /// image version (updatedAt milliseconds), or null.
   Future<int?> putArtistImage(
     String artistName, {
     required Uint8List bytes,
     required String contentType,
-  }) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse(
-        '$baseUrl/artists/${Uri.encodeComponent(artistName)}/image',
-      ));
-      final headers = <String, String>{'Content-Type': contentType};
-      if (sessionToken != null) {
-        headers['Authorization'] = 'Bearer $sessionToken';
-      }
-      final response = await _client
-          .put(uri, headers: headers, body: bytes)
-          .timeout(timeout);
-      final json = _handleResponse(response);
-      final image = json['image'];
-      if (image is! Map) return null;
-      return (image['updatedAt'] as num?)?.toInt();
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
+  }) =>
+      _putVersionedImage(
+        '/artists/${Uri.encodeComponent(artistName)}/image',
+        bytes: bytes,
+        contentType: contentType,
       );
-    }
-  }
 
-  Future<void> deleteArtistImage(String artistName) async {
-    await _delete('/artists/${Uri.encodeComponent(artistName)}/image');
-  }
+  Future<void> deleteArtistImage(String artistName) async =>
+      _delete('/artists/${Uri.encodeComponent(artistName)}/image');
 
-  /// Stores an opaque license file on the server so other household
-  /// devices (TVs) can fetch and verify it themselves. Admin/owner
-  /// sessions only — others get an ApiException with FORBIDDEN_ADMIN.
-  Future<void> putLicenseFile(String licenseFile) async {
-    await _put('/license', <String, dynamic>{'licenseFile': licenseFile});
-  }
+  Future<void> putLicenseFile(String licenseFile) async =>
+      _put('/license', {'licenseFile': licenseFile});
 
-  /// Fetches the Last.fm application key shared by this Ariami household.
-  Future<MusicDiscoveryApiKeyConfig> getMusicDiscoveryApiKeyConfig() async {
-    return MusicDiscoveryApiKeyConfig.fromJson(
-      await _get('/music-discovery/config'),
-    );
-  }
+  Future<MusicDiscoveryApiKeyConfig> getMusicDiscoveryApiKeyConfig() async =>
+      MusicDiscoveryApiKeyConfig.fromJson(await _get('/music-discovery/config'));
 
-  /// Owner-only: creates or replaces the household Last.fm application key.
-  Future<MusicDiscoveryApiKeyConfig> putMusicDiscoveryApiKey(String apiKey,
-      {bool onlyIfMissing = false}) async {
-    return MusicDiscoveryApiKeyConfig.fromJson(
-      await _put('/music-discovery/config', <String, dynamic>{
+  Future<MusicDiscoveryApiKeyConfig> putMusicDiscoveryApiKey(
+    String apiKey, {
+    bool onlyIfMissing = false,
+  }) async =>
+      MusicDiscoveryApiKeyConfig.fromJson(await _put('/music-discovery/config', {
         'lastFmApiKey': apiKey,
         if (onlyIfMissing) 'onlyIfMissing': true,
-      }),
-    );
-  }
+      }));
 
-  /// Owner-only: removes the household key. Per-device preferences remain.
-  Future<MusicDiscoveryApiKeyConfig> deleteMusicDiscoveryApiKey() async {
-    return MusicDiscoveryApiKeyConfig.fromJson(
-      await _delete('/music-discovery/config'),
-    );
-  }
+  Future<MusicDiscoveryApiKeyConfig> deleteMusicDiscoveryApiKey() async =>
+      MusicDiscoveryApiKeyConfig.fromJson(
+        await _delete('/music-discovery/config'),
+      );
 
-  /// Owner-only: updates or clears the optional wishlist webhook URL.
   Future<MusicDiscoveryApiKeyConfig> putMusicDiscoveryWebhookUrl(
     String? webhookUrl,
-  ) async {
-    return MusicDiscoveryApiKeyConfig.fromJson(
-      await _put('/music-discovery/config', <String, dynamic>{
-        'webhookUrl': webhookUrl ?? '',
-      }),
-    );
-  }
+  ) async =>
+      MusicDiscoveryApiKeyConfig.fromJson(
+        await _put('/music-discovery/config', {'webhookUrl': webhookUrl ?? ''}),
+      );
 
-  Future<Map<String, dynamic>> getMusicDiscoveryWishlist() async {
-    return _get('/music-discovery/wishlist');
-  }
+  Future<Map<String, dynamic>> getMusicDiscoveryWishlist() =>
+      _get('/music-discovery/wishlist');
 
   Future<Map<String, dynamic>> addMusicDiscoveryWishlistItem(
     MusicRecommendation item,
-  ) async {
-    return _post('/music-discovery/wishlist', item.toJson());
-  }
+  ) =>
+      _post('/music-discovery/wishlist', item.toJson());
 
-  Future<Map<String, dynamic>> removeMusicDiscoveryWishlistItem(
-    String key,
-  ) async {
-    return _delete(
-      _buildEndpointWithQuery(
-        '/music-discovery/wishlist',
-        <String, String?>{'key': key},
-      ),
-    );
-  }
+  Future<Map<String, dynamic>> removeMusicDiscoveryWishlistItem(String key) =>
+      _delete(_endpointWithQuery('/music-discovery/wishlist', {'key': key}));
 
-  /// Request a stream ticket for authenticated streaming
-  /// Returns a short-lived token that can be passed as a query parameter
-  Future<StreamTicketResponse> getStreamTicket(String songId,
-      {String? quality}) async {
-    final request = StreamTicketRequest(songId: songId, quality: quality);
-    final response = await _post('/stream-ticket', request.toJson());
-    return StreamTicketResponse.fromJson(response);
-  }
+  Future<StreamTicketResponse> getStreamTicket(
+    String songId, {
+    String? quality,
+  }) async =>
+      StreamTicketResponse.fromJson(await _post(
+        '/stream-ticket',
+        StreamTicketRequest(songId: songId, quality: quality).toJson(),
+      ));
 
-  /// Hint the server to prepare likely upcoming streams in its transcode cache.
   Future<void> warmStreams(List<String> songIds, {String? quality}) async {
     if (songIds.isEmpty) return;
     await _post('/stream-warmup', {
@@ -656,254 +369,207 @@ class ApiClient {
     });
   }
 
-  /// Request a long-lived download ticket for authenticated offline downloads.
-  Future<DownloadTicketResponse> getDownloadTicket(String songId,
-      {String? quality, String? format}) async {
-    final request = DownloadTicketRequest(
-      songId: songId,
-      quality: quality,
-      format: format,
-    );
-    final response = await _post('/download-ticket', request.toJson());
-    return DownloadTicketResponse.fromJson(response);
-  }
+  Future<DownloadTicketResponse> getDownloadTicket(
+    String songId, {
+    String? quality,
+    String? format,
+  }) async =>
+      DownloadTicketResponse.fromJson(await _post(
+        '/download-ticket',
+        DownloadTicketRequest(songId: songId, quality: quality, format: format)
+            .toJson(),
+      ));
 
-  /// Get stream URL for a song with specific quality
-  /// For legacy (non-auth) mode only
-  ///
-  /// [quality] - The streaming quality preset (high, medium, low)
-  /// High quality returns original file, medium/low returns transcoded AAC.
-  String getStreamUrlWithQuality(String songId, StreamingQuality quality) {
-    final baseStreamUrl = '$baseUrl/stream/$songId';
+  String getStreamUrlWithQuality(String songId, StreamingQuality quality) =>
+      _mediaUrl('/stream/$songId', {
+        if (quality != StreamingQuality.high) 'quality': quality.toApiParam(),
+      });
 
-    // High quality doesn't need a parameter (server returns original)
-    if (quality == StreamingQuality.high) {
-      return baseStreamUrl;
-    }
+  String getStreamUrlWithToken(
+    String songId,
+    String streamToken, {
+    StreamingQuality? quality,
+  }) =>
+      _mediaUrl('/stream/$songId', {
+        'streamToken': streamToken,
+        if (quality != null && quality != StreamingQuality.high)
+          'quality': quality.toApiParam(),
+      });
 
-    return '$baseStreamUrl?quality=${quality.toApiParam()}';
-  }
+  String getDownloadUrl(String songId) => '$baseUrl/download/$songId';
 
-  /// Get stream URL with stream token for authenticated streaming
-  /// The stream token is passed as a query parameter (required for just_audio compatibility)
-  String getStreamUrlWithToken(String songId, String streamToken,
-      {StreamingQuality? quality}) {
-    final params = <String, String>{
-      'streamToken': streamToken,
-    };
-
-    if (quality != null && quality != StreamingQuality.high) {
-      params['quality'] = quality.toApiParam();
-    }
-
-    final uri =
-        Uri.parse('$baseUrl/stream/$songId').replace(queryParameters: params);
-    return uri.toString();
-  }
-
-  /// Get download URL for a song (original quality)
-  /// For legacy (non-auth) mode only
-  String getDownloadUrl(String songId) {
-    return '$baseUrl/download/$songId';
-  }
-
-  /// Get download URL for a song with specific quality
-  /// For legacy (non-auth) mode only
-  ///
-  /// [quality] - The download quality preset (high, medium, low)
-  /// High quality returns original file, medium/low returns transcoded AAC.
   String getDownloadUrlWithQuality(
     String songId,
     StreamingQuality quality, {
     String? format,
-  }) {
-    final params = <String, String>{};
-    if (quality != StreamingQuality.high || format != null) {
-      params['quality'] = quality.toApiParam();
-    }
-    if (format != null) params['format'] = format;
-    return Uri.parse('$baseUrl/download/$songId')
-        .replace(queryParameters: params.isEmpty ? null : params)
-        .toString();
-  }
+  }) =>
+      _mediaUrl('/download/$songId', {
+        if (quality != StreamingQuality.high || format != null)
+          'quality': quality.toApiParam(),
+        if (format != null) 'format': format,
+      });
 
-  /// Get download URL with stream token for authenticated downloads
-  /// The stream token is passed as a query parameter
-  String getDownloadUrlWithToken(String songId, String streamToken,
-      {StreamingQuality? quality}) {
-    final params = <String, String>{
-      'streamToken': streamToken,
-    };
+  String getDownloadUrlWithToken(
+    String songId,
+    String streamToken, {
+    StreamingQuality? quality,
+  }) =>
+      _mediaUrl('/download/$songId', {
+        'streamToken': streamToken,
+        if (quality != null && quality != StreamingQuality.high)
+          'quality': quality.toApiParam(),
+      });
 
-    if (quality != null && quality != StreamingQuality.high) {
-      params['quality'] = quality.toApiParam();
-    }
+  String getDownloadUrlWithDownloadToken(
+    String songId,
+    String downloadToken, {
+    StreamingQuality? quality,
+    String? format,
+  }) =>
+      _mediaUrl('/download/$songId', {
+        'downloadToken': downloadToken,
+        if (quality != null &&
+            (quality != StreamingQuality.high || format != null))
+          'quality': quality.toApiParam(),
+        if (format != null) 'format': format,
+      });
 
-    final uri =
-        Uri.parse('$baseUrl/download/$songId').replace(queryParameters: params);
-    return uri.toString();
-  }
+  String _mediaUrl(String path, Map<String, String> params) =>
+      Uri.parse('$baseUrl$path')
+          .replace(queryParameters: params.isEmpty ? null : params)
+          .toString();
 
-  /// Get download URL with long-lived download token for authenticated downloads.
-  String getDownloadUrlWithDownloadToken(String songId, String downloadToken,
-      {StreamingQuality? quality, String? format}) {
-    final params = <String, String>{
-      'downloadToken': downloadToken,
-    };
-
-    if (quality != null &&
-        (quality != StreamingQuality.high || format != null)) {
-      params['quality'] = quality.toApiParam();
-    }
-    if (format != null) params['format'] = format;
-
-    final uri =
-        Uri.parse('$baseUrl/download/$songId').replace(queryParameters: params);
-    return uri.toString();
-  }
-
-  /// Perform GET request (includes Authorization header if sessionToken is set)
-  Future<Map<String, dynamic>> _get(String endpoint) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse('$baseUrl$endpoint'));
-      final headers = <String, String>{};
-      if (sessionToken != null) {
-        headers['Authorization'] = 'Bearer $sessionToken';
-      }
-      final response =
-          await _client.get(uri, headers: headers).timeout(timeout);
-
-      return _handleResponse(response);
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
-      );
-    }
-  }
-
-  /// Perform POST request (includes Authorization header if sessionToken is set)
-  Future<Map<String, dynamic>> _post(
+  Future<List<T>> _getModelList<T>(
     String endpoint,
-    Map<String, dynamic> body,
+    String key,
+    T Function(Map<String, dynamic>) fromJson,
+  ) async =>
+      ((await _get(endpoint))[key] as List<dynamic>? ?? const [])
+          .map((e) => fromJson(e as Map<String, dynamic>))
+          .toList();
+
+  Future<T?> _getOrNullOn404<T>(
+    String endpoint,
+    T Function(Map<String, dynamic>) fromJson,
   ) async {
     try {
-      final uri = _withDeviceParams(Uri.parse('$baseUrl$endpoint'));
-      final headers = <String, String>{
-        'Content-Type': 'application/json',
-      };
-      if (sessionToken != null) {
-        headers['Authorization'] = 'Bearer $sessionToken';
-      }
-      final response = await _client
-          .post(
-            uri,
-            headers: headers,
-            body: jsonEncode(body),
-          )
-          .timeout(timeout);
-
-      return _handleResponse(response);
+      return fromJson(await _get(endpoint));
     } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
-      );
+      if (e.toString().contains('404')) return null;
+      rethrow;
     }
   }
 
-  /// Perform PUT request (includes Authorization header if sessionToken is set)
+  List<Map<String, dynamic>> _mapList(dynamic value) =>
+      (value as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(Map<String, dynamic>.from)
+          .toList(growable: false);
+
+  Future<int?> _putVersionedImage(
+    String endpoint, {
+    required Uint8List bytes,
+    required String contentType,
+  }) async {
+    final json = await _putBytesJson(
+      endpoint,
+      bytes: bytes,
+      contentType: contentType,
+    );
+    final image = json['image'];
+    return image is Map ? (image['updatedAt'] as num?)?.toInt() : null;
+  }
+
+  Future<Map<String, dynamic>> _putBytesJson(
+    String endpoint, {
+    required Uint8List bytes,
+    required String contentType,
+    String? tokenOverride,
+  }) =>
+      _jsonRequest(
+        endpoint,
+        (uri, headers) => _client.put(uri, headers: headers, body: bytes),
+        tokenOverride: tokenOverride,
+        contentType: contentType,
+      );
+
+  Future<Uint8List?> _getBytes(String endpoint, {String? tokenOverride}) =>
+      _send(
+        endpoint,
+        (uri, headers) => _client.get(uri, headers: headers),
+        (response) {
+          if (response.statusCode == 404) return null;
+          _checkStatus(response);
+          return response.bodyBytes;
+        },
+        tokenOverride: tokenOverride,
+      );
+
+  Future<Map<String, dynamic>> _get(String endpoint, {String? tokenOverride}) =>
+      _jsonRequest(
+        endpoint,
+        (uri, headers) => _client.get(uri, headers: headers),
+        tokenOverride: tokenOverride,
+      );
+
+  Future<Map<String, dynamic>> _post(
+    String endpoint,
+    Map<String, dynamic> body, {
+    String? tokenOverride,
+  }) =>
+      _jsonRequest(
+        endpoint,
+        (uri, headers) =>
+            _client.post(uri, headers: headers, body: jsonEncode(body)),
+        tokenOverride: tokenOverride,
+        contentType: 'application/json',
+      );
+
   Future<Map<String, dynamic>> _put(
     String endpoint,
     Map<String, dynamic> body,
-  ) async {
+  ) =>
+      _jsonRequest(
+        endpoint,
+        (uri, headers) =>
+            _client.put(uri, headers: headers, body: jsonEncode(body)),
+        contentType: 'application/json',
+      );
+
+  Future<Map<String, dynamic>> _delete(String endpoint) => _jsonRequest(
+        endpoint,
+        (uri, headers) => _client.delete(uri, headers: headers),
+      );
+
+  Future<Map<String, dynamic>> _jsonRequest(
+    String endpoint,
+    Future<http.Response> Function(Uri uri, Map<String, String> headers) call, {
+    String? tokenOverride,
+    String? contentType,
+  }) =>
+      _send(
+        endpoint,
+        call,
+        _decodeJsonResponse,
+        tokenOverride: tokenOverride,
+        contentType: contentType,
+      );
+
+  Future<T> _send<T>(
+    String endpoint,
+    Future<http.Response> Function(Uri uri, Map<String, String> headers) call,
+    T Function(http.Response response) parse, {
+    String? tokenOverride,
+    String? contentType,
+  }) async {
     try {
       final uri = _withDeviceParams(Uri.parse('$baseUrl$endpoint'));
+      final token = tokenOverride ?? sessionToken;
       final headers = <String, String>{
-        'Content-Type': 'application/json',
+        if (contentType != null) 'Content-Type': contentType,
+        if (token != null) 'Authorization': 'Bearer $token',
       };
-      if (sessionToken != null) {
-        headers['Authorization'] = 'Bearer $sessionToken';
-      }
-      final response = await _client
-          .put(
-            uri,
-            headers: headers,
-            body: jsonEncode(body),
-          )
-          .timeout(timeout);
-
-      return _handleResponse(response);
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
-      );
-    }
-  }
-
-  Future<Map<String, dynamic>> _delete(String endpoint) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse('$baseUrl$endpoint'));
-      final headers = <String, String>{};
-      if (sessionToken != null) {
-        headers['Authorization'] = 'Bearer $sessionToken';
-      }
-      final response =
-          await _client.delete(uri, headers: headers).timeout(timeout);
-      return _handleResponse(response);
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
-      );
-    }
-  }
-
-  Future<Map<String, dynamic>> _getWithAuth(
-    String endpoint,
-    String sessionToken,
-  ) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse('$baseUrl$endpoint'));
-      final response = await _client.get(
-        uri,
-        headers: {'Authorization': 'Bearer $sessionToken'},
-      ).timeout(timeout);
-
-      return _handleResponse(response);
-    } catch (e) {
-      if (e is ApiException) rethrow;
-      throw ApiException(
-        code: ApiErrorCodes.serverError,
-        message: 'Network error: $e',
-      );
-    }
-  }
-
-  Future<Map<String, dynamic>> _postWithAuth(
-    String endpoint,
-    Map<String, dynamic> body,
-    String sessionToken,
-  ) async {
-    try {
-      final uri = _withDeviceParams(Uri.parse('$baseUrl$endpoint'));
-      final response = await _client
-          .post(
-            uri,
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $sessionToken',
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(timeout);
-
-      return _handleResponse(response);
+      return parse(await call(uri, headers).timeout(timeout));
     } catch (e) {
       if (e is ApiException) rethrow;
       throw ApiException(
@@ -914,98 +580,54 @@ class ApiClient {
   }
 
   Uri _withDeviceParams(Uri uri) {
-    if (deviceId == null || deviceId!.isEmpty) {
-      return uri;
-    }
-
-    final params = Map<String, String>.from(uri.queryParameters);
-    params['deviceId'] = deviceId!;
-    if (deviceName != null && deviceName!.isNotEmpty) {
-      params['deviceName'] = deviceName!;
-    }
-
-    return uri.replace(queryParameters: params);
+    if (deviceId == null || deviceId!.isEmpty) return uri;
+    return uri.replace(queryParameters: {
+      ...uri.queryParameters,
+      'deviceId': deviceId!,
+      if (deviceName != null && deviceName!.isNotEmpty)
+        'deviceName': deviceName!,
+    });
   }
 
-  String _buildEndpointWithQuery(
-    String endpoint,
-    Map<String, String?> queryParameters,
-  ) {
-    final filtered = <String, String>{
-      for (final entry in queryParameters.entries)
-        if (entry.value != null) entry.key: entry.value!,
+  String _endpointWithQuery(String endpoint, Map<String, String?> params) {
+    final filtered = {
+      for (final e in params.entries)
+        if (e.value != null) e.key: e.value!,
     };
-    if (filtered.isEmpty) return endpoint;
-    final query = Uri(queryParameters: filtered).query;
-    return '$endpoint?$query';
+    return filtered.isEmpty
+        ? endpoint
+        : '$endpoint?${Uri(queryParameters: filtered).query}';
   }
 
-  Map<String, dynamic> _handleResponse(http.Response response) {
-    // Explicitly decode as UTF-8 to handle non-ASCII characters correctly
-    final body = utf8.decode(response.bodyBytes);
-
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return jsonDecode(body) as Map<String, dynamic>;
-    } else {
-      try {
-        final errorJson = jsonDecode(body) as Map<String, dynamic>;
-        if (errorJson.containsKey('musicAvailability')) {
-          musicAvailability =
-              MusicAvailability.fromJson(errorJson['musicAvailability']);
-          onMusicAvailabilityChanged?.call(musicAvailability);
-        }
-        final errorResponse = ErrorResponse.fromJson(errorJson);
-
-        if (response.statusCode == 401 &&
-            (errorResponse.error.code == ApiErrorCodes.sessionExpired ||
-                errorResponse.error.code == ApiErrorCodes.authRequired)) {
-          if (onSessionExpired != null && sessionToken != null) {
-            onSessionExpired!();
-          }
-        }
-
-        throw ApiException(
-          code: errorResponse.error.code,
-          message: errorResponse.error.message,
-          details: errorResponse.error.details,
-        );
-      } catch (e) {
-        if (e is ApiException) rethrow;
-
-        throw ApiException(
-          code: ApiErrorCodes.serverError,
-          message: 'HTTP ${response.statusCode}: ${response.reasonPhrase}',
-        );
-      }
-    }
+  Map<String, dynamic> _decodeJsonResponse(http.Response response) {
+    _checkStatus(response, parseAvailability: true);
+    return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
   }
 
-  void _throwIfByteResponseFailed(http.Response response) {
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      return;
-    }
-
+  void _checkStatus(http.Response response, {bool parseAvailability = false}) {
+    if (response.statusCode >= 200 && response.statusCode < 300) return;
     try {
-      final body = utf8.decode(response.bodyBytes);
-      final errorJson = jsonDecode(body) as Map<String, dynamic>;
-      final errorResponse = ErrorResponse.fromJson(errorJson);
-
-      if (response.statusCode == 401 &&
-          (errorResponse.error.code == ApiErrorCodes.sessionExpired ||
-              errorResponse.error.code == ApiErrorCodes.authRequired)) {
-        if (onSessionExpired != null && sessionToken != null) {
-          onSessionExpired!();
-        }
+      final errorJson =
+          jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      if (parseAvailability && errorJson.containsKey('musicAvailability')) {
+        musicAvailability =
+            MusicAvailability.fromJson(errorJson['musicAvailability']);
+        onMusicAvailabilityChanged?.call(musicAvailability);
       }
-
+      final error = ErrorResponse.fromJson(errorJson).error;
+      if (response.statusCode == 401 &&
+          (error.code == ApiErrorCodes.sessionExpired ||
+              error.code == ApiErrorCodes.authRequired) &&
+          sessionToken != null) {
+        onSessionExpired?.call();
+      }
       throw ApiException(
-        code: errorResponse.error.code,
-        message: errorResponse.error.message,
-        details: errorResponse.error.details,
+        code: error.code,
+        message: error.message,
+        details: error.details,
       );
     } catch (e) {
       if (e is ApiException) rethrow;
-
       throw ApiException(
         code: ApiErrorCodes.serverError,
         message: 'HTTP ${response.statusCode}: ${response.reasonPhrase}',
@@ -1019,11 +641,7 @@ class ApiException implements Exception {
   final String message;
   final Map<String, dynamic>? details;
 
-  ApiException({
-    required this.code,
-    required this.message,
-    this.details,
-  });
+  ApiException({required this.code, required this.message, this.details});
 
   @override
   String toString() => 'ApiException($code): $message';

@@ -1,25 +1,12 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
+
 import '../../models/api_models.dart';
 import '../../services/playback_manager.dart';
 import '../../utils/constants.dart';
-import 'playing_collection_builder.dart';
+import 'library_item_chrome.dart';
 import 'playlist_artwork.dart';
 
-class PlaylistCard extends StatefulWidget {
-  final PlaylistModel playlist;
-  final VoidCallback onTap;
-  final VoidCallback? onLongPress;
-  final List<String> albumIds;
-  final bool isLikedSongs;
-  final bool isImportedFromServer;
-  final bool hasDownloadedSongs;
-  final bool isOfflineCopy;
-  final bool isPinned;
-  final bool isSelectionMode;
-  final bool isSelected;
-  final String? sourceId;
-
+class PlaylistCard extends StatelessWidget {
   const PlaylistCard({
     super.key,
     required this.playlist,
@@ -36,322 +23,122 @@ class PlaylistCard extends StatefulWidget {
     this.sourceId,
   });
 
-  @override
-  State<PlaylistCard> createState() => _PlaylistCardState();
-}
-
-class _PlaylistCardState extends State<PlaylistCard> {
-  bool? _customImageExists;
-
-  String get _sourceId =>
-      widget.sourceId ?? PlaybackManager.playlistSource(widget.playlist.id);
-
-  @override
-  void initState() {
-    super.initState();
-    _checkCustomImage();
-  }
-
-  @override
-  void didUpdateWidget(PlaylistCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.playlist.customImagePath != widget.playlist.customImagePath) {
-      _checkCustomImage();
-    }
-  }
-
-  Future<void> _checkCustomImage() async {
-    if (widget.playlist.customImagePath != null) {
-      final exists = await File(widget.playlist.customImagePath!).exists();
-      if (mounted) {
-        setState(() {
-          _customImageExists = exists;
-        });
-      }
-    } else {
-      if (mounted && _customImageExists != null) {
-        setState(() {
-          _customImageExists = null;
-        });
-      }
-    }
-  }
+  final PlaylistModel playlist;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final List<String> albumIds;
+  final bool isLikedSongs,
+      isImportedFromServer,
+      hasDownloadedSongs,
+      isOfflineCopy,
+      isPinned,
+      isSelectionMode,
+      isSelected;
+  final String? sourceId;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: widget.onTap,
-      onLongPress: widget.isSelectionMode ? null : widget.onLongPress,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AspectRatio(
-            aspectRatio: 1.0,
-            child: Stack(
-              children: [
-                Container(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(AppTheme.coverRadius),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(AppTheme.coverRadius),
-                    child: _buildPlaylistArt(),
-                  ),
-                ),
-                if (widget.isSelected)
-                  Positioned.fill(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(AppTheme.coverRadius),
-                      child: Container(
-                        color: Colors.black26,
-                      ),
-                    ),
-                  ),
-                Positioned(
-                  left: 8,
-                  bottom: 8,
-                  child: PlayingCollectionIndicator(
-                    sourceId: _sourceId,
-                    enabled: !widget.isSelectionMode,
-                    size: 16,
-                    artworkBadge: true,
-                  ),
-                ),
-                if (widget.hasDownloadedSongs && !widget.isSelectionMode)
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: widget.isOfflineCopy
-                            ? Theme.of(context).colorScheme.secondary
-                            : Colors.green,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                            color: Theme.of(context).scaffoldBackgroundColor,
-                            width: 1.5),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.2),
-                            blurRadius: 4,
-                          )
-                        ],
-                      ),
-                      child: Icon(
-                        widget.isOfflineCopy
-                            ? Icons.cloud_off_rounded
-                            : Icons.download_done,
-                        size: 12,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                if (widget.isPinned && !widget.isSelectionMode)
-                  Positioned(
-                    top: 8,
-                    left: 8,
-                    child: Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.85),
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.2),
-                            blurRadius: 4,
-                          )
-                        ],
-                      ),
-                      child: const Icon(
-                        Icons.push_pin,
-                        size: 12,
-                        color: Colors.black87,
-                      ),
-                    ),
-                  ),
-                if (widget.isSelectionMode)
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: widget.isSelected
-                            ? Theme.of(context).colorScheme.primary
-                            : Colors.black.withValues(alpha: 0.4),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: Colors.white,
-                          width: 1.5,
-                        ),
-                      ),
-                      child: widget.isSelected
-                          ? Icon(
-                              Icons.check,
-                              size: 14,
-                              color: Theme.of(context).colorScheme.onPrimary,
-                            )
-                          : null,
-                    ),
-                  ),
-              ],
+    final id = sourceId ?? PlaybackManager.playlistSource(playlist.id);
+    return libraryGridCard(
+      context,
+      sourceId: id,
+      onTap: onTap,
+      onLongPress: onLongPress,
+      hasDownloadedSongs: hasDownloadedSongs,
+      isOfflineCopy: isOfflineCopy,
+      isPinned: isPinned,
+      isSelectionMode: isSelectionMode,
+      isSelected: isSelected,
+      expandCaption: true,
+      captionTopGap: 12,
+      titleGap: 4,
+      artwork: PlaylistArtwork(
+        playlistName: playlist.name,
+        customImagePath: playlist.customImagePath,
+        albumIds: albumIds,
+        isLikedSongs: isLikedSongs,
+        iconSize: 48,
+      ),
+      title: libraryCollectionTitleRow(
+        context,
+        sourceId: id,
+        title: playlist.name,
+        enabled: !isSelectionMode,
+        showServerIcon: isImportedFromServer,
+        style: AppTheme.heading(15, color: context.colors.textPrimary),
+      ),
+      subtitle: Text(
+        '${playlist.songCount} songs${isOfflineCopy ? ' · Offline copy' : ''}',
+        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              fontSize: 13,
+              color: context.colors.textSecondary,
             ),
-          ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      if (widget.isImportedFromServer) ...[
-                        Icon(
-                          Icons.cloud_done_rounded,
-                          size: 16,
-                          color: Theme.of(context).colorScheme.secondary,
-                        ),
-                        const SizedBox(width: 4),
-                      ],
-                      Expanded(
-                        child: PlayingCollectionTitle(
-                          sourceId: _sourceId,
-                          text: widget.playlist.name,
-                          enabled: !widget.isSelectionMode,
-                          style: AppTheme.heading(15,
-                              color: context.colors.textPrimary),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    widget.isOfflineCopy
-                        ? '${widget.playlist.songCount} songs · Offline copy'
-                        : '${widget.playlist.songCount} songs',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontSize: 13,
-                          color: context.colors.textSecondary,
-                        ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
     );
   }
-
-  Widget _buildPlaylistArt() => PlaylistArtwork(
-        playlistName: widget.playlist.name,
-        customImagePath: widget.playlist.customImagePath,
-        customImageExists: _customImageExists == true,
-        albumIds: widget.albumIds,
-        isLikedSongs: widget.isLikedSongs,
-        iconSize: 48,
-      );
 }
 
 class CreatePlaylistCard extends StatelessWidget {
+  const CreatePlaylistCard({super.key, required this.onTap});
   final VoidCallback onTap;
 
-  const CreatePlaylistCard({super.key, required this.onTap});
-
   @override
-  Widget build(BuildContext context) => _ActionTile(
-        onTap: onTap,
-        title: 'Create Playlist',
-        art: Icon(Icons.add_rounded,
-            size: 32, color: context.colors.textPrimary),
-      );
+  Widget build(BuildContext context) =>
+      _actionTile(context, onTap: onTap, title: 'Create Playlist', icon: Icons.add_rounded);
 }
 
 class ImportFromServerCard extends StatelessWidget {
-  final int serverPlaylistCount;
-  final VoidCallback onTap;
-
   const ImportFromServerCard({
     super.key,
     required this.serverPlaylistCount,
     required this.onTap,
   });
+  final int serverPlaylistCount;
+  final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) => _ActionTile(
+  Widget build(BuildContext context) => _actionTile(
+        context,
         onTap: onTap,
         title: 'Import from Server',
         subtitle: '$serverPlaylistCount new available',
-        art: Icon(Icons.cloud_download_rounded,
-            size: 32, color: context.colors.textPrimary),
+        icon: Icons.cloud_download_rounded,
       );
 }
 
-/// A tile that does something rather than opening a record: an empty,
-/// ruled sleeve with an icon, titled like the records beside it.
-class _ActionTile extends StatelessWidget {
-  const _ActionTile({
-    required this.onTap,
-    required this.title,
-    required this.art,
-    this.subtitle,
-  });
-
-  final VoidCallback onTap;
-  final String title;
-  final String? subtitle;
-  final Widget art;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AspectRatio(
-            aspectRatio: 1.0,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border.all(color: colors.border),
-                borderRadius: BorderRadius.circular(AppTheme.coverRadius),
-              ),
-              child: Center(child: art),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: AppTheme.heading(15, color: colors.textPrimary),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle!,
-                    style: TextStyle(fontSize: 13, color: colors.textSecondary),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
+Widget _actionTile(
+  BuildContext context, {
+  required VoidCallback onTap,
+  required String title,
+  required IconData icon,
+  String? subtitle,
+}) {
+  final colors = context.colors;
+  return libraryGridCard(
+    context,
+    onTap: onTap,
+    artwork: DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.all(color: colors.border),
+        borderRadius: BorderRadius.circular(AppTheme.coverRadius),
       ),
-    );
-  }
+      child: Center(child: Icon(icon, size: 32, color: colors.textPrimary)),
+    ),
+    title: Text(
+      title,
+      style: AppTheme.heading(15, color: colors.textPrimary),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    ),
+    subtitle: subtitle == null
+        ? null
+        : Text(
+            subtitle,
+            style: TextStyle(fontSize: 13, color: colors.textSecondary),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+  );
 }

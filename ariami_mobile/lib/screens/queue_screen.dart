@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
-import '../models/playback_queue.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:ariami_core/utils/format.dart';
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../models/playback_queue.dart';
 import '../models/song.dart';
 import '../services/color_extraction_service.dart';
 import '../utils/constants.dart';
@@ -34,28 +34,63 @@ class QueueScreen extends StatefulWidget {
 }
 
 class _QueueScreenState extends State<QueueScreen> {
+  Future<void> _run(FutureOr<void> Function() action) async {
+    await action();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _handleRemove(int index) async {
+    final removal = await widget.onRemove?.call(index);
+    if (!mounted) return;
+    setState(() {});
+    if (removal != null && widget.onUndoRemove != null) {
+      showUndoToast(
+        context,
+        'Removed "${removal.song.title}"',
+        onUndo: () => unawaited(_run(() => widget.onUndoRemove!(removal))),
+      );
+    }
+  }
+
+  void _showClearDialog(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear Up next?'),
+        content: const Text(
+          'This will remove all upcoming songs. Your current song will keep playing.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              unawaited(_run(() => widget.onClear?.call()));
+            },
+            child: const Text('Clear'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final visibleSongs = widget.queue.songs.isEmpty
-        ? <Song>[]
-        : widget.queue.songs.sublist(
-            widget.queue.currentIndex.clamp(0, widget.queue.length - 1),
-          );
-    final totalDuration = _calculateTotalDuration(visibleSongs);
-    final queueLength = visibleSongs.length;
-    final colors = ColorExtractionService().currentColors;
+    final visible = widget.queue.songs.isEmpty
+        ? const <Song>[]
+        : widget.queue.songs.sublist(widget.queue.currentIndex.clamp(0, widget.queue.length - 1));
+    final total = visible.fold(Duration.zero, (acc, s) => acc + s.duration);
+    final count = visible.length;
 
     return Theme(
       data: AppTheme.buildColorSourceTheme(
-        seedColor: colors.primary,
+        seedColor: ColorExtractionService().currentColors.primary,
       ),
       child: Builder(
-        builder: (themedContext) {
-          final theme = Theme.of(themedContext);
-          final colorScheme = theme.colorScheme;
-
+        builder: (themedCtx) {
+          final scheme = Theme.of(themedCtx).colorScheme;
           return Scaffold(
-            backgroundColor: colorScheme.surface,
+            backgroundColor: scheme.surface,
             appBar: AppBar(
               title: const Text('Up next'),
               centerTitle: true,
@@ -63,16 +98,14 @@ class _QueueScreenState extends State<QueueScreen> {
               elevation: 0,
               scrolledUnderElevation: 0,
               leading: IconButton(
-                icon: Icon(LucideIcons.chevronLeft,
-                    size: 20, color: colorScheme.onSurface),
+                icon: Icon(LucideIcons.chevronLeft, size: 20, color: scheme.onSurface),
                 onPressed: () => Navigator.pop(context),
               ),
               actions: [
-                if (queueLength > 1 && widget.onClear != null)
+                if (count > 1 && widget.onClear != null)
                   IconButton(
-                    icon:
-                        Icon(LucideIcons.trash2, color: colorScheme.onSurface),
-                    onPressed: () => _showClearDialog(themedContext),
+                    icon: Icon(LucideIcons.trash2, color: scheme.onSurface),
+                    onPressed: () => _showClearDialog(themedCtx),
                     tooltip: 'Clear Up next',
                   ),
               ],
@@ -86,11 +119,10 @@ class _QueueScreenState extends State<QueueScreen> {
                       child: Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          '$queueLength song${queueLength != 1 ? 's' : ''}, '
-                          '${formatClockDuration(totalDuration)}',
+                          '$count song${count != 1 ? 's' : ''}, ${formatClockDuration(total)}',
                           style: TextStyle(
                             fontSize: 13,
-                            color: colorScheme.onSurfaceVariant,
+                            color: scheme.onSurfaceVariant,
                             fontFeatures: AppTheme.tabular,
                           ),
                         ),
@@ -101,18 +133,12 @@ class _QueueScreenState extends State<QueueScreen> {
                       songs: widget.queue.songs,
                       currentIndex: widget.queue.currentIndex,
                       onReorder: (oldIndex, newIndex) {
-                        if (oldIndex < newIndex) {
-                          newIndex -= 1;
-                        }
+                        if (oldIndex < newIndex) newIndex -= 1;
                         widget.onReorder?.call(oldIndex, newIndex);
                         setState(() {});
                       },
-                      onTap: widget.onTap != null
-                          ? (index) => unawaited(_handleTap(index))
-                          : null,
-                      onRemove: widget.onRemove != null
-                          ? (index) => unawaited(_handleRemove(index))
-                          : null,
+                      onTap: widget.onTap != null ? (i) => unawaited(_run(() => widget.onTap!(i))) : null,
+                      onRemove: widget.onRemove != null ? (i) => unawaited(_handleRemove(i)) : null,
                     ),
                   ),
                 ],
@@ -122,72 +148,5 @@ class _QueueScreenState extends State<QueueScreen> {
         },
       ),
     );
-  }
-
-  Duration _calculateTotalDuration(List<Song> songs) {
-    return songs.fold(
-      Duration.zero,
-      (total, song) => total + song.duration,
-    );
-  }
-
-  void _showClearDialog(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Clear Up next?'),
-        content: const Text(
-          'This will remove all upcoming songs. Your current song will keep playing.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.of(dialogContext).pop();
-              unawaited(_handleClear());
-            },
-            child: const Text('Clear'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _handleTap(int index) async {
-    await widget.onTap?.call(index);
-    if (mounted) {
-      setState(() {});
-    }
-  }
-
-  Future<void> _handleRemove(int index) async {
-    final removal = await widget.onRemove?.call(index);
-    if (!mounted) return;
-    setState(() {});
-
-    if (removal != null && widget.onUndoRemove != null) {
-      showUndoToast(
-        context,
-        'Removed "${removal.song.title}"',
-        onUndo: () => unawaited(_handleUndoRemove(removal)),
-      );
-    }
-  }
-
-  Future<void> _handleUndoRemove(QueueItemRemoval removal) async {
-    await widget.onUndoRemove?.call(removal);
-    if (mounted) {
-      setState(() {});
-    }
-  }
-
-  Future<void> _handleClear() async {
-    await widget.onClear?.call();
-    if (mounted) {
-      setState(() {});
-    }
   }
 }

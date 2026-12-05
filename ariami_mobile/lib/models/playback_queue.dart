@@ -1,15 +1,11 @@
 import 'song.dart';
 
-/// Snapshot of a removed queue item so the removal can be undone.
 class QueueItemRemoval {
   final Song song;
   final int index;
   final bool wasCurrent;
   final bool wasPlaying;
   final bool wasOneShot;
-
-  /// True when the removal edited a mirrored (Ariami Connect) queue, so undo
-  /// must go back out as a Connect command instead of touching the local queue.
   final bool wasRemote;
 
   const QueueItemRemoval({
@@ -27,49 +23,30 @@ class PlaybackQueue {
   int _currentIndex = 0;
   int _revision = 0;
 
-  PlaybackQueue({
-    List<Song>? songs,
-    int currentIndex = 0,
-  }) {
+  PlaybackQueue({List<Song>? songs, int currentIndex = 0}) {
     if (songs != null) _songs.addAll(songs);
     _currentIndex =
         _songs.isEmpty ? 0 : currentIndex.clamp(0, _songs.length - 1);
   }
 
   List<Song> get songs => List.unmodifiable(_songs);
-
   int get currentIndex => _currentIndex;
 
-  /// Changes only when the serialized queue/order changes. Playback progress
-  /// and current-index moves deliberately leave it alone so Connect can reuse
-  /// its cached queue payload between progress ticks.
+  /// Increments only on queue/order mutations (not index moves) so Connect
+  /// can reuse its cached serialized queue between progress ticks.
   int get revision => _revision;
 
-  Song? get currentSong {
-    if (_songs.isEmpty || _currentIndex < 0 || _currentIndex >= _songs.length) {
-      return null;
-    }
-    return _songs[_currentIndex];
-  }
+  Song? get currentSong =>
+      (_currentIndex >= 0 && _currentIndex < _songs.length)
+          ? _songs[_currentIndex]
+          : null;
 
-  Song? get nextSong {
-    if (!hasNext) return null;
-    return _songs[_currentIndex + 1];
-  }
-
-  Song? get previousSong {
-    if (!hasPrevious) return null;
-    return _songs[_currentIndex - 1];
-  }
-
+  Song? get nextSong => hasNext ? _songs[_currentIndex + 1] : null;
+  Song? get previousSong => hasPrevious ? _songs[_currentIndex - 1] : null;
   bool get hasNext => _currentIndex < _songs.length - 1;
-
   bool get hasPrevious => _currentIndex > 0;
-
   int get length => _songs.length;
-
   bool get isEmpty => _songs.isEmpty;
-
   bool get isNotEmpty => _songs.isNotEmpty;
 
   void addSong(Song song) {
@@ -81,20 +58,13 @@ class PlaybackQueue {
     if (index < 0 || index > _songs.length) return;
     _songs.insert(index, song);
     _revision++;
-
-    // Adjust current index if insertion affects it
-    if (index <= _currentIndex) {
-      _currentIndex++;
-    }
+    if (index <= _currentIndex) _currentIndex++;
   }
 
   void removeSong(int index) {
     if (index < 0 || index >= _songs.length) return;
-
     _songs.removeAt(index);
     _revision++;
-
-    // Adjust current index if removal affects it
     if (index < _currentIndex) {
       _currentIndex--;
     } else if (index == _currentIndex && _currentIndex >= _songs.length) {
@@ -125,21 +95,15 @@ class PlaybackQueue {
     return true;
   }
 
-  Map<String, dynamic> toJson() {
-    return {
-      'songs': _songs.map((s) => s.toJson()).toList(),
-      'currentIndex': _currentIndex,
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'songs': _songs.map((s) => s.toJson()).toList(),
+        'currentIndex': _currentIndex,
+      };
 
-  factory PlaybackQueue.fromJson(Map<String, dynamic> json) {
-    final songsList = (json['songs'] as List<dynamic>)
-        .map((s) => Song.fromJson(s as Map<String, dynamic>))
-        .toList();
-
-    return PlaybackQueue(
-      songs: songsList,
-      currentIndex: json['currentIndex'] as int? ?? 0,
-    );
-  }
+  factory PlaybackQueue.fromJson(Map<String, dynamic> json) => PlaybackQueue(
+        songs: (json['songs'] as List<dynamic>)
+            .map((s) => Song.fromJson(s as Map<String, dynamic>))
+            .toList(),
+        currentIndex: json['currentIndex'] as int? ?? 0,
+      );
 }

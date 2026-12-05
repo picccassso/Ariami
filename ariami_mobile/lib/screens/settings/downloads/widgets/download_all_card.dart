@@ -1,152 +1,69 @@
 import 'package:flutter/material.dart';
+
 import '../../../../utils/constants.dart';
+import '../downloads_state.dart';
+import 'download_ui_kit.dart';
 
 class DownloadAllCard extends StatelessWidget {
   const DownloadAllCard({
     super.key,
     required this.isDark,
-    required this.downloadedSongCount,
-    required this.totalSongCount,
-    required this.downloadedAlbumCount,
-    required this.totalAlbumCount,
-    required this.downloadedPlaylistSongCount,
-    required this.totalPlaylistSongCount,
-    required this.isLoadingCounts,
-    required this.isDownloadingAllSongs,
-    required this.isDownloadingAllAlbums,
-    required this.isDownloadingAllPlaylists,
-    required this.onDownloadAllSongs,
-    required this.onDownloadAllAlbums,
-    required this.onDownloadAllPlaylists,
-    this.isDisabled = false,
-  });
-
-  final bool isDark;
-  final int downloadedSongCount;
-  final int totalSongCount;
-  final int downloadedAlbumCount;
-  final int totalAlbumCount;
-  final int downloadedPlaylistSongCount;
-  final int totalPlaylistSongCount;
-  final bool isLoadingCounts;
-  final bool isDownloadingAllSongs;
-  final bool isDownloadingAllAlbums;
-  final bool isDownloadingAllPlaylists;
-  final bool isDisabled;
-  final VoidCallback onDownloadAllSongs;
-  final VoidCallback onDownloadAllAlbums;
-  final VoidCallback onDownloadAllPlaylists;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.download_for_offline_rounded,
-                  size: 20,
-                  color: isDark ? Colors.white : Colors.black,
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  'Quick Download',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : Colors.black,
-                    letterSpacing: 0.2,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            DownloadAllRow(
-              isDark: isDark,
-              icon: Icons.music_note_rounded,
-              label: 'All Songs',
-              downloadedCount: downloadedSongCount,
-              totalCount: totalSongCount,
-              countLabel: 'songs',
-              isLoading: isLoadingCounts,
-              isDownloading: isDownloadingAllSongs,
-              isDisabled: isDisabled,
-              onDownload: onDownloadAllSongs,
-            ),
-            const SizedBox(height: 16),
-            DownloadAllRow(
-              isDark: isDark,
-              icon: Icons.album_rounded,
-              label: 'All Albums',
-              downloadedCount: downloadedAlbumCount,
-              totalCount: totalAlbumCount,
-              countLabel: 'albums',
-              isLoading: isLoadingCounts,
-              isDownloading: isDownloadingAllAlbums,
-              isDisabled: isDisabled,
-              onDownload: onDownloadAllAlbums,
-            ),
-            const SizedBox(height: 16),
-            DownloadAllRow(
-              isDark: isDark,
-              icon: Icons.playlist_play_rounded,
-              label: 'All Playlists',
-              downloadedCount: downloadedPlaylistSongCount,
-              totalCount: totalPlaylistSongCount,
-              countLabel: 'songs',
-              isLoading: isLoadingCounts,
-              isDownloading: isDownloadingAllPlaylists,
-              isDisabled: isDisabled,
-              onDownload: onDownloadAllPlaylists,
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Downloads are optimized and processed in the background.',
-              style: TextStyle(
-                fontSize: 11,
-                color: isDark ? Colors.grey[600] : Colors.grey[500],
-              ),
-            ),
-          ],
-        ),
-    );
-  }
-}
-
-class DownloadAllRow extends StatelessWidget {
-  const DownloadAllRow({
-    super.key,
-    required this.isDark,
-    required this.icon,
-    required this.label,
-    required this.downloadedCount,
-    required this.totalCount,
-    required this.countLabel,
-    required this.isLoading,
-    required this.isDownloading,
+    required this.counts,
+    required this.activeBulkDownloads,
     required this.onDownload,
     this.isDisabled = false,
   });
 
   final bool isDark;
-  final IconData icon;
-  final String label;
-  final int downloadedCount;
-  final int totalCount;
-  final String countLabel;
-  final bool isLoading;
-  final bool isDownloading;
+  final LibraryDownloadCounts counts;
+  final Set<BulkDownloadKind> activeBulkDownloads;
+  final void Function(BulkDownloadKind kind) onDownload;
   final bool isDisabled;
-  final VoidCallback onDownload;
 
   @override
   Widget build(BuildContext context) {
-    final bool allDownloaded = downloadedCount >= totalCount && totalCount > 0;
-    final bool hasItemsToDownload = totalCount > 0 && !allDownloaded;
-    final bool effectivelyDisabled = isLoading || !hasItemsToDownload || isDisabled;
+    final rows = [
+      (BulkDownloadKind.songs, Icons.music_note_rounded, 'All Songs', counts.songs, 'songs'),
+      (BulkDownloadKind.albums, Icons.album_rounded, 'All Albums', counts.albums, 'albums'),
+      (BulkDownloadKind.playlists, Icons.playlist_play_rounded, 'All Playlists', counts.playlists, 'songs'),
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          sectionTitleRow(Icons.download_for_offline_rounded, 'Quick Download', isDark),
+          const SizedBox(height: 20),
+          for (final (i, (kind, icon, label, pair, unit)) in rows.indexed) ...[
+            if (i > 0) const SizedBox(height: 16),
+            _buildRow(kind, icon, label, pair, unit),
+          ],
+          const SizedBox(height: 16),
+          Text(
+            'Downloads are optimized and processed in the background.',
+            style: DownloadColors.text(
+              isDark,
+              11,
+              FontWeight.w400,
+              color: isDark ? Colors.grey[600] : Colors.grey[500],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRow(
+    BulkDownloadKind kind,
+    IconData icon,
+    String label,
+    CountPair pair,
+    String unit,
+  ) {
+    final fg = DownloadColors.fg(isDark);
+    final allDone = pair.downloaded >= pair.total && pair.total > 0;
+    final disabled = counts.isLoading || pair.total == 0 || allDone || isDisabled;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
@@ -155,53 +72,36 @@ class DownloadAllRow extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1A1A1A) : const Color(0xFFF5F5F5),
+              color: DownloadColors.surface(isDark),
               borderRadius: BorderRadius.circular(AppTheme.tileRadius),
             ),
-            child: Icon(
-              icon,
-              size: 20,
-              color: isDark ? Colors.white : Colors.black,
-            ),
+            child: Icon(icon, size: 20, color: fg),
           ),
           const SizedBox(width: 16),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(label, style: DownloadColors.text(isDark, 15, FontWeight.w700, spacing: 0.1)),
+                const SizedBox(height: 2),
                 Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : Colors.black,
-                    letterSpacing: 0.1,
+                  counts.isLoading
+                      ? 'Loading library data...'
+                      : allDone
+                          ? 'All matched $unit downloaded'
+                          : '${pair.downloaded} / ${pair.total} $unit saved',
+                  style: DownloadColors.text(
+                    isDark,
+                    12,
+                    FontWeight.w500,
+                    color: counts.isLoading
+                        ? (isDark ? Colors.grey[600] : Colors.grey[500])
+                        : allDone
+                            ? Colors.green[600]
+                            : DownloadColors.muted(isDark),
+                    spacing: counts.isLoading ? null : 0.1,
                   ),
                 ),
-                const SizedBox(height: 2),
-                if (isLoading)
-                  Text(
-                    'Loading library data...',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: isDark ? Colors.grey[600] : Colors.grey[500],
-                    ),
-                  )
-                else
-                  Text(
-                    allDownloaded
-                        ? 'All matched $countLabel downloaded'
-                        : '$downloadedCount / $totalCount $countLabel saved',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: allDownloaded
-                          ? Colors.green[600]
-                          : (isDark ? Colors.grey[500] : Colors.grey[600]),
-                      letterSpacing: 0.1,
-                    ),
-                  ),
               ],
             ),
           ),
@@ -209,7 +109,7 @@ class DownloadAllRow extends StatelessWidget {
           SizedBox(
             width: 44,
             height: 44,
-            child: isDownloading
+            child: activeBulkDownloads.contains(kind)
                 ? const Padding(
                     padding: EdgeInsets.all(12),
                     child: CircularProgressIndicator(
@@ -219,27 +119,16 @@ class DownloadAllRow extends StatelessWidget {
                   )
                 : IconButton(
                     icon: Icon(
-                      allDownloaded
-                          ? Icons.check_circle_rounded
-                          : Icons.arrow_downward_rounded,
+                      allDone ? Icons.check_circle_rounded : Icons.arrow_downward_rounded,
                       size: 24,
-                      color: effectivelyDisabled
-                          ? (isDark
-                              ? Colors.white.withValues(alpha: 0.1)
-                              : Colors.black.withValues(alpha: 0.1))
-                          : (isDark ? Colors.white : Colors.black),
+                      color: disabled ? fg.withValues(alpha: 0.1) : fg,
                     ),
-                    onPressed:
-                        effectivelyDisabled ? null : onDownload,
+                    onPressed: disabled ? null : () => onDownload(kind),
                     style: IconButton.styleFrom(
-                      backgroundColor: isDark
-                          ? const Color(0xFF1A1A1A)
-                          : const Color(0xFFF5F5F5),
+                      backgroundColor: DownloadColors.surface(isDark),
                       shape: const CircleBorder(),
                     ),
-                    tooltip: allDownloaded
-                        ? 'Already downloaded'
-                        : 'Download $label',
+                    tooltip: allDone ? 'Already downloaded' : 'Download $label',
                   ),
           ),
         ],

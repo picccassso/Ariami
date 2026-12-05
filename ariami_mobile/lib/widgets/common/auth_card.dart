@@ -14,39 +14,32 @@ class AuthCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     return LayoutBuilder(
-      builder: (context, constraints) {
-        final minWidth = constraints.maxWidth.isFinite
-            ? math.max(0.0, constraints.maxWidth - 48)
-            : 0.0;
-        final minHeight = constraints.maxHeight.isFinite
-            ? math.max(0.0, constraints.maxHeight - 48)
-            : 0.0;
-        return SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minWidth: minWidth,
-              minHeight: minHeight,
-            ),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: maxWidth),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: colors.base,
-                    borderRadius: BorderRadius.circular(AppTheme.panelRadius),
-                    border: Border.all(color: colors.border),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 28, 28, 24),
-                    child: child,
-                  ),
+      builder: (_, c) => SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minWidth: c.maxWidth.isFinite ? math.max(0.0, c.maxWidth - 48) : 0,
+            minHeight:
+                c.maxHeight.isFinite ? math.max(0.0, c.maxHeight - 48) : 0,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxWidth),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.base,
+                  borderRadius: BorderRadius.circular(AppTheme.panelRadius),
+                  border: Border.all(color: colors.border),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 28, 28, 24),
+                  child: child,
                 ),
               ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

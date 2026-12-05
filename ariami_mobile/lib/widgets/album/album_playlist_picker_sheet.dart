@@ -1,16 +1,14 @@
 import 'package:flutter/material.dart';
-
 import '../../models/api_models.dart';
 import '../../screens/playlist/create_playlist_screen.dart';
 import '../../screens/playlist/widgets/playlist_cover_art.dart';
 import '../../services/api/connection_service.dart';
 import '../../services/playlist_service.dart';
-import '../common/mini_player_aware_bottom_sheet.dart';
 import '../../utils/image_decode.dart';
+import '../common/mini_player_aware_bottom_sheet.dart';
 
 class AlbumPlaylistAddResult {
-  final String playlistId;
-  final String playlistName;
+  final String playlistId, playlistName;
   final List<String> addedSongIds;
 
   const AlbumPlaylistAddResult({
@@ -22,17 +20,14 @@ class AlbumPlaylistAddResult {
   int get addedCount => addedSongIds.length;
 }
 
-/// Shows the unified "Add Album to Playlist" bottom sheet.
-///
-/// Returns an [AlbumPlaylistAddResult] when the user adds the album to a
-/// playlist, or `null` if the sheet was dismissed without adding.
 Future<AlbumPlaylistAddResult?> showAlbumPlaylistPicker({
   required BuildContext context,
   required AlbumModel album,
   required List<SongModel> songs,
   required ConnectionService connectionService,
 }) {
-  final resolvedCoverArt = connectionService.resolveServerUrl(album.coverArt);
+  final url = connectionService.resolveServerUrl(album.coverArt);
+  final placeholder = Container(color: Colors.grey[300], child: const Icon(Icons.album));
 
   return showAriamiSheet<AlbumPlaylistAddResult>(
     context: context,
@@ -44,181 +39,124 @@ Future<AlbumPlaylistAddResult?> showAlbumPlaylistPicker({
         child: SizedBox(
           width: 44,
           height: 44,
-          child: resolvedCoverArt != null && resolvedCoverArt.isNotEmpty
+          child: url != null && url.isNotEmpty
               ? Image(
-                  image: resizedForDisplay(
-                    context,
-                    NetworkImage(
-                      resolvedCoverArt,
-                      headers: connectionService.authHeaders,
-                    ),
-                    44,
-                  ),
+                  image: resizedForDisplay(context, NetworkImage(url, headers: connectionService.authHeaders), 44),
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => _albumPlaceholder(),
+                  errorBuilder: (_, __, ___) => placeholder,
                 )
-              : _albumPlaceholder(),
+              : placeholder,
         ),
       ),
     ),
-    child: _AlbumPlaylistPickerBody(
-      albumSongs: songs,
-      albumTitle: album.title,
-    ),
-  );
-}
-
-Widget _albumPlaceholder() {
-  return Container(
-    color: Colors.grey[300],
-    child: const Icon(Icons.album),
+    child: _AlbumPlaylistPickerBody(albumSongs: songs),
   );
 }
 
 class _AlbumPlaylistPickerBody extends StatefulWidget {
   final List<SongModel> albumSongs;
-  final String albumTitle;
-
-  const _AlbumPlaylistPickerBody({
-    required this.albumSongs,
-    required this.albumTitle,
-  });
+  const _AlbumPlaylistPickerBody({required this.albumSongs});
 
   @override
-  State<_AlbumPlaylistPickerBody> createState() =>
-      _AlbumPlaylistPickerBodyState();
+  State<_AlbumPlaylistPickerBody> createState() => _AlbumPlaylistPickerBodyState();
 }
 
 class _AlbumPlaylistPickerBodyState extends State<_AlbumPlaylistPickerBody> {
-  final PlaylistService _playlistService = PlaylistService();
+  final _playlistService = PlaylistService();
   bool _isAdding = false;
 
   @override
   void initState() {
     super.initState();
     _playlistService.loadPlaylists();
-    _playlistService.addListener(_onPlaylistsChanged);
-  }
-
-  @override
-  void dispose() {
-    _playlistService.removeListener(_onPlaylistsChanged);
-    super.dispose();
-  }
-
-  void _onPlaylistsChanged() {
-    if (mounted) setState(() {});
   }
 
   Future<void> _createNewPlaylist() async {
     final playlist = await CreatePlaylistScreen.show(context);
-    if (playlist != null && mounted) {
-      await _addAlbumToPlaylist(playlist);
-    }
+    if (playlist != null && mounted) await _addAlbumToPlaylist(playlist);
   }
 
   Future<void> _addAlbumToPlaylist(PlaylistModel playlist) async {
     setState(() => _isAdding = true);
-
     final addedSongIds = <String>[];
     for (final song in widget.albumSongs) {
-      if (!playlist.songIds.contains(song.id)) {
-        await _playlistService.addSongToPlaylist(
-          playlistId: playlist.id,
-          songId: song.id,
-          albumId: song.albumId,
-          title: song.title,
-          artist: song.artist,
-          duration: song.duration,
-        );
-        addedSongIds.add(song.id);
-      }
-    }
-
-    if (mounted) {
-      Navigator.pop(
-        context,
-        AlbumPlaylistAddResult(
-          playlistId: playlist.id,
-          playlistName: playlist.name,
-          addedSongIds: addedSongIds,
-        ),
+      if (playlist.songIds.contains(song.id)) continue;
+      await _playlistService.addSongToPlaylist(
+        playlistId: playlist.id,
+        songId: song.id,
+        albumId: song.albumId,
+        title: song.title,
+        artist: song.artist,
+        duration: song.duration,
       );
+      addedSongIds.add(song.id);
     }
+    if (!mounted) return;
+    Navigator.pop(
+      context,
+      AlbumPlaylistAddResult(playlistId: playlist.id, playlistName: playlist.name, addedSongIds: addedSongIds),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     if (_isAdding) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 32),
-        child: Center(child: CircularProgressIndicator()),
-      );
+      return const Padding(padding: EdgeInsets.symmetric(vertical: 32), child: Center(child: CircularProgressIndicator()));
     }
-
-    final playlists = _playlistService.playlists;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ListTile(
-          leading: Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: Colors.grey[200],
-              borderRadius: BorderRadius.circular(4),
+    return ListenableBuilder(
+      listenable: _playlistService,
+      builder: (_, __) {
+        final playlists = _playlistService.playlists;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListTile(
+              leading: Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(color: Colors.grey[200], borderRadius: BorderRadius.circular(4)),
+                child: const Icon(Icons.add, color: Colors.grey),
+              ),
+              title: const Text('Create New Playlist'),
+              onTap: _createNewPlaylist,
             ),
-            child: const Icon(Icons.add, color: Colors.grey),
-          ),
-          title: const Text('Create New Playlist'),
-          onTap: _createNewPlaylist,
-        ),
-        const Divider(height: 1),
-        if (playlists.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 32),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.queue_music, size: 48, color: Colors.grey[400]),
-                const SizedBox(height: 8),
-                Text(
-                  'No playlists yet',
-                  style: TextStyle(color: Colors.grey[600]),
+            const Divider(height: 1),
+            if (playlists.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 32),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.queue_music, size: 48, color: Colors.grey[400]),
+                    const SizedBox(height: 8),
+                    Text('No playlists yet', style: TextStyle(color: Colors.grey[600])),
+                  ],
                 ),
-              ],
-            ),
-          )
-        else
-          for (final playlist in playlists)
-            _buildPlaylistTile(playlist),
-      ],
+              )
+            else
+              for (final playlist in playlists) _buildPlaylistTile(playlist),
+          ],
+        );
+      },
     );
   }
 
   Widget _buildPlaylistTile(PlaylistModel playlist) {
-    final songsAlreadyInPlaylist = widget.albumSongs
-        .where((song) => playlist.songIds.contains(song.id))
-        .length;
-    final allSongsInPlaylist =
-        songsAlreadyInPlaylist == widget.albumSongs.length;
+    final existing = widget.albumSongs.where((s) => playlist.songIds.contains(s.id)).length;
+    final allIn = existing == widget.albumSongs.length;
+    final subtitle = allIn
+        ? 'All songs already in playlist'
+        : existing > 0
+            ? '$existing/${widget.albumSongs.length} songs already added'
+            : '${playlist.songCount} song${playlist.songCount != 1 ? 's' : ''}';
 
     return ListTile(
       leading: PlaylistCoverArt(playlist: playlist),
       title: Text(playlist.name),
-      subtitle: Text(
-        allSongsInPlaylist
-            ? 'All songs already in playlist'
-            : songsAlreadyInPlaylist > 0
-                ? '$songsAlreadyInPlaylist/${widget.albumSongs.length} songs already added'
-                : '${playlist.songCount} song${playlist.songCount != 1 ? 's' : ''}',
-      ),
-      trailing: allSongsInPlaylist
-          ? const Icon(Icons.check, color: Colors.green)
-          : const Icon(Icons.add),
-      onTap: allSongsInPlaylist ? null : () => _addAlbumToPlaylist(playlist),
+      subtitle: Text(subtitle),
+      trailing: allIn ? const Icon(Icons.check, color: Colors.green) : const Icon(Icons.add),
+      onTap: allIn ? null : () => _addAlbumToPlaylist(playlist),
     );
   }
 }

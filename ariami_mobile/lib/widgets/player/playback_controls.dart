@@ -1,18 +1,12 @@
 import 'package:flutter/material.dart';
+
 import '../../models/repeat_mode.dart' as playback_repeat;
+import 'progress_fill.dart';
 
 class PlaybackControls extends StatelessWidget {
-  final bool isPlaying;
-  final bool isLoading;
-  final bool isShuffleEnabled;
+  final bool isPlaying, isLoading, isShuffleEnabled, hasNext, hasPrevious;
   final playback_repeat.RepeatMode repeatMode;
-  final bool hasNext;
-  final bool hasPrevious;
-  final VoidCallback onPlayPause;
-  final VoidCallback onSkipNext;
-  final VoidCallback onSkipPrevious;
-  final VoidCallback onToggleShuffle;
-  final VoidCallback onToggleRepeat;
+  final VoidCallback onPlayPause, onSkipNext, onSkipPrevious, onToggleShuffle, onToggleRepeat;
 
   const PlaybackControls({
     super.key,
@@ -31,37 +25,32 @@ class PlaybackControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final activeStyle = IconButton.styleFrom(
+      backgroundColor: scheme.primary.withValues(alpha: 0.2),
+      foregroundColor: scheme.primary,
+    );
+
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
       children: [
-        IconButton(
-          icon: const Icon(Icons.shuffle),
-          iconSize: 28,
-          onPressed: onToggleShuffle,
+        playerIconBtn(
+          Icons.shuffle,
+          onToggleShuffle,
+          size: 28,
           tooltip: isShuffleEnabled ? 'Shuffle: On' : 'Shuffle: Off',
-          style: isShuffleEnabled
-              ? IconButton.styleFrom(
-                  backgroundColor:
-                      Theme.of(context).colorScheme.primary.withValues(alpha: 0.2),
-                  foregroundColor: Theme.of(context).colorScheme.primary,
-                )
-              : null,
+          style: isShuffleEnabled ? activeStyle : null,
         ),
-
-        IconButton(
-          icon: const Icon(Icons.skip_previous),
-          iconSize: 36,
-          onPressed: hasPrevious ? onSkipPrevious : null,
+        playerIconBtn(
+          Icons.skip_previous,
+          hasPrevious ? onSkipPrevious : null,
+          size: 36,
           tooltip: 'Previous',
         ),
-
         Container(
           width: 64,
           height: 64,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: Theme.of(context).colorScheme.primary,
-          ),
+          decoration: BoxDecoration(shape: BoxShape.circle, color: scheme.primary),
           child: isLoading
               ? Center(
                   child: SizedBox(
@@ -69,46 +58,25 @@ class PlaybackControls extends StatelessWidget {
                     height: 32,
                     child: CircularProgressIndicator(
                       strokeWidth: 3,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        Theme.of(context).colorScheme.onPrimary,
-                      ),
+                      valueColor: AlwaysStoppedAnimation(scheme.onPrimary),
                     ),
                   ),
                 )
-              : IconButton(
-                  icon: Icon(
-                    isPlaying ? Icons.pause : Icons.play_arrow,
-                    color: Theme.of(context).colorScheme.onPrimary,
-                  ),
-                  iconSize: 36,
-                  onPressed: onPlayPause,
+              : playerIconBtn(
+                  isPlaying ? Icons.pause : Icons.play_arrow,
+                  onPlayPause,
+                  size: 36,
+                  color: scheme.onPrimary,
                   tooltip: isPlaying ? 'Pause' : 'Play',
                 ),
         ),
-
-        IconButton(
-          icon: const Icon(Icons.skip_next),
-          iconSize: 36,
-          onPressed: hasNext ? onSkipNext : null,
-          tooltip: 'Next',
-        ),
-
-        IconButton(
-          icon: Icon(
-            repeatMode == playback_repeat.RepeatMode.one
-                ? Icons.repeat_one
-                : Icons.repeat,
-          ),
-          iconSize: 28,
-          onPressed: onToggleRepeat,
+        playerIconBtn(Icons.skip_next, hasNext ? onSkipNext : null, size: 36, tooltip: 'Next'),
+        playerIconBtn(
+          repeatMode == playback_repeat.RepeatMode.one ? Icons.repeat_one : Icons.repeat,
+          onToggleRepeat,
+          size: 28,
           tooltip: 'Repeat: ${repeatMode.displayName}',
-          style: repeatMode != playback_repeat.RepeatMode.none
-              ? IconButton.styleFrom(
-                  backgroundColor:
-                      Theme.of(context).colorScheme.primary.withValues(alpha: 0.2),
-                  foregroundColor: Theme.of(context).colorScheme.primary,
-                )
-              : null,
+          style: repeatMode != playback_repeat.RepeatMode.none ? activeStyle : null,
         ),
       ],
     );

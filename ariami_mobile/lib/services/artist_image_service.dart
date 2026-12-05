@@ -1,6 +1,7 @@
 import 'package:ariami_core/services/stats/credited_artist_splitter.dart';
 import 'package:flutter/foundation.dart';
 
+import 'api/api_client.dart';
 import 'api/connection_service.dart';
 
 class ArtistImageService extends ChangeNotifier {
@@ -8,17 +9,19 @@ class ArtistImageService extends ChangeNotifier {
   factory ArtistImageService() => _instance;
   ArtistImageService._internal();
 
-  /// Normalized artist key -> image version (updatedAt milliseconds).
-  final Map<String, int> _artistImageVersions = <String, int>{};
+  final Map<String, int> _artistImageVersions = {};
 
-  /// Returns the cache-busting version of an artist's custom image, or null if
-  /// none is set.
   int? artistImageVersion(String artistName) =>
       _artistImageVersions[normalizeArtistKey(artistName)];
 
+  ApiClient _requireClient() =>
+      ConnectionService().apiClient ??
+      (throw StateError('Not connected to a server.'));
+
   Future<void> loadArtistImages() async {
-    final client = ConnectionService().apiClient;
-    if (client == null || !ConnectionService().isConnected) return;
+    final connection = ConnectionService();
+    final client = connection.apiClient;
+    if (client == null || !connection.isConnected) return;
     try {
       final versions = await client.getArtistImages();
       _artistImageVersions
@@ -35,29 +38,22 @@ class ArtistImageService extends ChangeNotifier {
     Uint8List bytes,
     String contentType,
   ) async {
-    final client = ConnectionService().apiClient;
-    if (client == null) throw StateError('Not connected to a server.');
-    final updatedAt = await client.putArtistImage(
+    final updatedAt = await _requireClient().putArtistImage(
       artistName,
       bytes: bytes,
       contentType: contentType,
     );
-    final key = normalizeArtistKey(artistName);
-    _artistImageVersions[key] =
+    _artistImageVersions[normalizeArtistKey(artistName)] =
         updatedAt ?? DateTime.now().millisecondsSinceEpoch;
     notifyListeners();
   }
 
   Future<void> deleteArtistPhoto(String artistName) async {
-    final client = ConnectionService().apiClient;
-    if (client == null) throw StateError('Not connected to a server.');
-    await client.deleteArtistImage(artistName);
-    final key = normalizeArtistKey(artistName);
-    _artistImageVersions.remove(key);
+    await _requireClient().deleteArtistImage(artistName);
+    _artistImageVersions.remove(normalizeArtistKey(artistName));
     notifyListeners();
   }
 
-  /// Clears stored artist image versions (on disconnect/logout).
   void clear() {
     _artistImageVersions.clear();
     notifyListeners();

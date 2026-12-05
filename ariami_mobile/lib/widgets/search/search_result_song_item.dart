@@ -1,34 +1,26 @@
-import 'package:flutter/material.dart';
 import 'package:ariami_core/utils/format.dart';
+import 'package:flutter/material.dart';
 import '../../models/api_models.dart';
-import '../../models/song.dart';
-import '../../utils/song_from_model.dart';
 import '../../screens/playlist/add_to_playlist_screen.dart';
-import '../../utils/artwork_url.dart';
 import '../../services/playback_manager.dart';
+import '../../utils/artwork_url.dart';
+import '../../utils/song_from_model.dart';
 import '../common/cached_artwork.dart';
-import '../common/track_badge.dart';
 import '../common/mini_player_aware_bottom_sheet.dart';
 import '../common/playing_bars.dart';
+import '../common/queue_action_confirmation.dart';
 import '../common/song_artwork.dart';
 import '../common/song_overflow_menu.dart';
-import '../common/queue_action_confirmation.dart';
 import '../common/swipe_to_queue.dart';
-import '../player/progress_fill.dart';
+import '../common/track_badge.dart';
+import '../player/progress_fill.dart' show ProgressFillRow;
 
 class SearchResultSongItem extends StatefulWidget {
   final SongModel song;
   final VoidCallback onTap;
-  final String? searchQuery;
-  final String? albumName;
-  final String? albumArtist;
-  final bool isDownloaded;
-  final bool isCached;
-  final bool isAvailable;
+  final String? searchQuery, albumName, albumArtist, lyricSnippet;
+  final bool isDownloaded, isCached, isAvailable, showRemoveFromRecent, isInRecentSearch;
   final VoidCallback? onRemove;
-  final bool showRemoveFromRecent;
-  final bool isInRecentSearch;
-  final String? lyricSnippet;
 
   const SearchResultSongItem({
     super.key,
@@ -51,201 +43,125 @@ class SearchResultSongItem extends StatefulWidget {
 }
 
 class _SearchResultSongItemState extends State<SearchResultSongItem> {
-  static const double _kSwipeEdgeGuard = 24.0;
+  static const _swipeEdgeGuard = 24.0;
   bool _dismissSwipeArmed = true;
 
-  void _armDismissSwipe(PointerDownEvent event, double itemWidth) {
-    final startX = event.localPosition.dx;
-    final isInsideSafeZone =
-        startX >= _kSwipeEdgeGuard && startX <= itemWidth - _kSwipeEdgeGuard;
-
-    if (_dismissSwipeArmed != isInsideSafeZone) {
-      setState(() {
-        _dismissSwipeArmed = isInsideSafeZone;
-      });
-    }
-  }
-
-  void _resetDismissSwipe() {
-    if (_dismissSwipeArmed) {
-      return;
-    }
-    setState(() {
-      _dismissSwipeArmed = true;
-    });
+  void _setDismissArmed(bool armed) {
+    if (_dismissSwipeArmed != armed) setState(() => _dismissSwipeArmed = armed);
   }
 
   @override
   Widget build(BuildContext context) {
-    // Apply opacity when song is not available (offline and not downloaded)
-    final opacity = widget.isAvailable ? 1.0 : 0.5;
-    final playbackManager = PlaybackManager();
+    final playback = PlaybackManager();
+    final song = widget.song;
 
     return ProgressFillRow(
-      songId: widget.song.id,
+      songId: song.id,
       child: ListenableBuilder(
-        listenable: playbackManager,
+        listenable: playback,
         builder: (context, _) {
-          final isCurrent = widget.isAvailable &&
-              playbackManager.currentSong?.id == widget.song.id;
-          final isAnimating = isCurrent &&
-              (playbackManager.isPlaying || playbackManager.isLoading);
-
-          final titleColor = !widget.isAvailable
-              ? Colors.grey
-              : (isCurrent
-                  ? Theme.of(context).colorScheme.primary
-                  : Theme.of(context).textTheme.bodyLarge?.color);
+          final theme = Theme.of(context);
+          final scheme = theme.colorScheme;
+          final text = theme.textTheme;
+          final isCurrent = widget.isAvailable && playback.currentSong?.id == song.id;
+          final titleColor = !widget.isAvailable ? Colors.grey : (isCurrent ? scheme.primary : text.bodyLarge?.color);
 
           final content = Opacity(
-            opacity: opacity,
+            opacity: widget.isAvailable ? 1.0 : 0.5,
             child: Material(
               color: Colors.transparent,
               child: InkWell(
                 onTap: widget.isAvailable ? widget.onTap : null,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 16.0, vertical: 8.0),
-                  child: Row(
-                    children: [
-                      _buildLeading(context),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    widget.song.title,
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: isCurrent
-                                          ? FontWeight.w600
-                                          : FontWeight.w500,
-                                      color: titleColor,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                TrackBadge(
-                                  hasLyrics: widget.song.hasLyrics,
-                                  isInstrumental: widget.song.isInstrumental,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              widget.song.artist,
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: Theme.of(context)
-                                        .textTheme
-                                        .bodyMedium
-                                        ?.color
-                                        ?.withValues(alpha: 0.7) ??
-                                    Colors.grey[600],
-                              ),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Row(children: [
+                    _buildLeading(theme, scheme),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                        Row(mainAxisSize: MainAxisSize.min, children: [
+                          Flexible(
+                            child: Text(
+                              song.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                            ),
-                            if (widget.lyricSnippet != null &&
-                                widget.lyricSnippet!.isNotEmpty) ...[
-                              const SizedBox(height: 2),
-                              Text(
-                                '“${widget.lyricSnippet}”',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontStyle: FontStyle.italic,
-                                  color: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.color
-                                          ?.withValues(alpha: 0.7) ??
-                                      Colors.grey[600],
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w500,
+                                color: titleColor,
                               ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Text(
-                        formatMinSec(widget.song.duration),
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Theme.of(context)
-                              .textTheme
-                              .bodySmall
-                              ?.color
-                              ?.withValues(alpha: 0.5),
-                        ),
-                      ),
-                      if (isCurrent) ...[
-                        const SizedBox(width: 8),
-                        PlayingBars(
-                          playing: isAnimating,
-                          color: Theme.of(context).colorScheme.primary,
-                          size: 16,
-                        ),
-                      ],
-                      if (widget.isAvailable) ...[
-                        const SizedBox(width: 8),
-                        IconButton(
-                          icon: Icon(
-                            Icons.more_vert_rounded,
-                            size: 20,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurface
-                                .withValues(alpha: 0.5),
+                            ),
                           ),
-                          onPressed: () => _showSongMenu(context),
-                          padding: EdgeInsets.zero,
-                          constraints:
-                              const BoxConstraints(minWidth: 40, minHeight: 40),
+                          TrackBadge(hasLyrics: song.hasLyrics, isInstrumental: song.isInstrumental),
+                        ]),
+                        const SizedBox(height: 4),
+                        Text(
+                          song.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: text.bodyMedium?.color?.withValues(alpha: 0.7) ?? Colors.grey[600],
+                          ),
                         ),
-                      ] else
-                        const SizedBox(width: 48),
+                        if (widget.lyricSnippet?.isNotEmpty ?? false) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            '“${widget.lyricSnippet}”',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontStyle: FontStyle.italic,
+                              color: text.bodySmall?.color?.withValues(alpha: 0.7) ?? Colors.grey[600],
+                            ),
+                          ),
+                        ],
+                      ]),
+                    ),
+                    const SizedBox(width: 16),
+                    Text(
+                      formatMinSec(song.duration),
+                      style: TextStyle(fontSize: 13, color: text.bodySmall?.color?.withValues(alpha: 0.5)),
+                    ),
+                    if (isCurrent) ...[
+                      const SizedBox(width: 8),
+                      PlayingBars(playing: playback.isPlaying || playback.isLoading, color: scheme.primary, size: 16),
                     ],
-                  ),
+                    if (widget.isAvailable) ...[
+                      const SizedBox(width: 8),
+                      IconButton(
+                        icon: Icon(Icons.more_vert_rounded, size: 20, color: scheme.onSurface.withValues(alpha: 0.5)),
+                        onPressed: () => _showSongMenu(context),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                      ),
+                    ] else
+                      const SizedBox(width: 48),
+                  ]),
                 ),
               ),
             ),
           );
 
-          if (widget.onRemove != null) {
-            return LayoutBuilder(
-              builder: (context, constraints) {
-                final itemWidth = constraints.maxWidth;
-
-                return Listener(
-                  onPointerDown: (event) => _armDismissSwipe(event, itemWidth),
-                  onPointerUp: (_) => _resetDismissSwipe(),
-                  onPointerCancel: (_) => _resetDismissSwipe(),
-                  child: SwipeToQueue(
-                    itemKey: ValueKey('search_queue_${widget.song.id}'),
-                    addToQueueEnabled: widget.isAvailable,
-                    onAddToQueue: () => _handleAddToQueue(context),
-                    onRemove: _dismissSwipeArmed ? widget.onRemove : null,
-                    child: content,
-                  ),
-                );
-              },
-            );
-          }
-
-          return SwipeToQueue(
-            itemKey: ValueKey('search_queue_${widget.song.id}'),
+          final swipeable = SwipeToQueue(
+            itemKey: ValueKey('search_queue_${song.id}'),
             addToQueueEnabled: widget.isAvailable,
-            onAddToQueue: () => _handleAddToQueue(context),
+            onAddToQueue: () => _queueSong(context, playNext: false),
+            onRemove: widget.onRemove != null && _dismissSwipeArmed ? widget.onRemove : null,
             child: content,
+          );
+          if (widget.onRemove == null) return swipeable;
+
+          return LayoutBuilder(
+            builder: (_, c) => Listener(
+              onPointerDown: (e) => _setDismissArmed(
+                e.localPosition.dx >= _swipeEdgeGuard && e.localPosition.dx <= c.maxWidth - _swipeEdgeGuard,
+              ),
+              onPointerUp: (_) => _setDismissArmed(true),
+              onPointerCancel: (_) => _setDismissArmed(true),
+              child: swipeable,
+            ),
           );
         },
       ),
@@ -253,194 +169,99 @@ class _SearchResultSongItemState extends State<SearchResultSongItem> {
   }
 
   void _showSongMenu(BuildContext context) {
+    final song = widget.song;
+    ListTile item(IconData icon, String label, VoidCallback action, {Color? color}) => ListTile(
+          leading: Icon(icon, color: color),
+          title: Text(label, style: color != null ? TextStyle(color: color) : null),
+          onTap: () {
+            Navigator.pop(context);
+            action();
+          },
+        );
+
     showAriamiSheet<void>(
       context: context,
-      header: AriamiSheetHeader(
-        title: widget.song.title,
-        subtitle: widget.song.artist,
-        leading: SongArtwork(song: widget.song),
-      ),
+      header: AriamiSheetHeader(title: song.title, subtitle: song.artist, leading: SongArtwork(song: song)),
       items: [
-        ListTile(
-          leading: const Icon(Icons.play_arrow),
-          title: const Text('Play'),
-          onTap: () {
-            Navigator.pop(context);
-            widget.onTap();
-          },
-        ),
-        SongLikeMenuItem(song: widget.song),
-        ListTile(
-          leading: const Icon(Icons.skip_next),
-          title: const Text('Play Next'),
-          onTap: () {
-            Navigator.pop(context);
-            _handlePlayNext(context);
-          },
-        ),
-        ListTile(
-          leading: const Icon(Icons.queue_music),
-          title: const Text('Add to End of Queue'),
-          onTap: () {
-            Navigator.pop(context);
-            _handleAddToQueue(context);
-          },
-        ),
-        ListTile(
-          leading: const Icon(Icons.playlist_add),
-          title: const Text('Add to Playlist'),
-          onTap: () {
-            Navigator.pop(context);
-            AddToPlaylistScreen.showForSong(
-              context,
-              widget.song.id,
-              albumId: widget.song.albumId,
-              title: widget.song.title,
-              artist: widget.song.artist,
-              duration: widget.song.duration,
-            );
-          },
-        ),
-        if (widget.song.albumId != null)
-          ListTile(
-            leading: const Icon(Icons.album_outlined),
-            title: const Text('Show in album'),
-            onTap: () {
-              Navigator.pop(context);
-              Navigator.of(context).pushNamed(
-                '/album',
-                arguments: AlbumModel(
-                  id: widget.song.albumId!,
-                  title: widget.albumName ?? 'Unknown Album',
-                  artist: widget.albumArtist ?? widget.song.artist,
-                  songCount: 0,
-                  duration: 0,
-                ),
-              );
-            },
-          ),
+        item(Icons.play_arrow, 'Play', widget.onTap),
+        SongLikeMenuItem(song: song),
+        item(Icons.skip_next, 'Play Next', () => _queueSong(context, playNext: true)),
+        item(Icons.queue_music, 'Add to End of Queue', () => _queueSong(context, playNext: false)),
+        item(Icons.playlist_add, 'Add to Playlist', () => AddToPlaylistScreen.showForSong(
+          context,
+          song.id,
+          albumId: song.albumId,
+          title: song.title,
+          artist: song.artist,
+          duration: song.duration,
+        )),
+        if (song.albumId != null)
+          item(Icons.album_outlined, 'Show in album', () => Navigator.of(context).pushNamed(
+            '/album',
+            arguments: AlbumModel(
+              id: song.albumId!,
+              title: widget.albumName ?? 'Unknown Album',
+              artist: widget.albumArtist ?? song.artist,
+              songCount: 0,
+              duration: 0,
+            ),
+          )),
         if (widget.showRemoveFromRecent && widget.onRemove != null)
-          ListTile(
-            leading: const Icon(Icons.delete_outline, color: Colors.red),
-            title: const Text('Remove from Recent',
-                style: TextStyle(color: Colors.red)),
-            onTap: () {
-              Navigator.pop(context);
-              widget.onRemove!();
-            },
-          ),
+          item(Icons.delete_outline, 'Remove from Recent', widget.onRemove!, color: Colors.red),
       ],
     );
   }
 
-  Song _toSong() => songFromModel(widget.song);
-
-  void _handlePlayNext(BuildContext context) {
-    final index = PlaybackManager().playNext(_toSong());
-    showQueueAdditionToast(context, message: 'Playing next', firstIndex: index);
+  void _queueSong(BuildContext context, {required bool playNext}) {
+    final song = songFromModel(widget.song);
+    final index = playNext ? PlaybackManager().playNext(song) : PlaybackManager().addToQueue(song);
+    showQueueAdditionToast(context, message: playNext ? 'Playing next' : 'Added to end of queue', firstIndex: index);
   }
 
-  void _handleAddToQueue(BuildContext context) {
-    final index = PlaybackManager().addToQueue(_toSong());
-    showQueueAdditionToast(
-      context,
-      message: 'Added to end of queue',
-      firstIndex: index,
-    );
-  }
+  Widget _badge({double? top, double? bottom, required Color? bg, required Color fg, required IconData icon}) =>
+      Positioned(
+        top: top,
+        bottom: bottom,
+        right: 0,
+        child: Container(
+          padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
+          child: Icon(icon, size: 10, color: fg),
+        ),
+      );
 
-  Widget _buildLeading(BuildContext context) {
+  Widget _buildLeading(ThemeData theme, ColorScheme scheme) {
+    final artwork = resolveSongArtwork(songId: widget.song.id, albumId: widget.song.albumId);
     return SizedBox(
       width: 48,
       height: 48,
-      child: Stack(
-        children: [
-          _buildAlbumArt(context),
-          if (widget.isInRecentSearch)
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Container(
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.primaryContainer,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.history_rounded,
-                  size: 10,
-                  color: Theme.of(context).colorScheme.onPrimaryContainer,
-                ),
-              ),
+      child: Stack(children: [
+        CachedArtwork(
+          albumId: artwork.cacheId,
+          artworkUrl: artwork.url,
+          width: 48,
+          height: 48,
+          borderRadius: BorderRadius.circular(4),
+          fallback: Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: theme.primaryColor.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(4),
             ),
-          if (widget.isDownloaded)
-            Positioned(
-              bottom: 0,
-              right: 0,
-              child: Container(
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: Colors.green[600],
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.download_done,
-                  size: 10,
-                  color: Colors.white,
-                ),
-              ),
-            )
-          else if (widget.isCached)
-            Positioned(
-              bottom: 0,
-              right: 0,
-              child: Container(
-                padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: Colors.grey[600],
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.cloud_done,
-                  size: 10,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAlbumArt(BuildContext context) {
-    final artwork = resolveSongArtwork(
-        songId: widget.song.id, albumId: widget.song.albumId);
-
-    return CachedArtwork(
-      albumId: artwork.cacheId,
-      artworkUrl: artwork.url,
-      width: 48,
-      height: 48,
-      borderRadius: BorderRadius.circular(4),
-      fallback: _buildPlaceholder(context),
-      fallbackIcon: Icons.music_note,
-      fallbackIconSize: 24,
-      sizeHint: ArtworkSizeHint.thumbnail,
-    );
-  }
-
-  Widget _buildPlaceholder(BuildContext context) {
-    return Container(
-      width: 48,
-      height: 48,
-      decoration: BoxDecoration(
-        color: Theme.of(context).primaryColor.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Icon(
-        Icons.music_note,
-        color: Theme.of(context).primaryColor,
-      ),
+            child: Icon(Icons.music_note, color: theme.primaryColor),
+          ),
+          fallbackIcon: Icons.music_note,
+          fallbackIconSize: 24,
+          sizeHint: ArtworkSizeHint.thumbnail,
+        ),
+        if (widget.isInRecentSearch)
+          _badge(top: 0, bg: scheme.primaryContainer, fg: scheme.onPrimaryContainer, icon: Icons.history_rounded),
+        if (widget.isDownloaded)
+          _badge(bottom: 0, bg: Colors.green[600], fg: Colors.white, icon: Icons.download_done)
+        else if (widget.isCached)
+          _badge(bottom: 0, bg: Colors.grey[600], fg: Colors.white, icon: Icons.cloud_done),
+      ]),
     );
   }
 }

@@ -1,46 +1,45 @@
 part of 'playlist_service.dart';
 
+typedef _PlaylistSongMetadata = ({
+  Map<String, String> songAlbumIds,
+  Map<String, String> songTitles,
+  Map<String, String> songArtists,
+  Map<String, int> songDurations,
+});
+
 extension _PlaylistServiceMetadataImpl on PlaylistService {
   Future<_PlaylistSongMetadata> _buildPlaylistSongMetadata(
     List<String> songIds, {
     required List<SongModel> allSongs,
-  }) async {
-    final canonicalSongsById = await _buildCanonicalSongIndex(allSongs);
-    return _buildPlaylistSongMetadataFromIndex(songIds, canonicalSongsById);
-  }
+  }) async =>
+      _buildPlaylistSongMetadataFromIndex(
+        songIds,
+        await _buildCanonicalSongIndex(allSongs),
+      );
 
   Future<Map<String, SongModel>> _buildCanonicalSongIndex(
     List<SongModel> allSongs,
   ) async {
     final songsById = <String, SongModel>{};
 
-    void mergeSong(SongModel song) {
+    void merge(SongModel song) {
       final existing = songsById[song.id];
-      if (existing == null) {
-        songsById[song.id] = song;
-        return;
-      }
-
-      final existingScore = _songMetadataScore(existing);
-      final candidateScore = _songMetadataScore(song);
-      if (candidateScore >= existingScore) {
+      if (existing == null ||
+          _songMetadataScore(song) >= _songMetadataScore(existing)) {
         songsById[song.id] = song;
       }
     }
 
     for (final song in allSongs) {
-      mergeSong(song);
+      merge(song);
     }
-
     try {
-      final repositorySongs = await _loadCanonicalLibrarySongs();
-      for (final song in repositorySongs) {
-        mergeSong(song);
+      for (final song in await _loadCanonicalLibrarySongs()) {
+        merge(song);
       }
-    } catch (error) {
-      print('[PlaylistService] Error loading canonical library songs: $error');
+    } catch (e) {
+      debugPrint('[PlaylistService] Error loading canonical library songs: $e');
     }
-
     return songsById;
   }
 
@@ -48,10 +47,9 @@ extension _PlaylistServiceMetadataImpl on PlaylistService {
     try {
       return await _libraryRepository.getSongs();
     } catch (error) {
-      if (!_isClosedDatabaseError(error)) {
+      if (!error.toString().contains('database has already been closed')) {
         rethrow;
       }
-
       _libraryRepository = LibraryRepository();
       return _libraryRepository.getSongs();
     }
@@ -61,123 +59,55 @@ extension _PlaylistServiceMetadataImpl on PlaylistService {
     List<String> songIds,
     Map<String, SongModel> songsById,
   ) {
-    final songAlbumIds = <String, String>{};
-    final songTitles = <String, String>{};
-    final songArtists = <String, String>{};
-    final songDurations = <String, int>{};
+    final albumIds = <String, String>{};
+    final titles = <String, String>{};
+    final artists = <String, String>{};
+    final durations = <String, int>{};
 
-    for (final songId in songIds) {
-      final song = songsById[songId];
-      if (song == null) {
-        continue;
-      }
-      if (song.albumId != null) {
-        songAlbumIds[songId] = song.albumId!;
-      }
-      songTitles[songId] = song.title;
-      songArtists[songId] = song.artist;
-      songDurations[songId] = song.duration;
+    for (final id in songIds) {
+      final song = songsById[id];
+      if (song == null) continue;
+      if (song.albumId != null) albumIds[id] = song.albumId!;
+      titles[id] = song.title;
+      artists[id] = song.artist;
+      durations[id] = song.duration;
     }
-
-    return _PlaylistSongMetadata(
-      songAlbumIds: songAlbumIds,
-      songTitles: songTitles,
-      songArtists: songArtists,
-      songDurations: songDurations,
+    return (
+      songAlbumIds: albumIds,
+      songTitles: titles,
+      songArtists: artists,
+      songDurations: durations,
     );
   }
 
-  int _songMetadataScore(SongModel song) {
-    var score = 0;
-    if (song.duration > 0) score += 4;
-    if (song.albumId != null && song.albumId!.isNotEmpty) score += 2;
-    if (song.title.isNotEmpty && song.title != 'Unknown Song') score += 1;
-    if (song.artist.isNotEmpty && song.artist != 'Unknown Artist') score += 1;
-    return score;
-  }
-
-  bool _isClosedDatabaseError(Object error) {
-    return error.toString().contains('database has already been closed');
-  }
-
-  Future<int> _rehydrateSongMetadataFromLibraryImpl(
-    List<SongModel> librarySongs,
-  ) async {
-    return _rehydrateSongMetadataFromLibrary(librarySongs);
-  }
+  int _songMetadataScore(SongModel s) =>
+      (s.duration > 0 ? 4 : 0) +
+      ((s.albumId != null && s.albumId!.isNotEmpty) ? 2 : 0) +
+      ((s.title.isNotEmpty && s.title != 'Unknown Song') ? 1 : 0) +
+      ((s.artist.isNotEmpty && s.artist != 'Unknown Artist') ? 1 : 0);
 
   Future<int> _remapPlaylistSongIdsImpl(List<SongModel> librarySongs) async {
     if (!_isLoaded) await loadPlaylists();
     if (_playlists.isEmpty || librarySongs.isEmpty) return 0;
 
-    final remappingService = SongIdRemappingService();
-    final remapped = remappingService.remapPlaylists(_playlists, librarySongs);
-
+    final remapped =
+        SongIdRemappingService().remapPlaylists(_playlists, librarySongs);
     var changedCount = 0;
-    for (var index = 0; index < _playlists.length; index++) {
-      if (!identical(_playlists[index], remapped[index])) {
-        changedCount++;
-      }
+    for (var i = 0; i < _playlists.length; i++) {
+      if (!identical(_playlists[i], remapped[i])) changedCount++;
     }
-
     if (changedCount > 0) {
       _playlists = remapped;
       await _savePlaylists();
       _notifyListeners();
-      print(
-        '[PlaylistService] Remapped stale song IDs in $changedCount playlists',
-      );
     }
-
     return changedCount;
   }
 
-  /// Ids in [playlist] that resolve nowhere: not in the library and not
-  /// downloaded. Downloaded copies stay playable even when the server no
-  /// longer has the song, so they are never treated as removable.
-  List<String> _unavailableSongIds(
-    PlaylistModel playlist,
-    Set<String> libraryIds,
-    Set<String> downloadedSongIds,
-  ) {
-    return playlist.songIds
-        .where((id) =>
-            !libraryIds.contains(id) && !downloadedSongIds.contains(id))
-        .toList(growable: false);
-  }
-
-  Future<UnavailableSongCleanupReport> _previewUnavailableSongCleanupImpl({
+  Future<UnavailableSongCleanupReport> _cleanupUnavailableSongsImpl({
     required List<SongModel> librarySongs,
     required Set<String> downloadedSongIds,
-  }) async {
-    if (!_isLoaded) await loadPlaylists();
-    if (librarySongs.isEmpty) {
-      return const UnavailableSongCleanupReport(playlistCount: 0, songCount: 0);
-    }
-
-    // Heal what can heal first: entries whose id churned but whose metadata
-    // still matches a library song must not be counted as unavailable.
-    await _remapPlaylistSongIdsImpl(librarySongs);
-
-    final libraryIds = {for (final song in librarySongs) song.id};
-    var playlistCount = 0;
-    var songCount = 0;
-    for (final playlist in _playlists) {
-      final removable =
-          _unavailableSongIds(playlist, libraryIds, downloadedSongIds);
-      if (removable.isEmpty) continue;
-      playlistCount++;
-      songCount += removable.length;
-    }
-    return UnavailableSongCleanupReport(
-      playlistCount: playlistCount,
-      songCount: songCount,
-    );
-  }
-
-  Future<UnavailableSongCleanupReport> _removeUnavailableSongsImpl({
-    required List<SongModel> librarySongs,
-    required Set<String> downloadedSongIds,
+    required bool apply,
   }) async {
     if (!_isLoaded) await loadPlaylists();
     if (librarySongs.isEmpty) {
@@ -186,78 +116,60 @@ extension _PlaylistServiceMetadataImpl on PlaylistService {
 
     await _remapPlaylistSongIdsImpl(librarySongs);
 
-    final libraryIds = {for (final song in librarySongs) song.id};
-    final changedPlaylistIds = <String>[];
+    final libraryIds = {for (final s in librarySongs) s.id};
+    final changedIds = <String>[];
     var songCount = 0;
 
-    for (var index = 0; index < _playlists.length; index++) {
-      final playlist = _playlists[index];
-      final removable =
-          _unavailableSongIds(playlist, libraryIds, downloadedSongIds)
-              .toSet();
+    for (var i = 0; i < _playlists.length; i++) {
+      final playlist = _playlists[i];
+      final removable = {
+        for (final id in playlist.songIds)
+          if (!libraryIds.contains(id) && !downloadedSongIds.contains(id)) id,
+      };
       if (removable.isEmpty) continue;
-
-      final updatedSongIds = playlist.songIds
-          .where((id) => !removable.contains(id))
-          .toList(growable: false);
-      _playlists[index] = playlist.copyWith(
-        songIds: updatedSongIds,
-        modifiedAt: DateTime.now(),
-      );
-      changedPlaylistIds.add(playlist.id);
+      if (apply) {
+        _playlists[i] = playlist.copyWith(
+          songIds: [
+            for (final id in playlist.songIds)
+              if (!removable.contains(id)) id,
+          ],
+          modifiedAt: DateTime.now(),
+        );
+      }
+      changedIds.add(playlist.id);
       songCount += removable.length;
     }
 
-    if (changedPlaylistIds.isEmpty) {
-      return const UnavailableSongCleanupReport(playlistCount: 0, songCount: 0);
+    if (apply && changedIds.isNotEmpty) {
+      await _savePlaylists();
+      _notifyListeners();
+      for (final id in changedIds) {
+        unawaited(_pushImportedPlaylistEditImpl(id));
+      }
     }
-
-    await _savePlaylists();
-    _notifyListeners();
-    for (final playlistId in changedPlaylistIds) {
-      unawaited(_pushImportedPlaylistEditImpl(playlistId));
-    }
-    print(
-      '[PlaylistService] Removed $songCount unavailable songs from '
-      '${changedPlaylistIds.length} playlists',
-    );
 
     return UnavailableSongCleanupReport(
-      playlistCount: changedPlaylistIds.length,
+      playlistCount: changedIds.length,
       songCount: songCount,
     );
   }
 
-  Future<int> _rehydrateSongMetadataFromLibrary(
-    List<SongModel> librarySongs, {
-    bool updateTitles = true,
-    bool updateArtists = true,
-    bool updateDurations = true,
-  }) async {
-    if (!_isLoaded) {
-      await loadPlaylists();
-    }
+  Future<int> _rehydrateSongMetadataFromLibraryImpl(
+    List<SongModel> librarySongs,
+  ) async {
+    if (!_isLoaded) await loadPlaylists();
+    if (librarySongs.isEmpty || _playlists.isEmpty) return 0;
 
-    final songsById = <String, SongModel>{};
-    for (final song in librarySongs) {
-      songsById[song.id] = song;
-    }
-
-    if (songsById.isEmpty || _playlists.isEmpty) {
-      return 0;
-    }
-
+    final songsById = {for (final s in librarySongs) s.id: s};
     var updatedCount = 0;
     final updatedPlaylists = <PlaylistModel>[];
 
     for (final playlist in _playlists) {
       var changed = false;
-      final updatedSongAlbumIds =
-          Map<String, String>.from(playlist.songAlbumIds);
-      final updatedSongTitles = Map<String, String>.from(playlist.songTitles);
-      final updatedSongArtists = Map<String, String>.from(playlist.songArtists);
-      final updatedSongDurations =
-          Map<String, int>.from(playlist.songDurations);
+      final albumIds = Map<String, String>.from(playlist.songAlbumIds);
+      final titles = Map<String, String>.from(playlist.songTitles);
+      final artists = Map<String, String>.from(playlist.songArtists);
+      final durations = Map<String, int>.from(playlist.songDurations);
 
       for (final songId in playlist.songIds) {
         final song = songsById[songId];
@@ -265,34 +177,24 @@ extension _PlaylistServiceMetadataImpl on PlaylistService {
 
         final albumId = song.albumId;
         if (albumId != null && albumId.isNotEmpty) {
-          if (updatedSongAlbumIds[songId] != albumId) {
-            updatedSongAlbumIds[songId] = albumId;
+          if (albumIds[songId] != albumId) {
+            albumIds[songId] = albumId;
             changed = true;
           }
-        } else if (updatedSongAlbumIds.containsKey(songId)) {
-          // Remove stale album mappings so standalone songs use song artwork.
-          updatedSongAlbumIds.remove(songId);
+        } else if (albumIds.remove(songId) != null) {
           changed = true;
         }
 
-        if (updateTitles &&
-            song.title.isNotEmpty &&
-            updatedSongTitles[songId] != song.title) {
-          updatedSongTitles[songId] = song.title;
+        if (song.title.isNotEmpty && titles[songId] != song.title) {
+          titles[songId] = song.title;
           changed = true;
         }
-
-        if (updateArtists &&
-            song.artist.isNotEmpty &&
-            updatedSongArtists[songId] != song.artist) {
-          updatedSongArtists[songId] = song.artist;
+        if (song.artist.isNotEmpty && artists[songId] != song.artist) {
+          artists[songId] = song.artist;
           changed = true;
         }
-
-        if (updateDurations &&
-            song.duration > 0 &&
-            updatedSongDurations[songId] != song.duration) {
-          updatedSongDurations[songId] = song.duration;
+        if (song.duration > 0 && durations[songId] != song.duration) {
+          durations[songId] = song.duration;
           changed = true;
         }
       }
@@ -301,10 +203,10 @@ extension _PlaylistServiceMetadataImpl on PlaylistService {
         updatedCount++;
         updatedPlaylists.add(
           playlist.copyWith(
-            songAlbumIds: updatedSongAlbumIds,
-            songTitles: updatedSongTitles,
-            songArtists: updatedSongArtists,
-            songDurations: updatedSongDurations,
+            songAlbumIds: albumIds,
+            songTitles: titles,
+            songArtists: artists,
+            songDurations: durations,
             modifiedAt: DateTime.now(),
           ),
         );
@@ -318,21 +220,6 @@ extension _PlaylistServiceMetadataImpl on PlaylistService {
       await _savePlaylists();
       _notifyListeners();
     }
-
     return updatedCount;
   }
-}
-
-class _PlaylistSongMetadata {
-  const _PlaylistSongMetadata({
-    required this.songAlbumIds,
-    required this.songTitles,
-    required this.songArtists,
-    required this.songDurations,
-  });
-
-  final Map<String, String> songAlbumIds;
-  final Map<String, String> songTitles;
-  final Map<String, String> songArtists;
-  final Map<String, int> songDurations;
 }

@@ -37,49 +37,45 @@ class Song {
     this.isInstrumental = false,
   });
 
-  factory Song.fromJson(Map<String, dynamic> json) {
-    return Song(
-      id: json['id'] as String,
-      title: EncodingUtils.fixEncoding(json['title'] as String) ??
-          json['title'] as String,
-      artist: EncodingUtils.fixEncoding(json['artist'] as String) ??
-          json['artist'] as String,
-      album: EncodingUtils.fixEncoding(json['album'] as String?),
-      albumId: json['albumId'] as String?,
-      albumArtist: EncodingUtils.fixEncoding(json['albumArtist'] as String?),
-      trackNumber: json['trackNumber'] as int?,
-      discNumber: json['discNumber'] as int?,
-      year: json['year'] as int?,
-      genre: EncodingUtils.fixEncoding(json['genre'] as String?),
-      duration: Duration(seconds: json['duration'] as int),
-      filePath: json['filePath'] as String,
-      fileSize: json['fileSize'] as int,
-      modifiedTime: DateTime.parse(json['modifiedTime'] as String),
-      hasLyrics: json['hasLyrics'] as bool? ?? false,
-      isInstrumental: json['isInstrumental'] as bool? ?? false,
-    );
-  }
+  factory Song.fromJson(Map<String, dynamic> json) => Song(
+        id: json['id'] as String,
+        title: EncodingUtils.fixEncoding(json['title'] as String) ??
+            json['title'] as String,
+        artist: EncodingUtils.fixEncoding(json['artist'] as String) ??
+            json['artist'] as String,
+        album: EncodingUtils.fixEncoding(json['album'] as String?),
+        albumId: json['albumId'] as String?,
+        albumArtist: EncodingUtils.fixEncoding(json['albumArtist'] as String?),
+        trackNumber: json['trackNumber'] as int?,
+        discNumber: json['discNumber'] as int?,
+        year: json['year'] as int?,
+        genre: EncodingUtils.fixEncoding(json['genre'] as String?),
+        duration: Duration(seconds: json['duration'] as int),
+        filePath: json['filePath'] as String,
+        fileSize: json['fileSize'] as int,
+        modifiedTime: DateTime.parse(json['modifiedTime'] as String),
+        hasLyrics: json['hasLyrics'] as bool? ?? false,
+        isInstrumental: json['isInstrumental'] as bool? ?? false,
+      );
 
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'title': title,
-      'artist': artist,
-      'album': album,
-      'albumId': albumId,
-      'albumArtist': albumArtist,
-      'trackNumber': trackNumber,
-      'discNumber': discNumber,
-      'year': year,
-      'genre': genre,
-      'duration': duration.inSeconds,
-      'filePath': filePath,
-      'fileSize': fileSize,
-      'modifiedTime': modifiedTime.toIso8601String(),
-      'hasLyrics': hasLyrics,
-      'isInstrumental': isInstrumental,
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'artist': artist,
+        'album': album,
+        'albumId': albumId,
+        'albumArtist': albumArtist,
+        'trackNumber': trackNumber,
+        'discNumber': discNumber,
+        'year': year,
+        'genre': genre,
+        'duration': duration.inSeconds,
+        'filePath': filePath,
+        'fileSize': fileSize,
+        'modifiedTime': modifiedTime.toIso8601String(),
+        'hasLyrics': hasLyrics,
+        'isInstrumental': isInstrumental,
+      };
 
   Song copyWith({
     String? id,
@@ -98,33 +94,29 @@ class Song {
     DateTime? modifiedTime,
     bool? hasLyrics,
     bool? isInstrumental,
-  }) {
-    return Song(
-      id: id ?? this.id,
-      title: title ?? this.title,
-      artist: artist ?? this.artist,
-      album: album ?? this.album,
-      albumId: albumId ?? this.albumId,
-      albumArtist: albumArtist ?? this.albumArtist,
-      trackNumber: trackNumber ?? this.trackNumber,
-      discNumber: discNumber ?? this.discNumber,
-      year: year ?? this.year,
-      genre: genre ?? this.genre,
-      duration: duration ?? this.duration,
-      filePath: filePath ?? this.filePath,
-      fileSize: fileSize ?? this.fileSize,
-      modifiedTime: modifiedTime ?? this.modifiedTime,
-      hasLyrics: hasLyrics ?? this.hasLyrics,
-      isInstrumental: isInstrumental ?? this.isInstrumental,
-    );
-  }
+  }) =>
+      Song(
+        id: id ?? this.id,
+        title: title ?? this.title,
+        artist: artist ?? this.artist,
+        album: album ?? this.album,
+        albumId: albumId ?? this.albumId,
+        albumArtist: albumArtist ?? this.albumArtist,
+        trackNumber: trackNumber ?? this.trackNumber,
+        discNumber: discNumber ?? this.discNumber,
+        year: year ?? this.year,
+        genre: genre ?? this.genre,
+        duration: duration ?? this.duration,
+        filePath: filePath ?? this.filePath,
+        fileSize: fileSize ?? this.fileSize,
+        modifiedTime: modifiedTime ?? this.modifiedTime,
+        hasLyrics: hasLyrics ?? this.hasLyrics,
+        isInstrumental: isInstrumental ?? this.isInstrumental,
+      );
 
   @override
-  bool operator ==(Object other) {
-    if (identical(this, other)) return true;
-
-    return other is Song && other.id == id;
-  }
+  bool operator ==(Object other) =>
+      identical(this, other) || other is Song && other.id == id;
 
   @override
   int get hashCode => id.hashCode;

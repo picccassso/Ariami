@@ -4,32 +4,33 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/api_models.dart';
+import '../models/repeat_mode.dart' as playback_repeat;
 import '../models/song.dart';
 import '../services/api/connection_service.dart';
+import '../services/color_extraction_service.dart';
+import '../services/download/download_manager.dart';
 import '../services/playback_manager.dart';
 import '../services/playlist_service.dart';
-import '../services/color_extraction_service.dart';
+import '../utils/artwork_url.dart';
 import '../utils/constants.dart';
-import '../models/repeat_mode.dart' as playback_repeat;
-import '../widgets/player/player_top_bar.dart';
-import '../widgets/player/player_artwork.dart';
-import '../services/download/download_manager.dart';
-import '../widgets/player/player_lyrics_view.dart';
-import '../widgets/player/player_info.dart';
-import '../widgets/player/player_seek_bar.dart';
-import '../widgets/player/player_secondary_controls.dart';
-import '../widgets/player/player_output_button.dart';
-import '../widgets/player/tablet_turntable_deck.dart';
-import '../widgets/common/artist_picker_sheet.dart';
 import '../widgets/common/ambient_backdrop.dart';
+import '../widgets/common/artist_picker_sheet.dart';
 import '../widgets/common/blurred_cover.dart';
 import '../widgets/common/cached_artwork.dart';
 import '../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../widgets/common/queue_action_confirmation.dart';
-import 'playlist/add_to_playlist_screen.dart';
-import 'queue_screen.dart';
+import '../widgets/player/player_artwork.dart';
+import '../widgets/player/player_info.dart';
+import '../widgets/player/player_lyrics_view.dart';
+import '../widgets/player/player_output_button.dart';
+import '../widgets/player/player_secondary_controls.dart';
+import '../widgets/player/player_seek_bar.dart';
+import '../widgets/player/player_top_bar.dart';
+import '../widgets/player/tablet_turntable_deck.dart';
 import 'main/album_page_opener.dart';
 import 'main/artist_page_opener.dart';
+import 'playlist/add_to_playlist_screen.dart';
+import 'queue_screen.dart';
 
 class FullPlayerScreen extends StatefulWidget {
   const FullPlayerScreen({super.key});
@@ -39,755 +40,207 @@ class FullPlayerScreen extends StatefulWidget {
 }
 
 class _FullPlayerScreenState extends State<FullPlayerScreen> {
-  final PlaybackManager _playbackManager = PlaybackManager();
-  final PlaylistService _playlistService = PlaylistService();
-  final ColorExtractionService _colorService = ColorExtractionService();
-  final ConnectionService _connectionService = ConnectionService();
-  final PlayerArtworkController _artworkController = PlayerArtworkController();
+  final _playback = PlaybackManager();
+  final _playlists = PlaylistService();
+  final _colors = ColorExtractionService();
+  final _artworkController = PlayerArtworkController();
 
-  /// Optimistic queue index while rapid skip taps are in flight.
   int? _pendingSkipIndex;
-  int? _lastKnownQueueLength;
+  int? _lastQueueLength;
   bool _lyricsActive = false;
 
-  bool get _currentHasLyrics {
-    final song = _playbackManager.currentSong;
-    return song != null &&
-        (song.hasLyrics || DownloadManager().hasDownloadedLyrics(song.id));
-  }
-
-  bool get _isLyricsVisible => _lyricsActive && _currentHasLyrics;
-
-  void _toggleLyrics() {
-    setState(() {
-      _lyricsActive = !_lyricsActive;
-    });
-  }
+  Song? get _song => _playback.currentSong;
+  bool get _hasLyrics => _song != null && (_song!.hasLyrics || DownloadManager().hasDownloadedLyrics(_song!.id));
+  bool get _isLyricsVisible => _lyricsActive && _hasLyrics;
+  bool get _isFavorite => _song != null && _playlists.isLikedSong(_song!.id);
 
   @override
   void initState() {
     super.initState();
     dismissQueueActionConfirmation();
     MiniPlayerVisibility.pushFullPlayer();
-    _playbackManager.addListener(_onPlaybackStateChanged);
-    _playlistService.loadPlaylists();
-    _playlistService.addListener(_onPlaylistsChanged);
-    _colorService.addListener(_onColorsChanged);
-    if (_playbackManager.currentSong != null) {
-      _colorService.extractColorsForSong(_playbackManager.currentSong);
-    }
+    _playback.addListener(_onPlaybackChanged);
+    _playlists.loadPlaylists();
+    _playlists.addListener(_refresh);
+    _colors.addListener(_refresh);
+    if (_song != null) _colors.extractColorsForSong(_song);
   }
 
   @override
   void dispose() {
     dismissQueueActionConfirmation();
-    _playbackManager.removeListener(_onPlaybackStateChanged);
-    _playlistService.removeListener(_onPlaylistsChanged);
-    _colorService.removeListener(_onColorsChanged);
+    _playback.removeListener(_onPlaybackChanged);
+    _playlists.removeListener(_refresh);
+    _colors.removeListener(_refresh);
     MiniPlayerVisibility.popFullPlayer();
     super.dispose();
   }
 
-  void _onColorsChanged() {
+  void _refresh() => setState(() {});
+
+  void _onPlaybackChanged() {
+    _resetPendingSkipIfQueueChanged();
+    if (_pendingSkipIndex == _playback.queue.currentIndex) _pendingSkipIndex = null;
     setState(() {});
   }
 
-  void _onPlaybackStateChanged() {
-    _resetPendingSkipOnQueueChange();
-    _clearPendingSkipIfCaughtUp();
-    setState(() {});
-  }
-
-  int get _effectiveSkipIndex =>
-      _pendingSkipIndex ?? _playbackManager.queue.currentIndex;
-
-  void _resetPendingSkipOnQueueChange() {
-    final length = _playbackManager.queue.length;
-    if (_lastKnownQueueLength != length) {
+  void _resetPendingSkipIfQueueChanged() {
+    final len = _playback.queue.length;
+    if (_lastQueueLength != len) {
       _pendingSkipIndex = null;
-      _lastKnownQueueLength = length;
+      _lastQueueLength = len;
     }
   }
 
-  void _clearPendingSkipIfCaughtUp() {
-    final currentIndex = _playbackManager.queue.currentIndex;
-    if (_pendingSkipIndex == null || _pendingSkipIndex == currentIndex) {
-      _pendingSkipIndex = null;
-    }
-  }
-
-  int? _computeNextSkipTarget() {
-    final queueLength = _playbackManager.queue.length;
-    if (queueLength == 0) {
-      return null;
-    }
-
-    final fromIndex = _effectiveSkipIndex;
-    if (fromIndex < queueLength - 1) {
-      return fromIndex + 1;
-    }
-
-    if (_playbackManager.repeatMode == playback_repeat.RepeatMode.all &&
-        queueLength > 1) {
-      return 0;
-    }
-
+  int? _computeSkipTarget(int delta) {
+    final len = _playback.queue.length;
+    if (len == 0) return null;
+    final next = (_pendingSkipIndex ?? _playback.queue.currentIndex) + delta;
+    if (next >= 0 && next < len) return next;
+    if (_playback.repeatMode == playback_repeat.RepeatMode.all && len > 1) return delta > 0 ? 0 : len - 1;
     return null;
   }
 
-  int? _computePreviousSkipTarget() {
-    final queueLength = _playbackManager.queue.length;
-    if (queueLength == 0) {
-      return null;
+  void _skip(int delta) {
+    _resetPendingSkipIfQueueChanged();
+    if (delta < 0 && _playback.position.inSeconds > 3) {
+      _pendingSkipIndex = null;
+      unawaited(_playback.seek(Duration.zero));
+      return;
     }
-
-    final fromIndex = _effectiveSkipIndex;
-    if (fromIndex > 0) {
-      return fromIndex - 1;
+    final target = _computeSkipTarget(delta);
+    if (target == null) {
+      _pendingSkipIndex = null;
+      unawaited(delta > 0 ? _playback.skipNext() : _playback.skipPrevious());
+      return;
     }
-
-    if (_playbackManager.repeatMode == playback_repeat.RepeatMode.all &&
-        queueLength > 1) {
-      return queueLength - 1;
-    }
-
-    return null;
-  }
-
-  void _performSkipToIndex(int targetIndex) {
-    _pendingSkipIndex = targetIndex;
-    // Like a swipe: the artwork animates first and the carousel's scroll-end
-    // triggers the skip, so playback work doesn't land mid-animation.
-    unawaited(_artworkController.animateToIndex(targetIndex).then((animated) {
-      if (!animated && mounted) {
-        unawaited(_playbackManager.skipToQueueItem(targetIndex));
-      }
+    _pendingSkipIndex = target;
+    unawaited(_artworkController.animateToIndex(target).then((animated) {
+      if (!animated && mounted) unawaited(_playback.skipToQueueItem(target));
     }));
   }
 
-  void _onPlaylistsChanged() {
-    setState(() {});
-  }
-
-  bool get _isFavorite {
-    final currentSong = _playbackManager.currentSong;
-    if (currentSong == null) return false;
-    return _playlistService.isLikedSong(currentSong.id);
-  }
-
-  void _openQueue() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (context) => ListenableBuilder(
-          listenable: _playbackManager,
-          builder: (context, _) => QueueScreen(
-            queue: _playbackManager.queue,
-            onReorder: (oldIndex, newIndex) {
-              _playbackManager.reorderQueueFromDisplayOrder(oldIndex, newIndex);
-            },
-            onTap: _playbackManager.skipToQueueItem,
-            onRemove: _playbackManager.removeQueueItem,
-            onUndoRemove: _playbackManager.undoRemoveQueueItem,
-            onClear: _playbackManager.clearQueue,
+  void _openQueue() => Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ListenableBuilder(
+            listenable: _playback,
+            builder: (_, __) => QueueScreen(
+              queue: _playback.queue,
+              onReorder: _playback.reorderQueueFromDisplayOrder,
+              onTap: _playback.skipToQueueItem,
+              onRemove: _playback.removeQueueItem,
+              onUndoRemove: _playback.undoRemoveQueueItem,
+              onClear: _playback.clearQueue,
+            ),
           ),
         ),
-      ),
-    );
-  }
+      );
 
-  void _addCurrentSongToQueue() {
-    final song = _playbackManager.currentSong;
-    if (song == null) return;
-
-    final index = _playbackManager.addToQueue(song);
-    _showQueueAdditionToast('Added to end of queue', index);
-  }
-
-  void _playCurrentSongNext() {
-    final song = _playbackManager.currentSong;
-    if (song == null) return;
-
-    final index = _playbackManager.playNext(song);
-    _showQueueAdditionToast('Playing next', index);
-  }
-
-  void _showQueueAdditionToast(String message, int firstIndex) {
+  void _enqueue({required bool playNext}) {
+    final s = _song;
+    if (s == null) return;
     showQueueAdditionToast(
       context,
-      message: message,
-      firstIndex: firstIndex,
+      message: playNext ? 'Playing next' : 'Added to end of queue',
+      firstIndex: playNext ? _playback.playNext(s) : _playback.addToQueue(s),
       secondaryActionLabel: 'Open',
       onSecondaryAction: _openQueue,
     );
   }
 
-  void _skipNextWithArtworkAnimation() {
-    _resetPendingSkipOnQueueChange();
-
-    final targetIndex = _computeNextSkipTarget();
-    if (targetIndex != null) {
-      _performSkipToIndex(targetIndex);
-      return;
-    }
-
-    _pendingSkipIndex = null;
-    unawaited(_playbackManager.skipNext());
+  Future<void> _toggleFavorite() async {
+    final s = _song;
+    if (s == null) return;
+    await _playlists.toggleLikedSong(s.id, s.albumId, title: s.title, artist: s.artist, duration: s.duration.inSeconds);
   }
 
-  void _skipPreviousWithArtworkAnimation() {
-    _resetPendingSkipOnQueueChange();
+  void _openAddToPlaylist() {
+    final s = _song;
+    if (s == null) return;
+    AddToPlaylistScreen.showForSong(context, s.id, albumId: s.albumId, title: s.title, artist: s.artist, duration: s.duration.inSeconds);
+  }
 
-    if (_playbackManager.position.inSeconds > 3) {
-      _pendingSkipIndex = null;
-      unawaited(_playbackManager.seek(Duration.zero));
-      return;
+  bool _hasAlbum(Song s) =>
+      (s.albumId?.isNotEmpty ?? false) ||
+      (s.album != null && s.album!.trim().isNotEmpty && s.album!.trim() != 'Unknown Album');
+
+  Future<void> _openAlbumPage() async {
+    final s = _song;
+    if (s == null || !_hasAlbum(s)) return;
+    final album = await _resolveAlbum(s);
+    if (album == null || !mounted) return;
+    Navigator.pop(context);
+    AlbumPageOpener().open(album);
+  }
+
+  Future<AlbumModel?> _resolveAlbum(Song s) async {
+    final facade = ConnectionService().libraryReadFacade;
+    if (s.albumId?.isNotEmpty == true) {
+      return await facade.getAlbumById(s.albumId!) ??
+          AlbumModel(id: s.albumId!, title: s.album ?? 'Unknown Album', artist: s.albumArtist ?? s.artist, songCount: 0, duration: 0);
     }
-
-    final targetIndex = _computePreviousSkipTarget();
-    if (targetIndex != null) {
-      _performSkipToIndex(targetIndex);
-      return;
+    final name = s.album?.trim().toLowerCase();
+    if (name == null || name.isEmpty || name == 'unknown album') return null;
+    final albumArtist = s.albumArtist?.toLowerCase(), songArtist = s.artist.toLowerCase();
+    AlbumModel? fallback;
+    for (final a in await facade.getAlbums()) {
+      if (a.title.toLowerCase() != name) continue;
+      final candidate = a.artist.toLowerCase();
+      if (candidate == albumArtist || candidate == songArtist) return a;
+      fallback ??= a;
     }
+    return fallback;
+  }
 
-    _pendingSkipIndex = null;
-    unawaited(_playbackManager.skipPrevious());
+  Future<void> _openArtistPage() async {
+    final s = _song;
+    if (s == null) return;
+    final api = ConnectionService().apiClient;
+    final selected = await openArtistOrPicker(
+      context,
+      artistName: s.artist,
+      songTitle: s.title,
+      fallbackArtworkUrl: api != null ? '${api.baseUrl}/song-artwork/${s.id}' : null,
+      fallbackAlbumId: s.albumId?.isNotEmpty == true ? s.albumId : 'song_${s.id}',
+    );
+    if (selected == null || !mounted) return;
+    Navigator.pop(context);
+    ArtistPageOpener().open(selected);
   }
 
   @override
   Widget build(BuildContext context) {
-    final colors = _colorService.currentColors;
-    final useDarkStatusIcons = colors.primary.computeLuminance() > 0.55;
-    final overlayStyle = (useDarkStatusIcons
+    final colors = _colors.currentColors;
+    final overlayStyle = (colors.primary.computeLuminance() > 0.55
             ? SystemUiOverlayStyle.dark
             : SystemUiOverlayStyle.light)
         .copyWith(statusBarColor: Colors.transparent);
 
     return Theme(
-      data: AppTheme.buildColorSourceTheme(
-        seedColor: colors.primary,
-        ambient: colors.ambientColors,
-      ),
+      data: AppTheme.buildColorSourceTheme(seedColor: colors.primary, ambient: colors.ambientColors),
       child: Builder(
-        builder: (themedContext) {
-          return AnnotatedRegion<SystemUiOverlayStyle>(
-            value: overlayStyle,
-            child: Scaffold(
-              backgroundColor: Colors.transparent,
-              body: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _BlurredArtworkBackdrop(song: _playbackManager.currentSong),
-                  _playbackManager.currentSong == null
-                      ? _buildEmptyState(themedContext)
-                      : _buildPlayer(themedContext),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildEmptyState(BuildContext themedContext) {
-    return SafeArea(
-      child: Column(
-        children: [
-          PlayerTopBar(
-            onMinimize: () => Navigator.pop(context),
-            onOpenQueue: _openQueue,
-          ),
-          Expanded(
-            child: Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    LucideIcons.music,
-                    size: 100,
-                    color: Theme.of(themedContext).colorScheme.outline,
-                  ),
-                  const SizedBox(height: 24),
-                  Text(
-                    'No song playing',
-                    style: Theme.of(themedContext)
-                        .textTheme
-                        .headlineSmall
-                        ?.copyWith(
-                          color: Theme.of(themedContext).colorScheme.outline,
-                        ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPlayer(BuildContext themedContext) {
-    return GestureDetector(
-      onVerticalDragEnd: (details) {
-        if (details.primaryVelocity! > 0) {
-          Navigator.pop(context);
-        }
-      },
-      child: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            if (constraints.maxWidth > constraints.maxHeight) {
-              return _buildTabletDeck();
-            }
-            final isCompactPortrait = constraints.maxHeight < 680 ||
-                (constraints.maxHeight < 820 &&
-                    constraints.maxWidth / constraints.maxHeight >= 0.65);
-            return isCompactPortrait
-                ? _buildCompactPortraitPlayer(themedContext)
-                : _buildPortraitPlayer(themedContext);
-          },
-        ),
-      ),
-    );
-  }
-
-  /// Artwork, crossfading to the lyrics view while lyrics are shown. The
-  /// lyrics view is only mounted while visible, so it never fetches lyrics or
-  /// follows playback position behind the artwork.
-  Widget _buildArtworkOrLyrics() {
-    final song = _playbackManager.currentSong;
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 300),
-      layoutBuilder: (current, previous) => Stack(
-        fit: StackFit.expand,
-        children: [...previous, if (current != null) current],
-      ),
-      child: _isLyricsVisible && song != null
-          ? PlayerLyricsView(key: const ValueKey('lyrics'), song: song)
-          : KeyedSubtree(
-              key: const ValueKey('artwork'),
-              child: _buildArtwork(),
-            ),
-    );
-  }
-
-  Widget _buildCompactPortraitPlayer(BuildContext themedContext) {
-    return Column(
-      children: [
-        PlayerCompactTopBar(
-          playbackManager: _playbackManager,
-          onMinimize: () => Navigator.pop(context),
-          onOpenQueue: _openQueue,
-          onAddToPlaylist: _openAddToPlaylist,
-          onPlayNext: _playCurrentSongNext,
-          onAddToQueue: _addCurrentSongToQueue,
-          isLyricsVisible: _isLyricsVisible,
-          hasLyrics: _currentHasLyrics,
-          onToggleLyrics: _toggleLyrics,
-        ),
-        const SizedBox(height: 8),
-        Expanded(child: _buildArtworkOrLyrics()),
-        const SizedBox(height: 12),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildPlayerInfo(compact: true),
-              const SizedBox(height: 8),
-              _buildSeekBar(),
-              const SizedBox(height: 8),
-              _buildMainControls(themedContext, compact: true),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-      ],
-    );
-  }
-
-  Widget _buildPortraitPlayer(BuildContext themedContext) {
-    return Column(
-      children: [
-        PlayerTopBar(
-          onMinimize: () => Navigator.pop(context),
-          onOpenQueue: _openQueue,
-        ),
-        const SizedBox(height: 16),
-        Expanded(
-          flex: 4,
-          child: _buildArtworkOrLyrics(),
-        ),
-        const SizedBox(height: 24),
-        // Cap the controls block so it doesn't stretch edge-to-edge on
-        // portrait tablets.
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 500),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildPlayerInfo(),
-              const SizedBox(height: 24),
-              _buildSeekBar(),
-              const SizedBox(height: 24),
-              _buildMainControls(themedContext),
-              const SizedBox(height: 16),
-              _buildSecondaryControls(),
-            ],
-          ),
-        ),
-        const SizedBox(height: 24),
-      ],
-    );
-  }
-
-  Widget _buildArtwork() {
-    final outputId = _playbackManager.volumeOutputId;
-    return PlayerArtwork(
-      controller: _artworkController,
-      queue: _playbackManager.queue,
-      currentIndex: _playbackManager.queue.currentIndex,
-      repeatMode: _playbackManager.repeatMode,
-      volumeOutputId: outputId,
-      volume: _playbackManager.outputVolume,
-      volumeLabel: _playbackManager.outputVolumeLabel,
-      onVolumeChanged: outputId == null
-          ? null
-          : (value) =>
-              _playbackManager.setOutputVolume(value, outputId: outputId),
-      onVolumeChangeEnd: outputId == null
-          ? null
-          : () => _playbackManager.flushOutputVolume(outputId: outputId),
-      onPageChanged: (index) {
-        _pendingSkipIndex = null;
-        _playbackManager.skipToQueueItem(index);
-      },
-    );
-  }
-
-  Widget _buildTabletDeck() {
-    final song = _playbackManager.currentSong!;
-    return TabletTurntableDeck(
-      playbackManager: _playbackManager,
-      song: song,
-      isFavorite: _isFavorite,
-      hasLyrics: _currentHasLyrics,
-      onMinimize: () => Navigator.pop(context),
-      onToggleFavorite: _toggleFavorite,
-      onAddToPlaylist: _openAddToPlaylist,
-      onSkipPrevious: () => unawaited(_playbackManager.skipPrevious()),
-      onSkipNext: () => unawaited(_playbackManager.skipNext()),
-      onAlbumTap: _hasAlbum(song) ? _openAlbumPage : null,
-      onArtistTap: _openArtistPage,
-    );
-  }
-
-  Future<void> _toggleFavorite() async {
-    final currentSong = _playbackManager.currentSong;
-    if (currentSong == null) return;
-    await _playlistService.toggleLikedSong(
-      currentSong.id,
-      currentSong.albumId,
-      title: currentSong.title,
-      artist: currentSong.artist,
-      duration: currentSong.duration.inSeconds,
-    );
-  }
-
-  void _openAddToPlaylist() {
-    final song = _playbackManager.currentSong;
-    if (song == null) return;
-    AddToPlaylistScreen.showForSong(
-      context,
-      song.id,
-      albumId: song.albumId,
-      title: song.title,
-      artist: song.artist,
-      duration: song.duration.inSeconds,
-    );
-  }
-
-  Widget _buildPlayerInfo({bool compact = false}) {
-    final song = _playbackManager.currentSong!;
-    return PlayerInfo(
-      song: song,
-      isFavorite: _isFavorite,
-      onAlbumTap: _hasAlbum(song) ? _openAlbumPage : null,
-      onArtistTap: _openArtistPage,
-      onToggleFavorite: _toggleFavorite,
-      compact: compact,
-    );
-  }
-
-  bool _hasAlbum(Song song) {
-    final albumId = song.albumId;
-    if (albumId != null && albumId.isNotEmpty) return true;
-    final album = song.album;
-    if (album != null &&
-        album.trim().isNotEmpty &&
-        album.trim() != 'Unknown Album') {
-      return true;
-    }
-    return false;
-  }
-
-  /// Closes the full player and opens the album's page in the active tab.
-  /// Leaving this full-screen route up would hide the page underneath it.
-  Future<void> _openAlbumPage() async {
-    final song = _playbackManager.currentSong;
-    if (song == null || !_hasAlbum(song)) return;
-
-    final album = await _resolveAlbum(song);
-    if (album == null) return;
-    if (!mounted) return;
-
-    Navigator.of(context).pop();
-    AlbumPageOpener().open(album);
-  }
-
-  Future<AlbumModel?> _resolveAlbum(Song song) async {
-    final albumId = song.albumId;
-    if (albumId != null && albumId.isNotEmpty) {
-      final fetched =
-          await _connectionService.libraryReadFacade.getAlbumById(albumId);
-      if (fetched != null) return fetched;
-      return AlbumModel(
-        id: albumId,
-        title: song.album ?? 'Unknown Album',
-        artist: song.albumArtist ?? song.artist,
-        songCount: 0,
-        duration: 0,
-      );
-    }
-
-    final albumName = song.album?.trim();
-    if (albumName != null &&
-        albumName.isNotEmpty &&
-        albumName != 'Unknown Album') {
-      final albums = await _connectionService.libraryReadFacade.getAlbums();
-      for (final a in albums) {
-        if (a.title.toLowerCase() == albumName.toLowerCase()) {
-          if (song.albumArtist != null &&
-              a.artist.toLowerCase() == song.albumArtist!.toLowerCase()) {
-            return a;
-          }
-          if (a.artist.toLowerCase() == song.artist.toLowerCase()) {
-            return a;
-          }
-        }
-      }
-      final matches = albums
-          .where((a) => a.title.toLowerCase() == albumName.toLowerCase())
-          .toList();
-      if (matches.isNotEmpty) {
-        return matches.first;
-      }
-    }
-    return null;
-  }
-
-  /// Closes the full player and opens the artist's page in the active tab.
-  /// If the current song credits multiple collaborating artists, presents a
-  /// picker so the user can choose which artist's page to open.
-  Future<void> _openArtistPage() async {
-    final song = _playbackManager.currentSong;
-    if (song == null) return;
-
-    final apiClient = _connectionService.apiClient;
-    final fallbackArtworkUrl = apiClient != null
-        ? '${apiClient.baseUrl}/song-artwork/${song.id}'
-        : null;
-
-    final selectedArtist = await openArtistOrPicker(
-      context,
-      artistName: song.artist,
-      songTitle: song.title,
-      fallbackArtworkUrl: fallbackArtworkUrl,
-      fallbackAlbumId: song.albumId != null && song.albumId!.isNotEmpty
-          ? song.albumId
-          : 'song_${song.id}',
-    );
-    if (selectedArtist == null || !mounted) return;
-
-    Navigator.of(context).pop();
-    ArtistPageOpener().open(selectedArtist);
-  }
-
-  Widget _buildSeekBar() {
-    return ValueListenableBuilder<Duration>(
-      valueListenable: _playbackManager.positionNotifier,
-      builder: (context, _, __) => PlayerSeekBar(
-        position: _playbackManager.position,
-        duration: _playbackManager.duration ?? Duration.zero,
-        onSeek: _playbackManager.seek,
-      ),
-    );
-  }
-
-  Widget _buildSecondaryControls() {
-    return PlayerSecondaryControls(
-      outputButton: PlayerOutputButton(
-        playbackManager: _playbackManager,
-        showDeviceName: false,
-      ),
-      outputCaption: PlayerOutputCaption(playbackManager: _playbackManager),
-      onPlayNext: _playCurrentSongNext,
-      onAddToQueue: _addCurrentSongToQueue,
-      onOpenQueue: _openQueue,
-      isLyricsVisible: _isLyricsVisible,
-      hasLyrics: _currentHasLyrics,
-      onToggleLyrics: _toggleLyrics,
-      onAddToPlaylist: _openAddToPlaylist,
-    );
-  }
-
-  Widget _buildMainControls(
-    BuildContext themedContext, {
-    bool compact = false,
-  }) {
-    final playSize = compact ? 56.0 : 72.0;
-    final playIconSize = compact ? 30.0 : 42.0;
-    final skipIconSize = compact ? 32.0 : 48.0;
-    final sideIconSize = compact ? 22.0 : 28.0;
-    final loadingSize = compact ? 24.0 : 32.0;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          IconButton(
-            icon: const Icon(Icons.shuffle_rounded),
-            onPressed: _playbackManager.toggleShuffle,
-            tooltip: _playbackManager.isShuffleEnabled
-                ? 'Shuffle on'
-                : 'Shuffle off',
-            iconSize: sideIconSize,
-            color: _playbackManager.isShuffleEnabled
-                ? Theme.of(themedContext).colorScheme.primary
-                : Theme.of(themedContext)
-                    .colorScheme
-                    .onSurface
-                    .withValues(alpha: 0.9),
-          ),
-          IconButton(
-            icon: const Icon(LucideIcons.skipBack),
-            iconSize: skipIconSize,
-            onPressed: _playbackManager.hasPrevious
-                ? _skipPreviousWithArtworkAnimation
-                : null,
-            tooltip: 'Previous',
-          ),
-          Container(
-            width: playSize,
-            height: playSize,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: Theme.of(themedContext).colorScheme.primary,
-              boxShadow: [
-                BoxShadow(
-                  color: Theme.of(themedContext).colorScheme.primary.withValues(
-                        alpha: _playbackManager.isPlaying ? 0.55 : 0.2,
-                      ),
-                  blurRadius: _playbackManager.isPlaying ? 36 : 14,
-                  spreadRadius: _playbackManager.isPlaying ? 2 : 0,
-                  offset: const Offset(0, 8),
-                ),
+        builder: (themedCtx) => AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlayStyle,
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                _buildBackdrop(themedCtx),
+                _song == null ? _buildEmptyState(themedCtx) : _buildPlayer(themedCtx),
               ],
             ),
-            child: _playbackManager.isLoading
-                ? Center(
-                    child: SizedBox(
-                      width: loadingSize,
-                      height: loadingSize,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 3,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          Theme.of(themedContext).colorScheme.onPrimary,
-                        ),
-                      ),
-                    ),
-                  )
-                : IconButton(
-                    icon: Icon(
-                      _playbackManager.isPlaying
-                          ? LucideIcons.pause
-                          : LucideIcons.play,
-                      color: Theme.of(themedContext).colorScheme.onPrimary,
-                    ),
-                    iconSize: playIconSize,
-                    onPressed: _playbackManager.togglePlayPause,
-                    tooltip: _playbackManager.isPlaying ? 'Pause' : 'Play',
-                  ),
           ),
-          IconButton(
-            icon: const Icon(LucideIcons.skipForward),
-            iconSize: skipIconSize,
-            onPressed:
-                _playbackManager.hasNext ? _skipNextWithArtworkAnimation : null,
-            tooltip: 'Next',
-          ),
-          IconButton(
-            icon: Icon(_getRepeatIcon(_playbackManager.repeatMode)),
-            onPressed: _playbackManager.toggleRepeat,
-            tooltip: _getRepeatTooltip(_playbackManager.repeatMode),
-            iconSize: sideIconSize,
-            color:
-                _playbackManager.repeatMode != playback_repeat.RepeatMode.none
-                    ? Theme.of(themedContext).colorScheme.primary
-                    : Theme.of(themedContext)
-                        .colorScheme
-                        .onSurface
-                        .withValues(alpha: 0.9),
-          ),
-        ],
+        ),
       ),
     );
   }
 
-  IconData _getRepeatIcon(playback_repeat.RepeatMode mode) {
-    switch (mode) {
-      case playback_repeat.RepeatMode.none:
-        return Icons.repeat_rounded;
-      case playback_repeat.RepeatMode.all:
-        return Icons.repeat_rounded;
-      case playback_repeat.RepeatMode.one:
-        return Icons.repeat_one_rounded;
-    }
-  }
-
-  String _getRepeatTooltip(playback_repeat.RepeatMode mode) {
-    switch (mode) {
-      case playback_repeat.RepeatMode.none:
-        return 'Repeat off';
-      case playback_repeat.RepeatMode.all:
-        return 'Repeat all';
-      case playback_repeat.RepeatMode.one:
-        return 'Repeat one';
-    }
-  }
-}
-
-/// Blurred cover art layered over the ambient glow backdrop so the
-/// whole screen takes on the record's colours.
-class _BlurredArtworkBackdrop extends StatelessWidget {
-  const _BlurredArtworkBackdrop({required this.song});
-
-  final Song? song;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildBackdrop(BuildContext context) {
     final colors = context.colors;
-    final song = this.song;
-    final key = song?.albumId ?? song?.id;
-    final connectionService = ConnectionService();
-    final apiClient = connectionService.apiClient;
-    final artworkUrl = (song != null && apiClient != null)
-        ? (song.albumId != null && song.albumId!.isNotEmpty
-            ? '${apiClient.baseUrl}/artwork/${song.albumId}'
-            : '${apiClient.baseUrl}/song-artwork/${song.id}')
-        : null;
-
+    final s = _song;
+    final key = s?.albumId ?? s?.id;
+    final art = s == null ? null : resolveSongArtwork(songId: s.id, albumId: s.albumId?.isNotEmpty == true ? s.albumId : null);
     return PlayerBackdrop(
       layoutSeed: (key ?? '').hashCode,
       pulse: true,
@@ -796,18 +249,11 @@ class _BlurredArtworkBackdrop extends StatelessWidget {
         children: [
           AnimatedSwitcher(
             duration: const Duration(milliseconds: 900),
-            child: song == null
+            child: art == null
                 ? const SizedBox.shrink()
                 : SizedBox.expand(
                     key: ValueKey(key),
-                    child: CachedArtwork(
-                      albumId: song.albumId != null && song.albumId!.isNotEmpty
-                          ? song.albumId!
-                          : 'song_${song.id}',
-                      artworkUrl: artworkUrl,
-                      sizeHint: ArtworkSizeHint.thumbnail,
-                      imageBuilder: BlurredCover.new,
-                    ),
+                    child: CachedArtwork(albumId: art.cacheId, artworkUrl: art.url, sizeHint: ArtworkSizeHint.thumbnail, imageBuilder: BlurredCover.new),
                   ),
           ),
           DecoratedBox(
@@ -815,12 +261,224 @@ class _BlurredArtworkBackdrop extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [
-                  colors.base.withValues(alpha: 0.25),
-                  colors.base.withValues(alpha: 0.7),
+                colors: [colors.base.withValues(alpha: 0.25), colors.base.withValues(alpha: 0.7)],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState(BuildContext themedCtx) {
+    final outline = Theme.of(themedCtx).colorScheme.outline;
+    return SafeArea(
+      child: Column(
+        children: [
+          PlayerTopBar(onMinimize: () => Navigator.pop(context), onOpenQueue: _openQueue),
+          Expanded(
+            child: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(LucideIcons.music, size: 100, color: outline),
+                  const SizedBox(height: 24),
+                  Text('No song playing', style: Theme.of(themedCtx).textTheme.headlineSmall?.copyWith(color: outline)),
                 ],
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlayer(BuildContext themedCtx) => GestureDetector(
+        onVerticalDragEnd: (d) {
+          if ((d.primaryVelocity ?? 0) > 0) Navigator.pop(context);
+        },
+        child: SafeArea(
+          child: LayoutBuilder(
+            builder: (_, c) {
+              if (c.maxWidth > c.maxHeight) {
+                final s = _song!;
+                return TabletTurntableDeck(
+                  playbackManager: _playback,
+                  song: s,
+                  isFavorite: _isFavorite,
+                  hasLyrics: _hasLyrics,
+                  onMinimize: () => Navigator.pop(context),
+                  onToggleFavorite: _toggleFavorite,
+                  onAddToPlaylist: _openAddToPlaylist,
+                  onSkipPrevious: () => unawaited(_playback.skipPrevious()),
+                  onSkipNext: () => unawaited(_playback.skipNext()),
+                  onAlbumTap: _hasAlbum(s) ? _openAlbumPage : null,
+                  onArtistTap: _openArtistPage,
+                );
+              }
+              final compact = c.maxHeight < 680 || (c.maxHeight < 820 && c.maxWidth / c.maxHeight >= 0.65);
+              return _buildPortraitPlayer(themedCtx, compact: compact);
+            },
+          ),
+        ),
+      );
+
+  Widget _buildPortraitPlayer(BuildContext themedCtx, {required bool compact}) {
+    final s = _song!;
+    return Column(
+      children: [
+        if (compact)
+          PlayerCompactTopBar(
+            playbackManager: _playback,
+            onMinimize: () => Navigator.pop(context),
+            onOpenQueue: _openQueue,
+            onAddToPlaylist: _openAddToPlaylist,
+            onPlayNext: () => _enqueue(playNext: true),
+            onAddToQueue: () => _enqueue(playNext: false),
+            isLyricsVisible: _isLyricsVisible,
+            hasLyrics: _hasLyrics,
+            onToggleLyrics: () => setState(() => _lyricsActive = !_lyricsActive),
+          )
+        else
+          PlayerTopBar(onMinimize: () => Navigator.pop(context), onOpenQueue: _openQueue),
+        SizedBox(height: compact ? 8 : 16),
+        Expanded(flex: compact ? 1 : 4, child: _buildArtworkOrLyrics()),
+        SizedBox(height: compact ? 12 : 24),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: compact ? 460 : 500),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              PlayerInfo(
+                song: s,
+                isFavorite: _isFavorite,
+                onAlbumTap: _hasAlbum(s) ? _openAlbumPage : null,
+                onArtistTap: _openArtistPage,
+                onToggleFavorite: _toggleFavorite,
+                compact: compact,
+              ),
+              SizedBox(height: compact ? 8 : 24),
+              ValueListenableBuilder<Duration>(
+                valueListenable: _playback.positionNotifier,
+                builder: (_, __, ___) => PlayerSeekBar(
+                  position: _playback.position,
+                  duration: _playback.duration ?? Duration.zero,
+                  onSeek: _playback.seek,
+                ),
+              ),
+              SizedBox(height: compact ? 8 : 24),
+              _buildMainControls(themedCtx, compact: compact),
+              if (!compact) ...[
+                const SizedBox(height: 16),
+                PlayerSecondaryControls(
+                  outputButton: PlayerOutputButton(playbackManager: _playback, showDeviceName: false),
+                  outputCaption: PlayerOutputCaption(playbackManager: _playback),
+                  onPlayNext: () => _enqueue(playNext: true),
+                  onAddToQueue: () => _enqueue(playNext: false),
+                  onOpenQueue: _openQueue,
+                  isLyricsVisible: _isLyricsVisible,
+                  hasLyrics: _hasLyrics,
+                  onToggleLyrics: () => setState(() => _lyricsActive = !_lyricsActive),
+                  onAddToPlaylist: _openAddToPlaylist,
+                ),
+              ],
+            ],
+          ),
+        ),
+        SizedBox(height: compact ? 12 : 24),
+      ],
+    );
+  }
+
+  Widget _buildArtworkOrLyrics() {
+    final s = _song, outId = _playback.volumeOutputId;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 300),
+      layoutBuilder: (cur, prev) => Stack(fit: StackFit.expand, children: [...prev, if (cur != null) cur]),
+      child: _isLyricsVisible && s != null
+          ? PlayerLyricsView(key: const ValueKey('lyrics'), song: s)
+          : KeyedSubtree(
+              key: const ValueKey('artwork'),
+              child: PlayerArtwork(
+                controller: _artworkController,
+                queue: _playback.queue,
+                currentIndex: _playback.queue.currentIndex,
+                repeatMode: _playback.repeatMode,
+                volumeOutputId: outId,
+                volume: _playback.outputVolume,
+                volumeLabel: _playback.outputVolumeLabel,
+                onVolumeChanged: outId == null ? null : (v) => _playback.setOutputVolume(v, outputId: outId),
+                onVolumeChangeEnd: outId == null ? null : () => _playback.flushOutputVolume(outputId: outId),
+                onPageChanged: (i) {
+                  _pendingSkipIndex = null;
+                  _playback.skipToQueueItem(i);
+                },
+              ),
+            ),
+    );
+  }
+
+  Widget _buildMainControls(BuildContext themedCtx, {required bool compact}) {
+    final scheme = Theme.of(themedCtx).colorScheme;
+    final inactive = scheme.onSurface.withValues(alpha: 0.9);
+    final playSize = compact ? 56.0 : 72.0;
+    final skipSize = compact ? 32.0 : 48.0;
+    final sideSize = compact ? 22.0 : 28.0;
+    final loadSize = compact ? 24.0 : 32.0;
+    final repeat = _playback.repeatMode;
+
+    Widget btn(IconData icon, VoidCallback? onPressed, String tip, double size, {Color? color}) =>
+        IconButton(icon: Icon(icon), onPressed: onPressed, tooltip: tip, iconSize: size, color: color);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          btn(Icons.shuffle_rounded, _playback.toggleShuffle, _playback.isShuffleEnabled ? 'Shuffle on' : 'Shuffle off', sideSize,
+              color: _playback.isShuffleEnabled ? scheme.primary : inactive),
+          btn(LucideIcons.skipBack, _playback.hasPrevious ? () => _skip(-1) : null, 'Previous', skipSize),
+          Container(
+            width: playSize,
+            height: playSize,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: scheme.primary,
+              boxShadow: [
+                BoxShadow(
+                  color: scheme.primary.withValues(alpha: _playback.isPlaying ? 0.55 : 0.2),
+                  blurRadius: _playback.isPlaying ? 36 : 14,
+                  spreadRadius: _playback.isPlaying ? 2 : 0,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: _playback.isLoading
+                ? Center(
+                    child: SizedBox(
+                      width: loadSize,
+                      height: loadSize,
+                      child: CircularProgressIndicator(strokeWidth: 3, valueColor: AlwaysStoppedAnimation(scheme.onPrimary)),
+                    ),
+                  )
+                : IconButton(
+                    icon: Icon(_playback.isPlaying ? LucideIcons.pause : LucideIcons.play, color: scheme.onPrimary),
+                    iconSize: compact ? 30.0 : 42.0,
+                    onPressed: _playback.togglePlayPause,
+                    tooltip: _playback.isPlaying ? 'Pause' : 'Play',
+                  ),
+          ),
+          btn(LucideIcons.skipForward, _playback.hasNext ? () => _skip(1) : null, 'Next', skipSize),
+          btn(
+            repeat == playback_repeat.RepeatMode.one ? Icons.repeat_one_rounded : Icons.repeat_rounded,
+            _playback.toggleRepeat,
+            switch (repeat) {
+              playback_repeat.RepeatMode.none => 'Repeat off',
+              playback_repeat.RepeatMode.all => 'Repeat all',
+              playback_repeat.RepeatMode.one => 'Repeat one',
+            },
+            sideSize,
+            color: repeat != playback_repeat.RepeatMode.none ? scheme.primary : inactive,
           ),
         ],
       ),

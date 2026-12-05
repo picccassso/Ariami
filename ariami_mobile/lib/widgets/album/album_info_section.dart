@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
 import 'package:ariami_core/utils/format.dart';
+import 'package:flutter/material.dart';
 
 import '../common/artist_link.dart';
 import '../common/sleeve_header.dart';
@@ -23,20 +23,15 @@ class AlbumInfoSection extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    return SleeveTitle(
-      title: albumTitle,
-      subtitle: ArtistLink(
-        name: albumArtist,
-        style: SleeveTitle.subtitleStyle(context),
-      ),
-      meta: [
-        'Album',
-        if (year != null) year!,
-        '$songCount ${songCount == 1 ? 'song' : 'songs'}',
-        formatHoursMinutes(totalDurationSeconds),
-        if (genre != null) genre!,
-      ].join(', '),
-    );
-  }
+  Widget build(BuildContext context) => SleeveTitle(
+        title: albumTitle,
+        subtitle: ArtistLink(name: albumArtist, style: SleeveTitle.subtitleStyle(context)),
+        meta: [
+          'Album',
+          if (year != null) year!,
+          '$songCount ${songCount == 1 ? 'song' : 'songs'}',
+          formatHoursMinutes(totalDurationSeconds),
+          if (genre != null) genre!,
+        ].join(', '),
+      );
 }

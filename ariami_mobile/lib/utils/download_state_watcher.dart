@@ -3,8 +3,6 @@ import 'dart:async';
 import '../models/download_task.dart';
 import '../services/download/download_manager.dart';
 
-/// Listens to [DownloadManager.queueStream] and notifies when completed
-/// downloads change, using the same debounce/signature pattern as [LibraryController].
 class DownloadStateWatcher {
   DownloadStateWatcher({
     required void Function(Set<String> downloadedSongIds) onChanged,
@@ -17,7 +15,7 @@ class DownloadStateWatcher {
 
   StreamSubscription<List<DownloadTask>>? _subscription;
   Timer? _refreshTimer;
-  String _lastCompletedDownloadsSignature = '';
+  String _lastSignature = '';
 
   void start() {
     _subscription?.cancel();
@@ -34,35 +32,26 @@ class DownloadStateWatcher {
 
   void _scheduleRefresh(List<DownloadTask> tasks) {
     final signature = buildCompletedDownloadsSignature(tasks);
-    if (signature == _lastCompletedDownloadsSignature) return;
-
-    _lastCompletedDownloadsSignature = signature;
+    if (signature == _lastSignature) return;
+    _lastSignature = signature;
     _refreshTimer?.cancel();
     _refreshTimer = Timer(const Duration(milliseconds: 150), _emitCurrent);
   }
 
   void _emitCurrent() {
     final queue = _downloadManager.queue;
-    _lastCompletedDownloadsSignature =
-        buildCompletedDownloadsSignature(queue);
+    _lastSignature = buildCompletedDownloadsSignature(queue);
     _onChanged(completedSongIds(queue));
   }
 
-  static Set<String> completedSongIds(List<DownloadTask> queue) {
-    final downloadedIds = <String>{};
-    for (final task in queue) {
-      if (task.status == DownloadStatus.completed) {
-        downloadedIds.add(task.songId);
-      }
-    }
-    return downloadedIds;
-  }
+  static Set<String> completedSongIds(List<DownloadTask> queue) => {
+        for (final task in queue)
+          if (task.status == DownloadStatus.completed) task.songId,
+      };
 
-  /// Signature of completed downloads; only changes when a song completes.
   static String buildCompletedDownloadsSignature(List<DownloadTask> queue) {
     final buffer = StringBuffer();
     var completedCount = 0;
-
     for (final task in queue) {
       if (task.status != DownloadStatus.completed) continue;
       completedCount++;
@@ -72,7 +61,6 @@ class DownloadStateWatcher {
         ..write(task.albumId ?? '')
         ..write('|');
     }
-
     return '$completedCount#$buffer';
   }
 }

@@ -1,35 +1,20 @@
 import 'dart:async';
 import 'dart:io';
-
 import '../../models/download_task.dart';
 import 'download_helpers.dart';
 import 'download_manager.dart';
 import 'native_download_service.dart';
 
-/// Drives the persistent batch-download notification while the app is in the
-/// background on Android.
-///
-/// The notification belongs to [AriamiDownloadNotificationService] (a
-/// dedicated foreground service), not to individual download workers, so it
-/// stays put across per-song completions. This class owns its content: it
-/// watches the download queue and progress streams and pushes a throttled
-/// "X of Y songs" summary, stopping the service (with a completion notice)
-/// when the queue drains or the app returns to the foreground.
 class BackgroundDownloadNotifier {
   BackgroundDownloadNotifier._();
-
   static final BackgroundDownloadNotifier instance =
       BackgroundDownloadNotifier._();
 
-  static const Duration _updateInterval = Duration(seconds: 1);
+  static const _updateInterval = Duration(seconds: 1);
+  static const _waitingForConnectionTimeout = Duration(minutes: 10);
 
-  /// How long the notification survives a connection loss before giving up.
-  /// While it lives, the foreground service keeps the process running, so
-  /// the connection heartbeat can reconnect and auto-resume the batch.
-  static const Duration _waitingForConnectionTimeout = Duration(minutes: 10);
-
-  final DownloadManager _downloadManager = DownloadManager();
-  final NativeDownloadService _nativeService = NativeDownloadService();
+  final _downloadManager = DownloadManager();
+  final _nativeService = NativeDownloadService();
 
   StreamSubscription<List<DownloadTask>>? _queueSubscription;
   StreamSubscription<DownloadProgress>? _progressSubscription;
@@ -38,18 +23,18 @@ class BackgroundDownloadNotifier {
   bool _active = false;
 
   Future<void> onAppBackgrounded() async {
-    if (!Platform.isAndroid || _active) return;
-    if (!_downloadManager.hasActiveOrPendingDownloads) return;
+    if (!Platform.isAndroid ||
+        _active ||
+        !_downloadManager.hasActiveOrPendingDownloads) {
+      return;
+    }
 
     _active = true;
     final summary = _buildSummary();
-    final started = await _nativeService.startBatchNotification(
+    if (!await _nativeService.startBatchNotification(
       text: summary.text,
       progressPercent: summary.percent,
-    );
-    if (!started) {
-      // Foreground start rejected/unavailable; workers fall back to their
-      // own notification handling.
+    )) {
       _active = false;
       return;
     }
@@ -60,8 +45,6 @@ class BackgroundDownloadNotifier {
         _downloadManager.progressStream.listen((_) => _scheduleUpdate());
   }
 
-  /// Drop the notification when the app is visible again — the in-app
-  /// progress UI takes over.
   Future<void> onAppResumed() async {
     if (!_active) return;
     _teardown();
@@ -69,8 +52,7 @@ class BackgroundDownloadNotifier {
   }
 
   void _scheduleUpdate() {
-    if (!_active) return;
-    if (_updateTimer?.isActive ?? false) return;
+    if (!_active || (_updateTimer?.isActive ?? false)) return;
     _updateTimer = Timer(_updateInterval, _pushUpdate);
   }
 
@@ -79,11 +61,15 @@ class BackgroundDownloadNotifier {
     if (!_active) return;
 
     if (!_downloadManager.hasActiveOrPendingDownloads) {
-      // A connection loss auto-pauses the batch rather than ending it. Keep
-      // the service (and with it the process and reconnect heartbeat) alive
-      // so the batch can auto-resume, up to a timeout.
-      if (_hasConnectionInterruptedDownloads()) {
-        _startWaitingTimeout();
+      final hasConnectionPause = _downloadManager.queue.any((t) =>
+          t.status == DownloadStatus.paused &&
+          t.errorMessage == interruptedDownloadPauseMessage);
+      if (hasConnectionPause) {
+        _waitingTimeoutTimer ??= Timer(_waitingForConnectionTimeout, () async {
+          if (!_active || _downloadManager.hasActiveOrPendingDownloads) return;
+          _teardown();
+          await _nativeService.stopBatchNotification();
+        });
         final summary = _buildSummary();
         await _nativeService.updateBatchNotification(
           text: '${summary.text} — waiting for connection',
@@ -92,12 +78,15 @@ class BackgroundDownloadNotifier {
         return;
       }
 
-      final completedCount = _completedInSessionCount();
+      final completedCount = _downloadManager.queue
+          .where((t) =>
+              t.status == DownloadStatus.completed &&
+              _downloadManager.sessionTaskIds.contains(t.id))
+          .length;
       _teardown();
       await _nativeService.stopBatchNotification(
         completionText: completedCount > 0
-            ? 'Downloaded $completedCount '
-                'song${completedCount == 1 ? '' : 's'}'
+            ? 'Downloaded $completedCount song${completedCount == 1 ? '' : 's'}'
             : null,
       );
       return;
@@ -112,54 +101,25 @@ class BackgroundDownloadNotifier {
     );
   }
 
-  bool _hasConnectionInterruptedDownloads() {
-    return _downloadManager.queue.any((task) =>
-        task.status == DownloadStatus.paused &&
-        task.errorMessage == interruptedDownloadPauseMessage);
-  }
-
-  void _startWaitingTimeout() {
-    if (_waitingTimeoutTimer?.isActive ?? false) return;
-    _waitingTimeoutTimer = Timer(_waitingForConnectionTimeout, () async {
-      if (!_active) return;
-      if (_downloadManager.hasActiveOrPendingDownloads) return;
-      _teardown();
-      await _nativeService.stopBatchNotification();
-    });
-  }
-
   ({String text, int percent}) _buildSummary() {
     final queue = _downloadManager.queue;
-    final sessionTaskIds = _downloadManager.sessionTaskIds;
-
+    final ids = _downloadManager.sessionTaskIds;
+    final expected = _downloadManager.sessionExpectedTaskCount;
     final counts = computeSessionDownloadCounts(
       queue: queue,
-      sessionTaskIds: sessionTaskIds,
-      expectedTaskCount: _downloadManager.sessionExpectedTaskCount,
+      sessionTaskIds: ids,
+      expectedTaskCount: expected,
     );
     final progress = computeSessionDownloadProgress(
       queue: queue,
-      sessionTaskIds: sessionTaskIds,
-      expectedTaskCount: _downloadManager.sessionExpectedTaskCount,
+      sessionTaskIds: ids,
+      expectedTaskCount: expected,
     );
     return (
-      text: '${counts.completedSongs} of ${counts.totalSongs} '
-          'song${counts.totalSongs == 1 ? '' : 's'}',
+      text:
+          '${counts.completedSongs} of ${counts.totalSongs} song${counts.totalSongs == 1 ? '' : 's'}',
       percent: progress == null ? -1 : (progress * 100).round(),
     );
-  }
-
-  int _completedInSessionCount() {
-    final sessionTaskIds = _downloadManager.sessionTaskIds;
-    if (sessionTaskIds.isEmpty) return 0;
-    var count = 0;
-    for (final task in _downloadManager.queue) {
-      if (task.status == DownloadStatus.completed &&
-          sessionTaskIds.contains(task.id)) {
-        count++;
-      }
-    }
-    return count;
   }
 
   void _teardown() {

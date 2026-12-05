@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-/// Compact pill after a track title: "LYRICS" when the track has lyrics,
-/// otherwise "INST" when it is instrumental, otherwise nothing.
 class TrackBadge extends StatelessWidget {
   final bool hasLyrics;
   final bool isInstrumental;
@@ -20,21 +18,17 @@ class TrackBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final label = hasLyrics ? 'LYRICS' : (isInstrumental ? 'INST' : null);
     if (label == null) return const SizedBox.shrink();
-    final colorScheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final ink = theme.brightness == Brightness.dark ? Colors.white : Colors.black;
 
     return Container(
       margin: const EdgeInsets.only(left: 6),
       padding: padding,
       decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.12)
-            : Colors.black.withValues(alpha: 0.08),
+        color: ink.withValues(alpha: theme.brightness == Brightness.dark ? 0.12 : 0.08),
         borderRadius: BorderRadius.circular(3),
         border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.2)
-              : Colors.black.withValues(alpha: 0.15),
+          color: ink.withValues(alpha: theme.brightness == Brightness.dark ? 0.2 : 0.15),
           width: 0.5,
         ),
       ),
@@ -44,7 +38,7 @@ class TrackBadge extends StatelessWidget {
           fontSize: fontSize,
           fontWeight: FontWeight.w700,
           letterSpacing: 0.5,
-          color: colorScheme.onSurface.withValues(alpha: 0.7),
+          color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
           height: 1.1,
         ),
       ),

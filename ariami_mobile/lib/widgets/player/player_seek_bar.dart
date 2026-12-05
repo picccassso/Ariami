@@ -1,17 +1,19 @@
-import 'package:flutter/material.dart';
 import 'package:ariami_core/utils/format.dart';
+import 'package:flutter/material.dart';
+
 import '../../utils/constants.dart';
 
 class PlayerSeekBar extends StatefulWidget {
-  final Duration position;
-  final Duration duration;
+  final Duration position, duration;
   final ValueChanged<Duration> onSeek;
+  final bool compact;
 
   const PlayerSeekBar({
     super.key,
     required this.position,
     required this.duration,
     required this.onSeek,
+    this.compact = false,
   });
 
   @override
@@ -23,63 +25,56 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
 
   @override
   Widget build(BuildContext context) {
-    final value = _dragValue ?? widget.position.inMilliseconds.toDouble();
+    final scheme = Theme.of(context).colorScheme;
+    final compact = widget.compact;
     final max = widget.duration.inMilliseconds.toDouble();
+    final raw = _dragValue ?? widget.position.inMilliseconds.toDouble();
+    final clamped = max > 0 ? raw.clamp(0.0, max) : 0.0;
+    final labelStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
+          fontSize: compact ? 10.5 : null,
+          color: compact ? context.colors.textSecondary : scheme.onSurfaceVariant,
+          fontFeatures: AppTheme.tabular,
+        );
+    final enabled = !compact || max > 0;
+    final shownPos = compact
+        ? Duration(milliseconds: clamped.round())
+        : (_dragValue != null ? Duration(milliseconds: _dragValue!.round()) : widget.position);
 
     return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         SliderTheme(
           data: SliderTheme.of(context).copyWith(
             trackHeight: 3.0,
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6.0),
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 16.0),
-            activeTrackColor: Theme.of(context).colorScheme.primary,
-            inactiveTrackColor:
-                Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.2),
-            thumbColor: Theme.of(context).colorScheme.primary,
-            overlayColor: Theme.of(context).colorScheme.primary.withValues(alpha: 0.2),
+            thumbShape: RoundSliderThumbShape(enabledThumbRadius: compact ? 5.5 : 6.0),
+            overlayShape: RoundSliderOverlayShape(overlayRadius: compact ? 12.0 : 16.0),
+            activeTrackColor: scheme.primary,
+            inactiveTrackColor: compact
+                ? context.colors.textSecondary.withValues(alpha: 0.25)
+                : scheme.onSurface.withValues(alpha: 0.2),
+            thumbColor: scheme.primary,
+            overlayColor: scheme.primary.withValues(alpha: compact ? 0.18 : 0.2),
           ),
           child: Slider(
             min: 0.0,
             max: max > 0 ? max : 1.0,
-            value: value.clamp(0.0, max > 0 ? max : 1.0),
-            onChanged: (newValue) {
-              setState(() {
-                _dragValue = newValue;
-              });
-            },
-            onChangeEnd: (newValue) {
-              widget.onSeek(Duration(milliseconds: newValue.round()));
-              setState(() {
-                _dragValue = null;
-              });
-            },
+            value: compact ? clamped : raw.clamp(0.0, max > 0 ? max : 1.0),
+            onChanged: enabled ? (v) => setState(() => _dragValue = v) : null,
+            onChangeEnd: enabled
+                ? (v) {
+                    widget.onSeek(Duration(milliseconds: v.round()));
+                    setState(() => _dragValue = null);
+                  }
+                : null,
           ),
         ),
-
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24.0),
+          padding: EdgeInsets.symmetric(horizontal: compact ? 6.0 : 24.0),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                formatDurationMinSec(
-                  _dragValue != null
-                      ? Duration(milliseconds: _dragValue!.round())
-                      : widget.position,
-                ),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontFeatures: AppTheme.tabular,
-                    ),
-              ),
-              Text(
-                formatDurationMinSec(widget.duration),
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontFeatures: AppTheme.tabular,
-                    ),
-              ),
+              Text(formatDurationMinSec(shownPos), style: labelStyle),
+              Text(formatDurationMinSec(widget.duration), style: labelStyle),
             ],
           ),
         ),

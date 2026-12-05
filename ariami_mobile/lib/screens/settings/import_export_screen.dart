@@ -1,8 +1,10 @@
-import '../../utils/responsive.dart';
 import 'package:flutter/material.dart';
+
 import '../../services/import_export_service.dart';
-import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../utils/constants.dart';
+import '../../utils/responsive.dart';
+import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
+import 'settings_ui_helpers.dart';
 
 class ImportExportScreen extends StatefulWidget {
   const ImportExportScreen({super.key});
@@ -12,7 +14,12 @@ class ImportExportScreen extends StatefulWidget {
 }
 
 class _ImportExportScreenState extends State<ImportExportScreen> {
-  final ImportExportService _importExportService = ImportExportService();
+  static const _months = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  final _service = ImportExportService();
   bool _isLoading = false;
   DateTime? _lastExportTime;
   DateTime? _lastImportTime;
@@ -24,52 +31,30 @@ class _ImportExportScreenState extends State<ImportExportScreen> {
   }
 
   Future<void> _initService() async {
-    await _importExportService.initialize();
-    if (mounted) {
-      setState(() {
-        _lastExportTime = _importExportService.lastExportTime;
-        _lastImportTime = _importExportService.lastImportTime;
-      });
-    }
+    await _service.initialize();
+    if (!mounted) return;
+    setState(() {
+      _lastExportTime = _service.lastExportTime;
+      _lastImportTime = _service.lastImportTime;
+    });
   }
 
-  String _formatDateTime(DateTime? dateTime) {
-    if (dateTime == null) return 'Never';
-    final months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec'
-    ];
-    final hour = dateTime.hour > 12
-        ? dateTime.hour - 12
-        : (dateTime.hour == 0 ? 12 : dateTime.hour);
-    final period = dateTime.hour >= 12 ? 'PM' : 'AM';
-    final minute = dateTime.minute.toString().padLeft(2, '0');
-    return '${dateTime.day} ${months[dateTime.month - 1]} ${dateTime.year}, $hour:$minute $period';
+  String _formatDateTime(DateTime? dt) {
+    if (dt == null) return 'Never';
+    final hour = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
+    final period = dt.hour >= 12 ? 'PM' : 'AM';
+    final minute = dt.minute.toString().padLeft(2, '0');
+    return '${dt.day} ${_months[dt.month - 1]} ${dt.year}, $hour:$minute $period';
   }
 
   Future<void> _export() async {
     setState(() => _isLoading = true);
-
-    final result = await _importExportService.exportData();
-
+    final result = await _service.exportData();
     if (!mounted) return;
-    setState(() => _isLoading = false);
-
-    if (result.success) {
-      setState(() {
-        _lastExportTime = _importExportService.lastExportTime;
-      });
-    }
+    setState(() {
+      _isLoading = false;
+      if (result.success) _lastExportTime = _service.lastExportTime;
+    });
   }
 
   Future<void> _import() async {
@@ -82,21 +67,16 @@ class _ImportExportScreenState extends State<ImportExportScreen> {
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
           child: Text(
             'How would you like to handle existing data?',
-            style: TextStyle(
-              fontSize: 13,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+            style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant),
           ),
         ),
         _importModeTile(
-          context,
           mode: ImportMode.merge,
           icon: Icons.merge_type_rounded,
           title: 'Merge',
           subtitle: 'Add new playlists, update existing stats',
         ),
         _importModeTile(
-          context,
           mode: ImportMode.replace,
           icon: Icons.restart_alt_rounded,
           title: 'Replace',
@@ -105,25 +85,18 @@ class _ImportExportScreenState extends State<ImportExportScreen> {
         ),
       ],
     );
-
     if (mode == null) return;
 
     setState(() => _isLoading = true);
-
-    final result = await _importExportService.importData(mode);
-
+    final result = await _service.importData(mode);
     if (!mounted) return;
-    setState(() => _isLoading = false);
-
-    if (result.success) {
-      setState(() {
-        _lastImportTime = _importExportService.lastImportTime;
-      });
-    }
+    setState(() {
+      _isLoading = false;
+      if (result.success) _lastImportTime = _service.lastImportTime;
+    });
   }
 
-  Widget _importModeTile(
-    BuildContext context, {
+  Widget _importModeTile({
     required ImportMode mode,
     required IconData icon,
     required String title,
@@ -134,11 +107,7 @@ class _ImportExportScreenState extends State<ImportExportScreen> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: ListTile(
-        leading: Icon(
-          icon,
-          color: isDestructive ? Colors.orange : colorScheme.onSurfaceVariant,
-          size: 20,
-        ),
+        leading: Icon(icon, color: isDestructive ? Colors.orange : colorScheme.onSurfaceVariant, size: 20),
         title: Text(
           title,
           style: TextStyle(
@@ -149,197 +118,137 @@ class _ImportExportScreenState extends State<ImportExportScreen> {
         ),
         subtitle: Text(
           subtitle,
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w500,
-            color: colorScheme.onSurfaceVariant,
-          ),
+          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: colorScheme.onSurfaceVariant),
         ),
         onTap: () => Navigator.pop(context, mode),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppTheme.tileRadius),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.tileRadius)),
       ),
     );
   }
+
+  Widget _statusRow(String label, String value, bool isDark) => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              color: isDark ? Colors.grey[600] : Colors.grey[500],
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          Text(
+            value,
+            style: TextStyle(
+              color: isDark ? Colors.white : Colors.black,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      );
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fg = isDark ? Colors.white : Colors.black;
+    const buttonShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(Radius.circular(AppTheme.tileRadius)),
+    );
+    const buttonTextStyle = TextStyle(fontSize: 13, fontWeight: FontWeight.w600);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Backup & Restore'),
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.bold,
-          color: isDark ? Colors.white : Colors.black,
-        ),
-        centerTitle: false,
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-      ),
+      appBar: settingsAppBar(context, 'Backup & Restore', chevronBack: false),
       body: ContentWidthLimiter(
         child: SingleChildScrollView(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              32,
-              0,
-              32,
-              getMiniPlayerScrollBottomPadding(context) + 24,
-            ),
-            child: Column(
-              children: [
-                const SizedBox(height: 48),
-
-                Container(
-                  padding: const EdgeInsets.all(24),
-                  child: Icon(
-                    Icons.auto_awesome_motion_rounded,
-                    size: 64,
-                    color: isDark ? Colors.white : Colors.black,
-                  ),
+          padding: EdgeInsets.fromLTRB(32, 0, 32, getMiniPlayerScrollBottomPadding(context) + 24),
+          child: Column(
+            children: [
+              const SizedBox(height: 48),
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Icon(Icons.auto_awesome_motion_rounded, size: 64, color: fg),
+              ),
+              const SizedBox(height: 32),
+              Text(
+                'Data Portability',
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: fg, letterSpacing: -0.5),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Export your playlists and listening stats to a backup file, or restore from a previous session.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: isDark ? Colors.grey[500] : Colors.grey[600],
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  height: 1.5,
                 ),
-                const SizedBox(height: 32),
-
-                Text(
-                  'Data Portability',
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w900,
-                    color: isDark ? Colors.white : Colors.black,
-                    letterSpacing: -0.5,
-                  ),
+              ),
+              const SizedBox(height: 32),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Column(
+                  children: [
+                    _statusRow('Last export', _formatDateTime(_lastExportTime), isDark),
+                    const SizedBox(height: 16),
+                    _statusRow('Last import', _formatDateTime(_lastImportTime), isDark),
+                  ],
                 ),
-                const SizedBox(height: 12),
-
-                Text(
-                  'Export your playlists and listening stats to a backup file, or restore from a previous session.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: isDark ? Colors.grey[500] : Colors.grey[600],
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                    height: 1.5,
+              ),
+              const SizedBox(height: 32),
+              SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: ElevatedButton(
+                  onPressed: _isLoading ? null : _export,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: fg,
+                    foregroundColor: isDark ? Colors.black : Colors.white,
+                    shape: buttonShape,
+                    elevation: 0,
                   ),
+                  child: _isLoading
+                      ? const SizedBox(
+                          height: 20,
+                          width: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                        )
+                      : const Text('Export data', style: buttonTextStyle),
                 ),
-
-                const SizedBox(height: 32),
-
-                Container(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Column(
-                    children: [
-                      _buildStatusRow(
-                        'Last export',
-                        _formatDateTime(_lastExportTime),
-                        isDark,
-                      ),
-                      const SizedBox(height: 16),
-                      _buildStatusRow(
-                        'Last import',
-                        _formatDateTime(_lastImportTime),
-                        isDark,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 32),
-
-                SizedBox(
-                  width: double.infinity,
-                  height: 56,
-                  child: ElevatedButton(
-                    onPressed: _isLoading ? null : _export,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: isDark ? Colors.white : Colors.black,
-                      foregroundColor: isDark ? Colors.black : Colors.white,
-                      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(AppTheme.tileRadius))),
-                      elevation: 0,
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                height: 56,
+                child: OutlinedButton(
+                  onPressed: _isLoading ? null : _import,
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(
+                      color: isDark ? const Color(0xFF222222) : const Color(0xFFEEEEEE),
+                      width: 1.5,
                     ),
-                    child: _isLoading
-                        ? const SizedBox(
-                            height: 20,
-                            width: 20,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2, color: Colors.black))
-                        : const Text(
-                            'Export data',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                    shape: buttonShape,
+                    foregroundColor: fg,
                   ),
+                  child: const Text('Import data', style: buttonTextStyle),
                 ),
-                const SizedBox(height: 12),
-
-                SizedBox(
-                  width: double.infinity,
-                  height: 56,
-                  child: OutlinedButton(
-                    onPressed: _isLoading ? null : _import,
-                    style: OutlinedButton.styleFrom(
-                      side: BorderSide(
-                        color: isDark
-                            ? const Color(0xFF222222)
-                            : const Color(0xFFEEEEEE),
-                        width: 1.5,
-                      ),
-                      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(AppTheme.tileRadius))),
-                      foregroundColor: isDark ? Colors.white : Colors.black,
-                    ),
-                    child: const Text(
-                      'Import data',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
+              ),
+              const SizedBox(height: 32),
+              Text(
+                'Includes playlists and streaming statistics',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: isDark ? Colors.grey[700] : Colors.grey[400],
+                  letterSpacing: 0.2,
                 ),
-
-                const SizedBox(height: 32),
-
-                Text(
-                  'Includes playlists and streaming statistics',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: isDark ? Colors.grey[700] : Colors.grey[400],
-                    letterSpacing: 0.2,
-                  ),
-                ),
-                const SizedBox(height: 24),
-              ],
-            ),
+              ),
+              const SizedBox(height: 24),
+            ],
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildStatusRow(String label, String value, bool isDark) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            color: isDark ? Colors.grey[600] : Colors.grey[500],
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        Text(
-          value,
-          style: TextStyle(
-            color: isDark ? Colors.white : Colors.black,
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ],
     );
   }
 }

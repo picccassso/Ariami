@@ -18,11 +18,7 @@ Future<void> showAriamiConnectPicker(BuildContext context) {
         builder: (context, _) {
           if (!connect.isConnected) {
             return const ListTile(
-              leading: SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(strokeWidth: 2.5),
-              ),
+              leading: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5)),
               title: Text('Reconnecting to Ariami Connect…'),
             );
           }
@@ -32,24 +28,22 @@ Future<void> showAriamiConnectPicker(BuildContext context) {
               title: Text('No playback devices are online'),
             );
           }
-          final thisDeviceId = connect.thisDevice?.id;
+          final thisId = connect.thisDevice?.id;
+          final ordered = [...connect.devices]..sort((a, b) {
+              if ((a.id == thisId) != (b.id == thisId)) return a.id == thisId ? -1 : 1;
+              if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
+              return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+            });
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final device in _ordered(connect.devices, thisDeviceId))
-                _deviceTile(
-                  context,
-                  connect: connect,
-                  device: device,
-                  isThisDevice: device.id == thisDeviceId,
-                ),
+              for (final d in ordered) _deviceTile(context, connect, d, d.id == thisId),
               if (connect.errorMessage != null)
                 Padding(
                   padding: const EdgeInsets.all(16),
                   child: Text(
                     connect.errorMessage!,
-                    style:
-                        TextStyle(color: Theme.of(context).colorScheme.error),
+                    style: TextStyle(color: Theme.of(context).colorScheme.error),
                   ),
                 ),
             ],
@@ -60,36 +54,19 @@ Future<void> showAriamiConnectPicker(BuildContext context) {
   );
 }
 
-/// This device first, then the playing device, then alphabetical — the hub
-/// orders by arrival, so rows would otherwise reshuffle between openings.
-List<AriamiConnectDevice> _ordered(
-  List<AriamiConnectDevice> devices,
-  String? thisDeviceId,
-) {
-  final ordered = [...devices];
-  ordered.sort((a, b) {
-    if ((a.id == thisDeviceId) != (b.id == thisDeviceId)) {
-      return a.id == thisDeviceId ? -1 : 1;
-    }
-    if (a.isActive != b.isActive) return a.isActive ? -1 : 1;
-    return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-  });
-  return ordered;
-}
-
-/// "Here" only ever means this device: the row for this phone says "play
-/// here", every other row says "transfer". Saying "play here" on a remote
-/// device's row reads as though it targets the device in your hand — which is
-/// exactly backwards.
 Widget _deviceTile(
-  BuildContext context, {
-  required AriamiConnectController connect,
-  required AriamiConnectDevice device,
-  required bool isThisDevice,
-}) {
+  BuildContext context,
+  AriamiConnectController connect,
+  AriamiConnectDevice device,
+  bool isThisDevice,
+) {
   final scheme = Theme.of(context).colorScheme;
   return ListTile(
-    leading: Icon(_icon(device.type)),
+    leading: Icon(switch (device.type) {
+      'tv' => Icons.tv_rounded,
+      'desktop' => Icons.computer_rounded,
+      _ => Icons.smartphone_rounded,
+    }),
     title: Row(
       children: [
         Flexible(child: Text(device.name, overflow: TextOverflow.ellipsis)),
@@ -103,11 +80,7 @@ Widget _deviceTile(
             ),
             child: Text(
               'This device',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: scheme.onSurfaceVariant,
-              ),
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
             ),
           ),
         ],
@@ -116,21 +89,11 @@ Widget _deviceTile(
     subtitle: Text(
       device.isActive
           ? (isThisDevice ? 'Playing on this device' : 'Playing now')
-          : isThisDevice
-              ? 'Tap to play here'
-              : 'Tap to transfer',
+          : (isThisDevice ? 'Tap to play here' : 'Tap to transfer'),
     ),
     trailing: device.isActive
         ? Icon(Icons.graphic_eq_rounded, color: scheme.primary)
         : const Icon(Icons.chevron_right_rounded),
-    onTap: device.isActive || connect.activeDeviceId == null
-        ? null
-        : () => connect.transferTo(device.id),
+    onTap: device.isActive || connect.activeDeviceId == null ? null : () => connect.transferTo(device.id),
   );
 }
-
-IconData _icon(String type) => switch (type) {
-      'tv' => Icons.tv_rounded,
-      'desktop' => Icons.computer_rounded,
-      _ => Icons.smartphone_rounded,
-    };

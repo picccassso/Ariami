@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../../../models/api_models.dart';
 import '../../../../services/api/connection_service.dart';
+import '../../../../utils/image_decode.dart';
 import '../../../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import 'collection_context_menu.dart';
-import '../../../../utils/image_decode.dart';
 
 Future<void> showAlbumContextMenu({
   required BuildContext context,
@@ -17,7 +17,9 @@ Future<void> showAlbumContextMenu({
   required VoidCallback onTogglePin,
   required VoidCallback onSelectMultiple,
 }) {
-  final resolvedCoverArt = connectionService.resolveServerUrl(album.coverArt);
+  final coverArt = connectionService.resolveServerUrl(album.coverArt);
+  final placeholder =
+      Container(color: Colors.grey[300], child: const Icon(Icons.album));
 
   return showCollectionContextMenu(
     context: context,
@@ -37,22 +39,17 @@ Future<void> showAlbumContextMenu({
         child: SizedBox(
           width: 44,
           height: 44,
-          child: resolvedCoverArt != null && resolvedCoverArt.isNotEmpty
+          child: coverArt != null && coverArt.isNotEmpty
               ? Image(
                   image: resizedForDisplay(
                     context,
-                    NetworkImage(
-                      resolvedCoverArt,
-                      headers: connectionService.authHeaders,
-                    ),
+                    NetworkImage(coverArt, headers: connectionService.authHeaders),
                     44,
                   ),
                   fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Container(
-                      color: Colors.grey[300], child: const Icon(Icons.album)),
+                  errorBuilder: (_, __, ___) => placeholder,
                 )
-              : Container(
-                  color: Colors.grey[300], child: const Icon(Icons.album)),
+              : placeholder,
         ),
       ),
     ),

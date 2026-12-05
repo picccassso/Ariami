@@ -1,12 +1,6 @@
 part of 'playback_manager.dart';
 
-/// Total time a streamed song may spend starting up (stream ticket + player
-/// load) when an on-device copy exists to fall back to. A network that looks
-/// connected but has no internet (Wi-Fi while walking out the door) hangs
-/// here long before the 30s heartbeat notices.
 const _streamStartStallTimeout = Duration(seconds: 8);
-
-/// Minimum slice of the stall budget any single startup step is given.
 const _minStreamStartGrace = Duration(seconds: 1);
 
 extension _PlaybackManagerStreamingImpl on PlaybackManager {
@@ -17,24 +11,17 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
     bool forceOfflineSource = false,
   }) async {
     if (autoPlay && _localPlaybackGuard.isSuspended) return;
-    print('[PlaybackManager] _playCurrentSong() called');
-
-    // Starting a fresh track resets any pending silence-pause state.
     _pausedBySilence = false;
 
     final queuedSong = _queue.currentSong;
-    if (queuedSong == null) {
-      print('[PlaybackManager] ERROR: No current song in queue!');
-      return;
-    }
+    if (queuedSong == null) return;
 
-    // Serialize overlapping loads: a newer skip supersedes this one.
-    final int playGeneration = ++_playCurrentSongGeneration;
-    final authorityGeneration = _localPlaybackGuard.generation;
+    final playGen = ++_playCurrentSongGeneration;
+    final authGen = _localPlaybackGuard.generation;
     final queueIndex = _queue.currentIndex;
     bool isCurrent() =>
-        playGeneration == _playCurrentSongGeneration &&
-        _localPlaybackGuard.isCurrent(authorityGeneration) &&
+        playGen == _playCurrentSongGeneration &&
+        _localPlaybackGuard.isCurrent(authGen) &&
         _connectRemote == null &&
         _queue.currentIndex == queueIndex &&
         _queue.currentSong?.id == queuedSong.id;
@@ -46,15 +33,9 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
       _pendingUiPosition = _resumeSongPosition;
     }
 
-    // SongModel stores albumId as the normalized catalog source of truth, but
-    // many queue/playback entry points do not carry the denormalized title.
-    // Enrich once at the playback boundary so stats, notifications and saved
-    // playback state all receive the same album metadata.
     final song = await _resolveAlbumMetadata(queuedSong);
     if (!isCurrent()) return;
     _replaceQueuedSongMetadata(queuedSong, song);
-
-    print('[PlaybackManager] Current song: ${song.title}');
 
     if (_castService.isConnected) {
       try {
@@ -80,249 +61,138 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
         }
       } catch (e) {
         if (!isCurrent()) return;
-        print('[PlaybackManager] Cast sync failed, falling back to local: $e');
+        debugPrint('[PlaybackManager] Cast sync failed, falling back: $e');
       }
     }
 
     try {
-      final playbackSource = forceOfflineSource
+      final source = forceOfflineSource
           ? await _offlineService.getOfflineFallbackSource(song.id)
           : await _offlineService.getPlaybackSource(song.id);
       if (!isCurrent()) return;
-      print('[PlaybackManager] Playback source: $playbackSource'
-          '${forceOfflineSource ? ' (forced offline fallback)' : ''}');
 
-      String audioUrl;
-      Uri? artworkUri;
+      if (source == PlaybackSource.unavailable) {
+        final nextIndex = await _findNextAvailableSongIndexImpl();
+        if (!isCurrent()) return;
+        if (nextIndex != null) {
+          _queue.jumpToIndex(nextIndex);
+          await _playCurrentSongImpl();
+        } else {
+          await _audioPlayer.stop();
+          _notifyStateChanged();
+        }
+        return;
+      }
 
-      // Set while starting a stream for a song that also exists on disk:
-      // stream startup steps are capped by this deadline and fall back to the
-      // on-device copy instead of hanging on a dead network.
       DateTime? offlineFallbackDeadline;
+      StreamingQuality? quality;
+      if (source == PlaybackSource.stream) {
+        if (_connectionService.apiClient == null) {
+          throw Exception('Not connected to server');
+        }
+        quality = _qualityService.getCurrentStreamingQuality();
+        if (await _offlineService.getOfflineFallbackSource(song.id) !=
+            PlaybackSource.unavailable) {
+          offlineFallbackDeadline = DateTime.now().add(_streamStartStallTimeout);
+        }
+        if (!isCurrent()) return;
+      }
 
-      switch (playbackSource) {
-        case PlaybackSource.local:
-          final localPath = _offlineService.getLocalFilePath(song.id);
-          if (localPath == null) {
-            throw Exception('Local file path not found for downloaded song');
-          }
-          audioUrl = 'file://$localPath';
-          print('[PlaybackManager] Playing from downloaded file: $audioUrl');
-
-          final localPrimaryKey = song.albumId ?? 'song_${song.id}';
-          final localFallbackKey =
-              song.albumId != null ? '${song.albumId}_thumb' : null;
-          final cachedArtworkPath = await _cacheManager
-              .getArtworkPathWithFallback(localPrimaryKey, localFallbackKey);
-          if (cachedArtworkPath != null) {
-            artworkUri = Uri.file(cachedArtworkPath);
-            print('[PlaybackManager] Using cached artwork: $artworkUri');
-          }
-          break;
-
-        case PlaybackSource.cached:
-          final cachedPath = await _offlineService.getCachedFilePath(song.id);
-          if (!isCurrent()) return;
-          if (cachedPath == null) {
-            throw Exception('Cached file path not found');
-          }
-          audioUrl = 'file://$cachedPath';
-          print('[PlaybackManager] Playing from cached file: $audioUrl');
-
-          final cachedPrimaryKey = song.albumId ?? 'song_${song.id}';
-          final cachedFallbackKey =
-              song.albumId != null ? '${song.albumId}_thumb' : null;
-          final cachedArtworkPathForCached = await _cacheManager
-              .getArtworkPathWithFallback(cachedPrimaryKey, cachedFallbackKey);
-          if (cachedArtworkPathForCached != null) {
-            artworkUri = Uri.file(cachedArtworkPathForCached);
-            print('[PlaybackManager] Using cached artwork: $artworkUri');
-          }
-          break;
-
-        case PlaybackSource.stream:
-          print('[PlaybackManager] Checking connection...');
-          if (_connectionService.apiClient == null) {
-            print(
-                '[PlaybackManager] ERROR: Not connected to server! apiClient is null');
-            throw Exception('Not connected to server');
-          }
-          print(
-              '[PlaybackManager] Connected! Base URL: ${_connectionService.apiClient!.baseUrl}');
-
-          final streamingQuality = _qualityService.getCurrentStreamingQuality();
-
-          if (await _offlineService.getOfflineFallbackSource(song.id) !=
-              PlaybackSource.unavailable) {
-            offlineFallbackDeadline =
-                DateTime.now().add(_streamStartStallTimeout);
-          }
-          if (!isCurrent()) return;
-
-          // Get stream URL (with retry-once logic for expired tokens)
-          try {
-            audioUrl = await _capByOfflineFallbackDeadline(
-              _getStreamUrlWithRetry(song, streamingQuality),
-              offlineFallbackDeadline,
-            );
-          } catch (e) {
-            if (!isCurrent()) return;
-            if (offlineFallbackDeadline == null) {
-              // The server no longer has this song (stale playlist/queue id)
-              // and there is no on-device copy: it can never play, so skip
-              // past it instead of stalling here.
-              if (e is ApiException && e.isCode(ApiErrorCodes.songNotFound)) {
-                print('[PlaybackManager] Song not on server (${song.id}), '
-                    'auto-skipping unplayable entry');
-                await _skipUnplayableSong(
-                  song,
-                  autoPlay: autoPlay,
-                  restartStatsTracking: restartStatsTracking,
-                );
-                return;
-              }
-              rethrow;
-            }
-            print('[PlaybackManager] Stream ticket stalled/failed ($e), '
-                'falling back to on-device copy');
-            await _fallBackToOfflineCopy(
+      final ({String url, Uri? artworkUri}) media;
+      try {
+        final resolved = await _resolveTrackMedia(
+          song,
+          source,
+          quality: quality,
+          deadline: offlineFallbackDeadline,
+        );
+        if (!isCurrent()) return;
+        if (resolved == null) {
+          throw Exception(
+            source == PlaybackSource.local
+                ? 'Local file path not found for downloaded song'
+                : 'Cached file path not found',
+          );
+        }
+        media = resolved;
+      } catch (e) {
+        if (!isCurrent()) return;
+        if (source == PlaybackSource.stream && offlineFallbackDeadline == null) {
+          if (e is ApiException && e.isCode(ApiErrorCodes.songNotFound)) {
+            await _skipUnplayableSong(
+              song,
               autoPlay: autoPlay,
               restartStatsTracking: restartStatsTracking,
-              isResume: isResume,
             );
             return;
           }
-          if (!isCurrent()) return;
-          print(
-              '[PlaybackManager] Streaming from server: $audioUrl (quality: ${streamingQuality.name})');
-
-          if (song.albumId != null) {
-            artworkUri = Uri.parse(
-                '${_connectionService.apiClient!.baseUrl}/artwork/${song.albumId}');
-          } else {
-            artworkUri = Uri.parse(
-                '${_connectionService.apiClient!.baseUrl}/song-artwork/${song.id}');
-          }
-
-          // Notification artwork loaders cannot attach Authorization headers.
-          // In authenticated mode, pass streamToken in the artwork URL.
-          if (_connectionService.isAuthenticated) {
-            final streamToken = _extractStreamToken(audioUrl);
-            if (streamToken != null && streamToken.isNotEmpty) {
-              artworkUri = artworkUri.replace(
-                queryParameters: {'streamToken': streamToken},
-              );
-            }
-          }
-          print('[PlaybackManager] Using server artwork: $artworkUri');
-
-          // Whole-file media caching is deliberately Wi-Fi-only. On cellular a
-          // high/original cache download otherwise competes with the lower-rate
-          // stream the listener is waiting for.
-          if (_qualityService.allowsSpeculativeMediaDownloads) {
-            _cacheFullArtworkInBackground(song, artworkUri);
-            _cacheSongInBackground(song);
-          }
-          _warmNextStreamInBackground(streamingQuality);
-          break;
-
-        case PlaybackSource.unavailable:
-          print(
-              '[PlaybackManager] Song not available offline, searching for next available song...');
-          final nextAvailableIndex = await _findNextAvailableSongIndex();
-          if (!isCurrent()) return;
-          if (nextAvailableIndex != null) {
-            print(
-                '[PlaybackManager] Found available song at index $nextAvailableIndex, skipping to it');
-            _queue.jumpToIndex(nextAvailableIndex);
-            await _playCurrentSong(); // Recursive call to play the available song
-          } else {
-            print(
-                '[PlaybackManager] No available songs in queue, stopping playback');
-            await _audioPlayer.stop();
-            _notifyStateChanged();
-          }
-          return; // Don't continue with playback logic
+          rethrow;
+        }
+        if (source == PlaybackSource.stream) {
+          await _fallBackToOfflineCopy(
+            autoPlay: autoPlay,
+            restartStatsTracking: restartStatsTracking,
+            isResume: isResume,
+          );
+          return;
+        }
+        rethrow;
       }
 
-      // If we have a restored position, load without playing, seek, then play
-      final shouldDeferGaplessPreparation =
-          playbackSource == PlaybackSource.stream &&
-              !_qualityService.allowsSpeculativeMediaDownloads;
-      // Preparing the next track may request a stream ticket; never let that
-      // stall the song the listener actually picked (it degrades to non-
-      // gapless when it can't resolve in time).
-      final upcoming = shouldDeferGaplessPreparation
+      if (source == PlaybackSource.stream) {
+        if (_qualityService.allowsSpeculativeMediaDownloads) {
+          _cacheFullArtworkInBackground(song, media.artworkUri);
+          _cacheSongInBackgroundImpl(song);
+        }
+        _warmNextStreamInBackgroundImpl(quality!);
+      }
+
+      final deferGapless = source == PlaybackSource.stream &&
+          !_qualityService.allowsSpeculativeMediaDownloads;
+      final upcoming = deferGapless
           ? null
           : await _resolveNextGaplessItem(song).timeout(
               _streamStartStallTimeout,
               onTimeout: () => null,
             );
       _deferredGaplessSongId =
-          shouldDeferGaplessPreparation && _gaplessPlayback.isEnabled
-              ? song.id
-              : null;
+          deferGapless && _gaplessPlayback.isEnabled ? song.id : null;
+
       try {
-        // A newer skip started while this one was resolving its stream/source;
-        // don't touch the audio player — the newer load owns playback now.
         if (!isCurrent()) return;
-
+        final usePlay = autoPlay && _restoredPosition == null;
+        await _capByDeadline(
+          usePlay
+              ? _audioPlayer.playSong(
+                  song,
+                  media.url,
+                  artworkUri: media.artworkUri,
+                  upcoming: upcoming,
+                )
+              : _audioPlayer.loadSong(
+                  song,
+                  media.url,
+                  artworkUri: media.artworkUri,
+                  upcoming: upcoming,
+                ),
+          offlineFallbackDeadline,
+        );
         if (_restoredPosition != null) {
-          await _capByOfflineFallbackDeadline(
-            _audioPlayer.loadSong(
-              song,
-              audioUrl,
-              artworkUri: artworkUri,
-              upcoming: upcoming,
-            ),
-            offlineFallbackDeadline,
-          );
-
           if (!isCurrent()) return;
-          // Wait for the audio player to be fully ready before seeking
           await Future.delayed(const Duration(milliseconds: 500));
           if (!isCurrent()) return;
-
           await _audioPlayer.seekLocal(_restoredPosition!);
           if (!isCurrent()) return;
-
           _notifyStateChanged();
-
           if (autoPlay) {
             await _audioPlayer.resumeLocal();
             if (!isCurrent()) return;
           }
-
-          _restoredPosition = null; // Clear so it doesn't affect next song
-        } else {
-          if (autoPlay) {
-            await _capByOfflineFallbackDeadline(
-              _audioPlayer.playSong(
-                song,
-                audioUrl,
-                artworkUri: artworkUri,
-                upcoming: upcoming,
-              ),
-              offlineFallbackDeadline,
-            );
-          } else {
-            await _capByOfflineFallbackDeadline(
-              _audioPlayer.loadSong(
-                song,
-                audioUrl,
-                artworkUri: artworkUri,
-                upcoming: upcoming,
-              ),
-              offlineFallbackDeadline,
-            );
-          }
+          _restoredPosition = null;
         }
       } on TimeoutException {
         if (!isCurrent()) return;
         if (offlineFallbackDeadline == null) rethrow;
-        print('[PlaybackManager] Stream load stalled past '
-            '${_streamStartStallTimeout.inSeconds}s, '
-            'falling back to on-device copy');
         await _fallBackToOfflineCopy(
           autoPlay: autoPlay,
           restartStatsTracking: restartStatsTracking,
@@ -331,33 +201,18 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
         return;
       }
 
-      // Bail out if superseded during the load so we don't overwrite the newer
-      // track's stats / colors / notification with this stale one.
       if (!isCurrent()) return;
-
       _unplayableSkipStreak = 0;
-
       if (restartStatsTracking) {
-        print(
-            '[PlaybackManager] About to call onSongStarted for: ${song.title}');
         _statsService.onSongStarted(song, isResume: isResume);
-        print('[PlaybackManager] onSongStarted called successfully');
       }
-
       ColorExtractionService().extractColorsForSong(song);
-    } catch (e, stackTrace) {
+    } catch (e) {
       if (!isCurrent()) return;
-      print('[PlaybackManager] ERROR in _playCurrentSong: $e');
-      print('[PlaybackManager] Stack trace: $stackTrace');
-      // Legacy mode and older servers issue stream URLs without checking the
-      // library, so a deleted song only fails here at player-load time. When
-      // the synced local library confirms the id no longer exists, skip it
-      // instead of halting the queue on an unplayable entry.
+      debugPrint('[PlaybackManager] Error in _playCurrentSong: $e');
       if (!(e is ApiException && e.isCode('MUSIC_UNAVAILABLE')) &&
           await _isSongGoneFromLibrary(song.id)) {
         if (!isCurrent()) return;
-        print('[PlaybackManager] Song ${song.id} confirmed gone from library, '
-            'auto-skipping unplayable entry');
         await _skipUnplayableSong(
           song,
           autoPlay: autoPlay,
@@ -369,23 +224,72 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
     }
   }
 
-  /// True only when the synced local library can positively confirm the song
-  /// id no longer exists. Stays false offline or before the first library
-  /// bootstrap, so genuine network errors keep their existing behavior.
+  Future<({String url, Uri? artworkUri})?> _resolveTrackMedia(
+    Song song,
+    PlaybackSource source, {
+    StreamingQuality? quality,
+    DateTime? deadline,
+  }) async {
+    switch (source) {
+      case PlaybackSource.local:
+        final path = _offlineService.getLocalFilePath(song.id);
+        return path == null
+            ? null
+            : (url: 'file://$path', artworkUri: await _cachedArtworkUri(song));
+      case PlaybackSource.cached:
+        final path = await _offlineService.getCachedFilePath(song.id);
+        return path == null
+            ? null
+            : (url: 'file://$path', artworkUri: await _cachedArtworkUri(song));
+      case PlaybackSource.stream:
+        if (_connectionService.apiClient == null) return null;
+        final url = await _capByDeadline(
+          _getStreamUrlWithRetryImpl(
+            song,
+            quality ?? _qualityService.getCurrentStreamingQuality(),
+          ),
+          deadline,
+        );
+        return (url: url, artworkUri: _serverArtworkUri(song, url));
+      case PlaybackSource.unavailable:
+        return null;
+    }
+  }
+
+  Future<Uri?> _cachedArtworkUri(Song song) async {
+    final path = await _cacheManager.getArtworkPathWithFallback(
+      song.albumId ?? 'song_${song.id}',
+      song.albumId != null ? '${song.albumId}_thumb' : null,
+    );
+    return path != null ? Uri.file(path) : null;
+  }
+
+  Uri _serverArtworkUri(Song song, String audioUrl) {
+    final baseUrl = _connectionService.apiClient!.baseUrl;
+    var uri = Uri.parse(
+      song.albumId != null
+          ? '$baseUrl/artwork/${song.albumId}'
+          : '$baseUrl/song-artwork/${song.id}',
+    );
+    if (_connectionService.isAuthenticated) {
+      final token = Uri.tryParse(audioUrl)?.queryParameters['streamToken'];
+      if (token != null && token.isNotEmpty) {
+        uri = uri.replace(queryParameters: {'streamToken': token});
+      }
+    }
+    return uri;
+  }
+
   Future<bool> _isSongGoneFromLibrary(String songId) async {
     if (_offlineService.isOffline) return false;
     try {
-      if (!await _libraryRepository.hasCompletedBootstrap()) return false;
-      return await _libraryRepository.getSongById(songId) == null;
+      return await _libraryRepository.hasCompletedBootstrap() &&
+          await _libraryRepository.getSongById(songId) == null;
     } catch (_) {
       return false;
     }
   }
 
-  /// Skips past a song that can never play (deleted from the server library),
-  /// notifying the UI which track was skipped. The streak cap stops the chain
-  /// once every remaining queue entry has been tried, so a queue made entirely
-  /// of stale ids halts instead of cycling forever under repeat-all.
   Future<void> _skipUnplayableSong(
     Song song, {
     required bool autoPlay,
@@ -395,24 +299,17 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
     _unplayableSongController.add(song);
     _unplayableSkipStreak++;
 
-    final exhaustedQueue = _unplayableSkipStreak >= _queue.length;
-    final int? nextIndex;
-    if (exhaustedQueue) {
-      nextIndex = null;
-    } else if (_queue.hasNext) {
-      nextIndex = _queue.currentIndex + 1;
-    } else if (_repeatMode == RepeatMode.all && _queue.length > 1) {
-      nextIndex = 0;
-    } else {
-      nextIndex = null;
-    }
+    final int? nextIndex = _unplayableSkipStreak >= _queue.length
+        ? null
+        : _queue.hasNext
+            ? _queue.currentIndex + 1
+            : (_repeatMode == RepeatMode.all && _queue.length > 1 ? 0 : null);
 
     if (nextIndex == null) {
-      print('[PlaybackManager] No playable song to skip to, stopping playback');
       _unplayableSkipStreak = 0;
       await _audioPlayer.stop();
       _notifyStateChanged();
-      await _saveState();
+      await _saveStateImpl();
       return;
     }
 
@@ -425,25 +322,16 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
       restartStatsTracking: restartStatsTracking,
     );
     _notifyStateChanged();
-    await _saveState();
+    await _saveStateImpl();
   }
 
-  /// Caps a stream-startup step by the shared stall deadline, or passes the
-  /// future through untouched when no on-device fallback exists.
-  Future<T> _capByOfflineFallbackDeadline<T>(
-    Future<T> future,
-    DateTime? deadline,
-  ) {
+  Future<T> _capByDeadline<T>(Future<T> future, DateTime? deadline) {
     if (deadline == null) return future;
     var remaining = deadline.difference(DateTime.now());
     if (remaining < _minStreamStartGrace) remaining = _minStreamStartGrace;
     return future.timeout(remaining);
   }
 
-  /// Replays the current song from its downloaded/cached copy after stream
-  /// startup stalled, and probes the connection in the background so a truly
-  /// dead network flips the whole app into auto-offline mode promptly instead
-  /// of waiting for the periodic heartbeat.
   Future<void> _fallBackToOfflineCopy({
     required bool autoPlay,
     required bool restartStatsTracking,
@@ -464,7 +352,6 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
         (song.albumArtist?.trim().isNotEmpty ?? false)) {
       return song;
     }
-
     final album = await AlbumMetadataResolver().resolve(song.albumId);
     if (album == null) return song;
     return song.copyWith(
@@ -484,102 +371,46 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
     }
     final songs = List<Song>.from(_queue.songs);
     songs[_queue.currentIndex] = replacement;
-    _queue = PlaybackQueue(
-      songs: songs,
-      currentIndex: _queue.currentIndex,
-    );
+    _queue = PlaybackQueue(songs: songs, currentIndex: _queue.currentIndex);
+  }
+
+  Future<int?> _resolveNextIndexForGapless() async {
+    if (_queue.hasNext) return _findNextAvailableSongIndexImpl();
+    if (_repeatMode == RepeatMode.all && _queue.length > 1) {
+      return _findNextAvailableSongIndexFromImpl(0);
+    }
+    return null;
   }
 
   Future<GaplessPlaybackItem?> _resolveNextGaplessItem(
-    Song expectedCurrentSong,
+    Song expectedCurrent,
   ) async {
     if (!_gaplessPlayback.isEnabled ||
         _castService.isConnected ||
         _repeatMode == RepeatMode.one ||
-        _queue.currentSong?.id != expectedCurrentSong.id) {
+        _queue.currentSong?.id != expectedCurrent.id) {
       return null;
     }
-
-    int? nextIndex;
-    if (_queue.hasNext) {
-      nextIndex = await _findNextAvailableSongIndex();
-    } else if (_repeatMode == RepeatMode.all && _queue.length > 1) {
-      nextIndex = await _findNextAvailableSongIndexFrom(0);
-    }
+    final nextIndex = await _resolveNextIndexForGapless();
     if (nextIndex == null ||
-        _queue.currentSong?.id != expectedCurrentSong.id ||
+        _queue.currentSong?.id != expectedCurrent.id ||
         nextIndex < 0 ||
         nextIndex >= _queue.length ||
-        // A gapless item starts from 0:00; a resuming song must load normally.
         identical(_queue.songs[nextIndex], _resumeSong)) {
       return null;
     }
-
-    return _resolveGaplessItem(_queue.songs[nextIndex]);
-  }
-
-  Future<GaplessPlaybackItem?> _resolveGaplessItem(Song song) async {
     try {
-      // Gapless tracks bypass _playCurrentSong at the transition boundary, so
-      // they must carry the same resolved metadata into the prepared item.
-      song = await _resolveAlbumMetadata(song);
-      final source = await _offlineService.getPlaybackSource(song.id);
-      String streamUrl;
-      Uri? artworkUri;
-
-      switch (source) {
-        case PlaybackSource.local:
-          final path = _offlineService.getLocalFilePath(song.id);
-          if (path == null) return null;
-          streamUrl = 'file://$path';
-          break;
-        case PlaybackSource.cached:
-          final path = await _offlineService.getCachedFilePath(song.id);
-          if (path == null) return null;
-          streamUrl = 'file://$path';
-          break;
-        case PlaybackSource.stream:
-          if (_connectionService.apiClient == null) return null;
-          final quality = _qualityService.getCurrentStreamingQuality();
-          streamUrl = await _getStreamUrlWithRetry(song, quality);
-
-          final baseUrl = _connectionService.apiClient!.baseUrl;
-          artworkUri = song.albumId != null
-              ? Uri.parse('$baseUrl/artwork/${song.albumId}')
-              : Uri.parse('$baseUrl/song-artwork/${song.id}');
-          if (_connectionService.isAuthenticated) {
-            final token = _extractStreamToken(streamUrl);
-            if (token != null && token.isNotEmpty) {
-              artworkUri = artworkUri.replace(
-                queryParameters: {'streamToken': token},
-              );
-            }
-          }
-          break;
-        case PlaybackSource.unavailable:
-          return null;
-      }
-
-      if (source == PlaybackSource.local || source == PlaybackSource.cached) {
-        final primaryKey = song.albumId ?? 'song_${song.id}';
-        final fallbackKey =
-            song.albumId != null ? '${song.albumId}_thumb' : null;
-        final artworkPath = await _cacheManager.getArtworkPathWithFallback(
-          primaryKey,
-          fallbackKey,
-        );
-        if (artworkPath != null) artworkUri = Uri.file(artworkPath);
-      }
-
+      final nextSong = await _resolveAlbumMetadata(_queue.songs[nextIndex]);
+      final source = await _offlineService.getPlaybackSource(nextSong.id);
+      final media = await _resolveTrackMedia(nextSong, source);
+      if (media == null) return null;
       return GaplessPlaybackItem(
-        song: song,
-        streamUrl: streamUrl,
-        artworkUri: artworkUri,
+        song: nextSong,
+        streamUrl: media.url,
+        artworkUri: media.artworkUri,
       );
     } catch (e) {
-      debugPrint(
-        '[PlaybackManager] Could not prepare gapless source for ${song.title}: $e',
-      );
+      debugPrint('[PlaybackManager] Gapless prep failed: $e');
       return null;
     }
   }
@@ -593,7 +424,6 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
         _localPlaybackGuard.isSuspended) {
       return;
     }
-
     if (!_qualityService.allowsSpeculativeMediaDownloads &&
         !hasSpeculativeGaplessHeadroom(
           position: _audioPlayer.position,
@@ -626,19 +456,12 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
       return;
     }
 
-    int? nextIndex;
-    if (_queue.hasNext) {
-      nextIndex = await _findNextAvailableSongIndex();
-    } else if (_repeatMode == RepeatMode.all && _queue.length > 1) {
-      nextIndex = await _findNextAvailableSongIndexFrom(0);
-    }
+    final nextIndex = await _resolveNextIndexForGapless();
     if (!_localPlaybackGuard.isCurrent(generation)) return;
     if (nextIndex == null ||
         nextIndex < 0 ||
         nextIndex >= _queue.length ||
         _queue.songs[nextIndex].id != transition.currentSong.id) {
-      // The queue changed while an old source was crossing the boundary.
-      // Load the queue's actual next item instead of publishing stale state.
       if (_queue.currentSong?.id == transition.previousSong.id) {
         await _skipNextImpl(completedNaturally: true);
       }
@@ -647,103 +470,71 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
 
     _isHandlingGaplessTransition = true;
     try {
-      final previousIndex = _queue.currentIndex;
-      final previousSong = _queue.currentSong;
-      final currentSong = await _resolveAlbumMetadata(transition.currentSong);
+      final prevIdx = _queue.currentIndex;
+      final prevSong = _queue.currentSong;
+      final nextSong = await _resolveAlbumMetadata(transition.currentSong);
       if (!_localPlaybackGuard.isCurrent(generation)) return;
+
       final stopStats = _statsService.onSongStopped(completedNaturally: true);
       _queue.jumpToIndex(nextIndex);
-      _replaceQueuedSongMetadata(_queue.currentSong!, currentSong);
-      _consumeOneShotQueueItem(previousIndex, previousSong);
+      _replaceQueuedSongMetadata(_queue.currentSong!, nextSong);
+      _consumeOneShotQueueItem(prevIdx, prevSong);
       _restoredPosition = null;
       _pendingUiPosition = null;
       _notifyStateChanged();
 
       await stopStats;
       if (!_localPlaybackGuard.isCurrent(generation)) return;
-      _statsService.onSongStarted(currentSong);
-      ColorExtractionService().extractColorsForSong(currentSong);
-      await _saveState();
-      await _refreshGaplessQueue();
-    } catch (e, stackTrace) {
+      _statsService.onSongStarted(nextSong);
+      ColorExtractionService().extractColorsForSong(nextSong);
+      await _saveStateImpl();
+      await _refreshGaplessQueueImpl();
+    } catch (e) {
       debugPrint('[PlaybackManager] Gapless transition failed: $e');
-      debugPrintStack(stackTrace: stackTrace);
     } finally {
       _isHandlingGaplessTransition = false;
     }
   }
 
   void _cacheSongInBackgroundImpl(Song song) async {
-    if (_connectionService.apiClient == null ||
-        !_qualityService.allowsSpeculativeMediaDownloads) {
+    final apiClient = _connectionService.apiClient;
+    if (apiClient == null || !_qualityService.allowsSpeculativeMediaDownloads) {
       return;
     }
-
-    final apiClient = _connectionService.apiClient!;
-    final downloadQuality = _qualityService.getDownloadQuality();
-    final downloadMode = _qualityService.getDownloadOriginal()
-        ? 'original'
-        : downloadQuality.name;
-
-    String downloadUrl;
-
+    final q = _qualityService.getDownloadQuality();
+    final String url;
     if (_connectionService.isAuthenticated) {
       try {
-        final qualityParam = downloadQuality != StreamingQuality.high
-            ? downloadQuality.toApiParam()
-            : null;
-        final ticketResponse = await apiClient.getStreamTicket(
+        final ticket = await apiClient.getStreamTicket(
           song.id,
-          quality: qualityParam,
+          quality: q != StreamingQuality.high ? q.toApiParam() : null,
         );
-        downloadUrl = apiClient.getDownloadUrlWithToken(
+        url = apiClient.getDownloadUrlWithToken(
           song.id,
-          ticketResponse.streamToken,
-          quality: downloadQuality,
+          ticket.streamToken,
+          quality: q,
         );
-      } catch (e) {
-        print('[PlaybackManager] Failed to get stream ticket for caching: $e');
+      } catch (_) {
         return;
       }
     } else {
-      final baseDownloadUrl = apiClient.getDownloadUrl(song.id);
-      downloadUrl = _qualityService.getDownloadUrlWithQuality(baseDownloadUrl);
+      url = _qualityService
+          .getDownloadUrlWithQuality(apiClient.getDownloadUrl(song.id));
     }
-
-    unawaited(() async {
-      try {
-        final started = await _cacheManager.cacheSong(song.id, downloadUrl);
-        if (started) {
-          print(
-              '[PlaybackManager] Started background caching for: ${song.title} (mode: $downloadMode)');
-        }
-      } catch (e) {
-        print('[PlaybackManager] Failed to start background cache: $e');
-      }
-    }());
+    unawaited(_cacheManager.cacheSong(song.id, url).catchError((_) => false));
   }
 
   void _cacheFullArtworkInBackground(Song song, Uri? artworkUri) {
     if (artworkUri == null) return;
-
-    final cacheKey = song.albumId ?? 'song_${song.id}';
-    final artworkUrl = artworkUri.toString();
-
-    unawaited(() async {
-      try {
-        final cachedPath = await _cacheManager.cacheArtwork(
-          cacheKey,
-          artworkUrl,
-          priority: MediaRequestPriority.nearby,
-        );
-        if (cachedPath != null) {
-          debugPrint(
-              '[PlaybackManager] Cached full artwork for: ${song.title}');
-        }
-      } catch (e) {
-        debugPrint('[PlaybackManager] Failed to cache full artwork: $e');
-      }
-    }());
+    unawaited(
+      _cacheManager
+          .cacheArtwork(
+            song.albumId ?? 'song_${song.id}',
+            artworkUri.toString(),
+            priority: MediaRequestPriority.nearby,
+          )
+          .catchError((_) => null),
+    );
   }
 
   Future<String> _getStreamUrlWithRetryImpl(
@@ -751,49 +542,27 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
     StreamingQuality quality,
   ) async {
     final apiClient = _connectionService.apiClient!;
-
     if (!_connectionService.isAuthenticated) {
       return apiClient.getStreamUrlWithQuality(song.id, quality);
     }
-
     final qualityParam =
         quality != StreamingQuality.high ? quality.toApiParam() : null;
-
-    try {
-      print(
-          '[PlaybackManager] Requesting stream ticket for authenticated streaming...');
-      final ticketResponse = await apiClient.getStreamTicket(
-        song.id,
-        quality: qualityParam,
-      );
-      print('[PlaybackManager] Got stream ticket, streaming with token');
+    Future<String> fetchUrl() async {
+      final ticket =
+          await apiClient.getStreamTicket(song.id, quality: qualityParam);
       return apiClient.getStreamUrlWithToken(
         song.id,
-        ticketResponse.streamToken,
+        ticket.streamToken,
         quality: quality,
       );
-    } on ApiException catch (e) {
-      if (e.isCode(ApiErrorCodes.streamTokenExpired)) {
-        print('[PlaybackManager] Stream token expired, retrying once...');
-        final retryTicketResponse = await apiClient.getStreamTicket(
-          song.id,
-          quality: qualityParam,
-        );
-        print('[PlaybackManager] Got fresh stream ticket on retry');
-        return apiClient.getStreamUrlWithToken(
-          song.id,
-          retryTicketResponse.streamToken,
-          quality: quality,
-        );
-      }
-      rethrow;
     }
-  }
 
-  String? _extractStreamTokenImpl(String url) {
-    final uri = Uri.tryParse(url);
-    if (uri == null) return null;
-    return uri.queryParameters['streamToken'];
+    try {
+      return await fetchUrl();
+    } on ApiException catch (e) {
+      if (!e.isCode(ApiErrorCodes.streamTokenExpired)) rethrow;
+      return fetchUrl();
+    }
   }
 
   void _warmNextStreamInBackgroundImpl(StreamingQuality quality) {
@@ -804,7 +573,6 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
         !_connectionService.isAuthenticated) {
       return;
     }
-
     final qualityParam =
         quality != StreamingQuality.high ? quality.toApiParam() : null;
     final key = '${nextSong.id}:${qualityParam ?? 'high'}';
@@ -813,13 +581,12 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
 
     unawaited(() async {
       try {
-        final source = await _offlineService.getPlaybackSource(nextSong.id);
-        if (source != PlaybackSource.stream) return;
+        if (await _offlineService.getPlaybackSource(nextSong.id) !=
+            PlaybackSource.stream) {
+          return;
+        }
         await apiClient.warmStreams([nextSong.id], quality: qualityParam);
-        print('[PlaybackManager] Warmed next stream: ${nextSong.title}');
-      } catch (e) {
-        print('[PlaybackManager] Failed to warm next stream: $e');
-      }
+      } catch (_) {}
     }());
   }
 }

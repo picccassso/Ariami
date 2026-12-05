@@ -1,37 +1,32 @@
 import 'dart:typed_data';
 
-const _jpegSignature = [0xFF, 0xD8, 0xFF];
-const _pngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-const _riffSignature = [0x52, 0x49, 0x46, 0x46];
-const _webpSignature = [0x57, 0x45, 0x42, 0x50];
+const _jpegSig = [0xFF, 0xD8, 0xFF];
+const _pngSig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+const _riffSig = [0x52, 0x49, 0x46, 0x46];
+const _webpSig = [0x57, 0x45, 0x42, 0x50];
 
-bool _matches(Uint8List bytes, List<int> signature, [int offset = 0]) {
-  if (bytes.length < offset + signature.length) return false;
-  for (var i = 0; i < signature.length; i++) {
-    if (bytes[offset + i] != signature[i]) return false;
+bool _matches(Uint8List bytes, List<int> sig, [int offset = 0]) {
+  if (bytes.length < offset + sig.length) return false;
+  for (var i = 0; i < sig.length; i++) {
+    if (bytes[offset + i] != sig[i]) return false;
   }
   return true;
 }
 
-/// Whether [bytes] begin with the full 8-byte PNG signature.
-bool hasPngSignature(Uint8List bytes) => _matches(bytes, _pngSignature);
+bool hasPngSignature(Uint8List bytes) => _matches(bytes, _pngSig);
 
-/// Sniffs an image's content type from its magic bytes, falling back to the
-/// [fileName] extension. [jpegPngOnly] limits it to JPEG/PNG (no WebP) and
-/// requires the full PNG signature; otherwise a 4-byte PNG prefix suffices.
 String? detectImageContentType(
   Uint8List bytes,
   String? fileName, {
   bool jpegPngOnly = false,
 }) {
-  if (_matches(bytes, _jpegSignature)) return 'image/jpeg';
-  if (_matches(
-      bytes, jpegPngOnly ? _pngSignature : _pngSignature.sublist(0, 4))) {
+  if (_matches(bytes, _jpegSig)) return 'image/jpeg';
+  if (_matches(bytes, jpegPngOnly ? _pngSig : _pngSig.sublist(0, 4))) {
     return 'image/png';
   }
   if (!jpegPngOnly &&
-      _matches(bytes, _riffSignature) &&
-      _matches(bytes, _webpSignature, 8)) {
+      _matches(bytes, _riffSig) &&
+      _matches(bytes, _webpSig, 8)) {
     return 'image/webp';
   }
   final lower = fileName?.toLowerCase() ?? '';

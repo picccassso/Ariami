@@ -1,11 +1,6 @@
 import 'package:shared_preferences/shared_preferences.dart';
-
 import '../../models/download_task.dart';
 
-/// Tracks explicit downloads whose server-side library items were removed.
-///
-/// Streaming cache entries are intentionally excluded: offline copies only
-/// represent downloads the user explicitly chose to keep on the device.
 class OfflineCopyService {
   static const _retainedSongIdsKey = 'offline_copy_song_ids';
   static const _retainedAlbumIdsKey = 'offline_copy_album_ids';
@@ -50,26 +45,26 @@ class OfflineCopyService {
   }) async {
     await initialize();
 
-    final completedTasks =
-        tasks.where((task) => task.status == DownloadStatus.completed).toList();
-    final retainedAlbumIds = completedTasks
-        .where((task) =>
-            task.albumId != null && !serverAlbumIds.contains(task.albumId))
-        .map((task) => task.albumId!)
-        .toSet();
-    final retainedSongIds = completedTasks
-        .where((task) =>
-            !serverSongIds.contains(task.songId) ||
-            (task.albumId != null && retainedAlbumIds.contains(task.albumId)))
-        .map((task) => task.songId)
-        .toSet();
+    final completed =
+        tasks.where((t) => t.status == DownloadStatus.completed).toList();
+    final albums = {
+      for (final t in completed)
+        if (t.albumId != null && !serverAlbumIds.contains(t.albumId))
+          t.albumId!,
+    };
+    final songs = {
+      for (final t in completed)
+        if (!serverSongIds.contains(t.songId) ||
+            (t.albumId != null && albums.contains(t.albumId)))
+          t.songId,
+    };
 
     _retainedSongIds
       ..clear()
-      ..addAll(retainedSongIds);
+      ..addAll(songs);
     _retainedAlbumIds
       ..clear()
-      ..addAll(retainedAlbumIds);
+      ..addAll(albums);
     await _persist();
   }
 
@@ -102,12 +97,9 @@ class OfflineCopyService {
     _isInitialized = false;
   }
 
-  /// Returns true only the first time a retained item is opened.
   Future<bool> claimNotice(String itemType, String itemId) async {
     await initialize();
-    final noticeId = '$itemType:$itemId';
-    if (!_shownNoticeIds.add(noticeId)) return false;
-
+    if (!_shownNoticeIds.add('$itemType:$itemId')) return false;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_shownNoticeIdsKey, _shownNoticeIds.toList());
     return true;
@@ -115,11 +107,13 @@ class OfflineCopyService {
 
   Future<void> _persist() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_retainedSongIdsKey, _retainedSongIds.toList());
-    await prefs.setStringList(_retainedAlbumIdsKey, _retainedAlbumIds.toList());
-    await prefs.setStringList(
-      _retainedPlaylistIdsKey,
-      _retainedPlaylistIds.toList(),
-    );
+    await Future.wait([
+      prefs.setStringList(_retainedSongIdsKey, _retainedSongIds.toList()),
+      prefs.setStringList(_retainedAlbumIdsKey, _retainedAlbumIds.toList()),
+      prefs.setStringList(
+        _retainedPlaylistIdsKey,
+        _retainedPlaylistIds.toList(),
+      ),
+    ]);
   }
 }

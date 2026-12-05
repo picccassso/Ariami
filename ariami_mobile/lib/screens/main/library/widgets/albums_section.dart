@@ -6,6 +6,54 @@ import '../../../../widgets/library/album_list_item.dart';
 import '../../../../widgets/library/genre_label.dart';
 import '../library_state.dart';
 
+Widget buildLibraryAlbumWidget({
+  required AlbumModel album,
+  required LibraryState state,
+  required bool isOffline,
+  required bool isGridView,
+  required Function(AlbumModel) onAlbumTap,
+  required Function(AlbumModel) onAlbumLongPress,
+  required bool isSelectionMode,
+  required Set<String> selectedAlbumIds,
+  bool? isPinnedOverride,
+}) {
+  final hasDownloads = state.hasAlbumDownloads(album.id);
+  final isOfflineCopy = state.isOfflineCopyAlbum(album.id);
+  final isAvailable = !isOffline || hasDownloads;
+  final key = ValueKey('album-${album.id}');
+  final genre = genreSummary(state.albumGenres(album.id));
+  final isPinned = isPinnedOverride ?? state.isAlbumPinned(album.id);
+  final isSelected = selectedAlbumIds.contains(album.id);
+
+  return isGridView
+      ? AlbumGridItem(
+          key: key,
+          album: album,
+          onTap: isAvailable ? () => onAlbumTap(album) : null,
+          onLongPress: () => onAlbumLongPress(album),
+          isAvailable: isAvailable,
+          hasDownloadedSongs: hasDownloads,
+          isOfflineCopy: isOfflineCopy,
+          isPinned: isPinned,
+          isSelectionMode: isSelectionMode,
+          isSelected: isSelected,
+          genre: genre,
+        )
+      : AlbumListItem(
+          key: key,
+          album: album,
+          onTap: isAvailable ? () => onAlbumTap(album) : null,
+          onLongPress: () => onAlbumLongPress(album),
+          isAvailable: isAvailable,
+          hasDownloadedSongs: hasDownloads,
+          isOfflineCopy: isOfflineCopy,
+          isPinned: isPinned,
+          isSelectionMode: isSelectionMode,
+          isSelected: isSelected,
+          genre: genre,
+        );
+}
+
 class AlbumsSection extends StatelessWidget {
   final LibraryState state;
   final bool isOffline;
@@ -26,18 +74,17 @@ class AlbumsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final albumsToShow = List<AlbumModel>.of(state.albumsToShow)
+    final albums = List<AlbumModel>.of(state.albumsToShow)
       ..sort((a, b) {
-        final aPinned = state.isAlbumPinned(a.id);
-        final bPinned = state.isAlbumPinned(b.id);
-        if (aPinned != bPinned) return aPinned ? -1 : 1;
-        return 0;
+        final aPin = state.isAlbumPinned(a.id);
+        final bPin = state.isAlbumPinned(b.id);
+        return aPin == bPin ? 0 : (aPin ? -1 : 1);
       });
 
-    if (albumsToShow.isEmpty) {
+    if (albums.isEmpty) {
       return SliverToBoxAdapter(
         child: Padding(
-          padding: const EdgeInsets.all(16.0),
+          padding: const EdgeInsets.all(16),
           child: Text(
             state.showDownloadedOnly
                 ? 'No albums with downloaded songs'
@@ -49,62 +96,28 @@ class AlbumsSection extends StatelessWidget {
       );
     }
 
-    if (state.isGridView) {
-      return SliverPadding(
-        padding: const EdgeInsets.all(16.0),
-        sliver: SliverGrid(
-          gridDelegate: responsiveCardGridDelegate(),
-          delegate: SliverChildBuilderDelegate(
-            (context, index) {
-              final album = albumsToShow[index];
-              final hasDownloads = state.hasAlbumDownloads(album.id);
-              final isOfflineCopy = state.isOfflineCopyAlbum(album.id);
-              final isAvailable = !isOffline || hasDownloads;
-
-              return AlbumGridItem(
-                key: ValueKey('album-${album.id}'),
-                album: album,
-                onTap: isAvailable ? () => onAlbumTap(album) : null,
-                onLongPress: () => onAlbumLongPress(album),
-                isAvailable: isAvailable,
-                hasDownloadedSongs: hasDownloads,
-                isOfflineCopy: isOfflineCopy,
-                isPinned: state.isAlbumPinned(album.id),
-                isSelectionMode: isSelectionMode,
-                isSelected: selectedAlbumIds.contains(album.id),
-                genre: genreSummary(state.albumGenres(album.id)),
-              );
-            },
-            childCount: albumsToShow.length,
-          ),
-        ),
-      );
-    }
-
-    return SliverList(
-      delegate: SliverChildBuilderDelegate(
-        (context, index) {
-          final album = albumsToShow[index];
-          final hasDownloads = state.hasAlbumDownloads(album.id);
-          final isOfflineCopy = state.isOfflineCopyAlbum(album.id);
-          final isAvailable = !isOffline || hasDownloads;
-
-          return AlbumListItem(
-            key: ValueKey('album-${album.id}'),
-            album: album,
-            onTap: isAvailable ? () => onAlbumTap(album) : null,
-            onLongPress: () => onAlbumLongPress(album),
-            isAvailable: isAvailable,
-            hasDownloadedSongs: hasDownloads,
-            isOfflineCopy: isOfflineCopy,
-            isPinned: state.isAlbumPinned(album.id),
-            isSelectionMode: isSelectionMode,
-            isSelected: selectedAlbumIds.contains(album.id),
-            genre: genreSummary(state.albumGenres(album.id)),
-          );
-        },
-        childCount: albumsToShow.length,
+    final delegate = SliverChildBuilderDelegate(
+      (_, i) => buildLibraryAlbumWidget(
+        album: albums[i],
+        state: state,
+        isOffline: isOffline,
+        isGridView: state.isGridView,
+        onAlbumTap: onAlbumTap,
+        onAlbumLongPress: onAlbumLongPress,
+        isSelectionMode: isSelectionMode,
+        selectedAlbumIds: selectedAlbumIds,
       ),
+      childCount: albums.length,
     );
+
+    return state.isGridView
+        ? SliverPadding(
+            padding: const EdgeInsets.all(16),
+            sliver: SliverGrid(
+              gridDelegate: responsiveCardGridDelegate(),
+              delegate: delegate,
+            ),
+          )
+        : SliverList(delegate: delegate);
   }
 }

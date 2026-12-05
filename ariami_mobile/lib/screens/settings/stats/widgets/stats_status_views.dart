@@ -4,27 +4,10 @@ class StatsErrorState extends StatelessWidget {
   const StatsErrorState({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.error_outline_rounded,
-              size: 48, color: isDark ? Colors.grey[800] : Colors.grey[200]),
-          const SizedBox(height: 16),
-          Text(
-            'Error loading statistics',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: isDark ? Colors.grey[600] : Colors.grey[400],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const StatsEmptyState(
+        'Error loading statistics',
+        icon: Icons.error_outline_rounded,
+      );
 }
 
 class StatsLoadingState extends StatelessWidget {
@@ -55,8 +38,11 @@ class StatsEmptyState extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon ?? Icons.music_note_rounded,
-              size: 48, color: isDark ? Colors.grey[800] : Colors.grey[200]),
+          Icon(
+            icon ?? Icons.music_note_rounded,
+            size: 48,
+            color: isDark ? Colors.grey[800] : Colors.grey[200],
+          ),
           const SizedBox(height: 16),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 48),

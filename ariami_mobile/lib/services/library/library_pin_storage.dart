@@ -1,5 +1,4 @@
 import 'dart:convert';
-
 import 'package:shared_preferences/shared_preferences.dart';
 
 class LibraryPinStorage {
@@ -7,22 +6,17 @@ class LibraryPinStorage {
 
   static String keyForUser(String? userId) {
     final normalized = userId?.trim();
-    if (normalized == null || normalized.isEmpty) {
-      return legacyKey;
-    }
-    return '${legacyKey}_$normalized';
+    return (normalized == null || normalized.isEmpty)
+        ? legacyKey
+        : '${legacyKey}_$normalized';
   }
 
   static Future<Set<String>> loadForUser(String? userId) async {
     final prefs = await SharedPreferences.getInstance();
-    final jsonString = prefs.getString(keyForUser(userId));
-    if (jsonString == null || jsonString.isEmpty) {
-      return <String>{};
-    }
-
+    final raw = prefs.getString(keyForUser(userId));
+    if (raw == null || raw.isEmpty) return <String>{};
     try {
-      final decoded = jsonDecode(jsonString) as List<dynamic>;
-      return decoded.cast<String>().toSet();
+      return (jsonDecode(raw) as List<dynamic>).cast<String>().toSet();
     } catch (_) {
       return <String>{};
     }
@@ -39,23 +33,16 @@ class LibraryPinStorage {
     );
   }
 
-  /// One-time migration path from legacy global pins to the logging-out user.
   static Future<void> migrateLegacyPinsToUser(String userId) async {
     final normalized = userId.trim();
-    if (normalized.isEmpty) {
-      return;
-    }
+    if (normalized.isEmpty) return;
 
     final prefs = await SharedPreferences.getInstance();
     final scopedKey = keyForUser(normalized);
-    if (prefs.containsKey(scopedKey)) {
-      return;
-    }
+    if (prefs.containsKey(scopedKey)) return;
 
     final legacyJson = prefs.getString(legacyKey);
-    if (legacyJson == null || legacyJson.isEmpty) {
-      return;
-    }
+    if (legacyJson == null || legacyJson.isEmpty) return;
 
     await prefs.setString(scopedKey, legacyJson);
     await prefs.remove(legacyKey);

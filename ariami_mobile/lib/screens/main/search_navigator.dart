@@ -4,15 +4,11 @@ import '../../models/api_models.dart';
 import '../album_detail_screen.dart';
 import '../artist_detail_screen.dart';
 import '../playlist/playlist_detail_screen.dart';
-import 'search_screen.dart';
 import 'nested_tab_navigator.dart';
+import 'search_screen.dart';
 
-final GlobalKey<NavigatorState> searchNavigatorKey =
-    GlobalKey<NavigatorState>();
+final searchNavigatorKey = GlobalKey<NavigatorState>();
 
-/// Wrapper widget that provides nested navigation for the Search tab.
-/// This allows album/playlist detail screens to be shown within the tab
-/// while keeping the bottom navigation bar and mini player visible.
 class SearchNavigator extends StatelessWidget {
   const SearchNavigator({
     super.key,
@@ -23,8 +19,6 @@ class SearchNavigator extends StatelessWidget {
   });
 
   final VoidCallback? onBackAtRoot;
-
-  /// Changes whenever the already-selected Search destination is tapped.
   final ValueListenable<int>? reselectionRequests;
   final bool isActive;
   final ValueChanged<bool>? onCanPopChanged;
@@ -37,36 +31,15 @@ class SearchNavigator extends StatelessWidget {
       isActive: isActive,
       onCanPopChanged: onCanPopChanged,
       onGenerateRoute: (settings) {
-        Widget page;
-
-        switch (settings.name) {
-          case '/':
-            page = SearchScreen(
-              reselectionRequests: reselectionRequests,
-            );
-            break;
-          case '/album':
-            final album = settings.arguments as AlbumModel;
-            page = AlbumDetailScreen(album: album);
-            break;
-          case '/playlist':
-            final playlistId = settings.arguments as String;
-            page = PlaylistDetailScreen(playlistId: playlistId);
-            break;
-          case '/artist':
-            final artistName = settings.arguments as String;
-            page = ArtistDetailScreen(artistName: artistName);
-            break;
-          default:
-            page = SearchScreen(
-              reselectionRequests: reselectionRequests,
-            );
-        }
-
-        return MaterialPageRoute(
-          builder: (context) => page,
-          settings: settings,
-        );
+        final page = switch (settings.name) {
+          '/album' => AlbumDetailScreen(album: settings.arguments as AlbumModel),
+          '/playlist' =>
+            PlaylistDetailScreen(playlistId: settings.arguments as String),
+          '/artist' =>
+            ArtistDetailScreen(artistName: settings.arguments as String),
+          _ => SearchScreen(reselectionRequests: reselectionRequests),
+        };
+        return MaterialPageRoute(builder: (_) => page, settings: settings);
       },
     );
   }

@@ -3,10 +3,7 @@ import 'package:flutter/material.dart';
 class LibraryEmptyState extends StatelessWidget {
   final bool isOfflineMode;
 
-  const LibraryEmptyState({
-    super.key,
-    required this.isOfflineMode,
-  });
+  const LibraryEmptyState({super.key, required this.isOfflineMode});
 
   @override
   Widget build(BuildContext context) {
@@ -30,15 +27,12 @@ class LibraryEmptyState extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 40.0),
+            padding: const EdgeInsets.symmetric(horizontal: 40),
             child: Text(
               isOfflineMode
                   ? 'Download songs while online to listen offline'
                   : 'Add music to your desktop library to see it here',
-              style: TextStyle(
-                fontSize: 16,
-                color: Colors.grey[600],
-              ),
+              style: TextStyle(fontSize: 16, color: Colors.grey[600]),
               textAlign: TextAlign.center,
             ),
           ),

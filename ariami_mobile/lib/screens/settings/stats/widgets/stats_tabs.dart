@@ -12,114 +12,69 @@ import '../../../../widgets/settings/settings_header.dart';
 import 'stats_list_items.dart';
 import 'stats_status_views.dart';
 
-/// The scroll inset that keeps list content clear of the floating period
-/// selector plus the global bottom chrome.
-const double _listBottomInset = 240;
+const _listBottomInset = 240.0;
 
-/// Lazily builds one stats tab list: the section title followed by one tile
-/// per entry. Only the visible tiles are ever constructed, which keeps
-/// uncapped lists scrolling smoothly.
 Widget _rankedListView({
   required String title,
   required int itemCount,
-  required Widget Function(BuildContext context, int index) itemBuilder,
-}) {
-  return ListView.builder(
-    padding: const EdgeInsets.only(bottom: _listBottomInset),
-    itemCount: itemCount + 1,
-    itemBuilder: (context, index) {
-      if (index == 0) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [_SectionTitle(title), const SizedBox(height: 8)],
-        );
-      }
-      return itemBuilder(context, index - 1);
-    },
-  );
-}
+  required Widget Function(BuildContext, int) itemBuilder,
+}) =>
+    ListView.builder(
+      padding: const EdgeInsets.only(bottom: _listBottomInset),
+      itemCount: itemCount + 1,
+      itemBuilder: (context, index) => index == 0
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [SettingsHeader(title), const SizedBox(height: 8)],
+            )
+          : itemBuilder(context, index - 1),
+    );
 
-/// A scrollable state view (loading/empty/error) under the section title, so
-/// pull-to-refresh keeps working when there are no tiles.
-Widget _statusListView(String title, Widget status) {
-  return ListView(
-    padding: const EdgeInsets.only(bottom: _listBottomInset),
-    children: [_SectionTitle(title), const SizedBox(height: 8), status],
-  );
-}
+Widget _statusListView(String title, Widget status) => ListView(
+      padding: const EdgeInsets.only(bottom: _listBottomInset),
+      children: [SettingsHeader(title), const SizedBox(height: 8), status],
+    );
 
-/// Streams a ranked list and renders the shared error/loading/empty/list
-/// states under [title].
-class _StatsStreamTab<T> extends StatelessWidget {
-  const _StatsStreamTab({
-    required this.stream,
-    required this.title,
-    required this.emptyText,
-    required this.itemBuilder,
-  });
-
-  final Stream<List<T>> stream;
-  final String title;
-  final String emptyText;
-  final Widget Function(T stat, int rank) itemBuilder;
-
-  @override
-  Widget build(BuildContext context) {
-    return StreamBuilder<List<T>>(
+Widget _streamTab<T>({
+  required Stream<List<T>> stream,
+  required String title,
+  required String emptyText,
+  required Widget Function(T stat, int rank) itemBuilder,
+}) =>
+    StreamBuilder<List<T>>(
       stream: stream,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return _statusListView(title, const StatsErrorState());
-        }
-
-        if (snapshot.connectionState == ConnectionState.waiting &&
-            !snapshot.hasData) {
+      builder: (_, snap) {
+        if (snap.hasError) return _statusListView(title, const StatsErrorState());
+        if (snap.connectionState == ConnectionState.waiting && !snap.hasData) {
           return _statusListView(title, const StatsLoadingState());
         }
-
-        if (!snapshot.hasData || snapshot.data!.isEmpty) {
+        final stats = snap.data;
+        if (stats == null || stats.isEmpty) {
           return _statusListView(title, StatsEmptyState(emptyText));
         }
-
-        final stats = snapshot.data!;
         return _rankedListView(
           title: title,
           itemCount: stats.length,
-          itemBuilder: (context, index) => itemBuilder(stats[index], index + 1),
+          itemBuilder: (_, i) => itemBuilder(stats[i], i + 1),
         );
       },
     );
-  }
-}
 
 class StatsTracksTab extends StatelessWidget {
-  const StatsTracksTab({
-    super.key,
-    required this.statsService,
-    required this.artworkResolver,
-  });
+  const StatsTracksTab({super.key, required this.statsService, required this.artworkResolver});
 
   final StreamingStatsService statsService;
   final StatsArtworkResolver artworkResolver;
 
   @override
-  Widget build(BuildContext context) {
-    return _StatsStreamTab<SongStats>(
-      stream: statsService.topSongsStream,
-      title: 'Top songs',
-      emptyText: 'No stats yet. Start listening to see your top songs!',
-      itemBuilder: (stat, rank) => TopSongTile(
-        stat: stat,
-        rank: rank,
-        artworkResolver: artworkResolver,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => _streamTab<SongStats>(
+        stream: statsService.topSongsStream,
+        title: 'Top songs',
+        emptyText: 'No stats yet. Start listening to see your top songs!',
+        itemBuilder: (s, rank) => TopSongTile(stat: s, rank: rank, artworkResolver: artworkResolver),
+      );
 }
 
-/// The all-time artists tab. Prefers the server's credited-artist rollups
-/// (each collaborator on a multi-artist track counted individually) and
-/// falls back to local combined-string grouping when unavailable.
 class StatsArtistsTab extends StatelessWidget {
   const StatsArtistsTab({
     super.key,
@@ -129,43 +84,28 @@ class StatsArtistsTab extends StatelessWidget {
   });
 
   final StreamingStatsService statsService;
-
-  /// All-time credited artists from the server; null means unavailable
-  /// (offline / old server) and the local grouping is shown instead.
   final List<ArtistStats>? creditedArtists;
   final StatsArtworkResolver artworkResolver;
 
   @override
   Widget build(BuildContext context) {
+    const emptyText = 'No stats yet. Start listening to see your top artists!';
     final credited = creditedArtists;
     if (credited != null) {
-      if (credited.isEmpty) {
-        return _statusListView(
-          'Top artists',
-          const StatsEmptyState(
-              'No stats yet. Start listening to see your top artists!'),
-        );
-      }
-      return _rankedListView(
-        title: 'Top artists',
-        itemCount: credited.length,
-        itemBuilder: (context, index) => TopArtistTile(
-          stat: credited[index],
-          rank: index + 1,
-          artworkResolver: artworkResolver,
-        ),
-      );
+      return credited.isEmpty
+          ? _statusListView('Top artists', const StatsEmptyState(emptyText))
+          : _rankedListView(
+              title: 'Top artists',
+              itemCount: credited.length,
+              itemBuilder: (_, i) =>
+                  TopArtistTile(stat: credited[i], rank: i + 1, artworkResolver: artworkResolver),
+            );
     }
-
-    return _StatsStreamTab<ArtistStats>(
+    return _streamTab<ArtistStats>(
       stream: statsService.topArtistsStream,
       title: 'Top artists',
-      emptyText: 'No stats yet. Start listening to see your top artists!',
-      itemBuilder: (stat, rank) => TopArtistTile(
-        stat: stat,
-        rank: rank,
-        artworkResolver: artworkResolver,
-      ),
+      emptyText: emptyText,
+      itemBuilder: (a, rank) => TopArtistTile(stat: a, rank: rank, artworkResolver: artworkResolver),
     );
   }
 }
@@ -183,22 +123,15 @@ class StatsAlbumsTab extends StatelessWidget {
   final Map<String, AlbumModel> albumsById;
 
   @override
-  Widget build(BuildContext context) {
-    return _StatsStreamTab<AlbumStats>(
-      stream: statsService.topAlbumsStream,
-      title: 'Top albums',
-      emptyText: 'No stats yet. Start listening to see your top albums!',
-      itemBuilder: (stat, rank) => TopAlbumTile(
-        stat: stat,
-        rank: rank,
-        artworkResolver: artworkResolver,
-        albumsById: albumsById,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => _streamTab<AlbumStats>(
+        stream: statsService.topAlbumsStream,
+        title: 'Top albums',
+        emptyText: 'No stats yet. Start listening to see your top albums!',
+        itemBuilder: (a, rank) =>
+            TopAlbumTile(stat: a, rank: rank, artworkResolver: artworkResolver, albumsById: albumsById),
+      );
 }
 
-/// One tab (0=tracks, 1=artists, 2=albums) for a server-derived period.
 class StatsPeriodTab extends StatefulWidget {
   const StatsPeriodTab({
     super.key,
@@ -222,23 +155,17 @@ class StatsPeriodTab extends StatefulWidget {
 }
 
 class _StatsPeriodTabState extends State<StatsPeriodTab> {
-  /// Adapting rollups to display models — the credited-artist matching in
-  /// particular — is heavy on uncapped lists, so it runs once per fetched
-  /// period instead of on every rebuild.
   ListeningPeriodStats? _adaptedFor;
-  List<SongStats> _songs = const <SongStats>[];
-  List<ArtistStats> _artists = const <ArtistStats>[];
-  List<AlbumStats> _albums = const <AlbumStats>[];
+  List<SongStats> _songs = const [];
+  List<ArtistStats> _artists = const [];
+  List<AlbumStats> _albums = const [];
 
   void _ensureAdapted(ListeningPeriodStats stats) {
     if (identical(_adaptedFor, stats)) return;
     _adaptedFor = stats;
     switch (widget.tab) {
       case 1:
-        _artists = artistStatsFromCredited(
-          stats.artists,
-          songStatsFromRollups(stats.songs),
-        );
+        _artists = artistStatsFromCredited(stats.artists, songStatsFromRollups(stats.songs));
       case 2:
         _albums = albumStatsFromRollups(stats.albums);
       default:
@@ -248,9 +175,7 @@ class _StatsPeriodTabState extends State<StatsPeriodTab> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.loading && widget.stats == null) {
-      return const StatsLoadingState();
-    }
+    if (widget.loading && widget.stats == null) return const StatsLoadingState();
     if (widget.unavailable) {
       return const StatsEmptyState(
         'Stats for this period need a connection to your server '
@@ -262,57 +187,31 @@ class _StatsPeriodTabState extends State<StatsPeriodTab> {
     if (periodStats == null) return const StatsLoadingState();
     _ensureAdapted(periodStats);
 
-    final title = switch (widget.tab) {
-      1 => 'Top artists',
-      2 => 'Top albums',
-      _ => 'Top songs',
+    final (title, count) = switch (widget.tab) {
+      1 => ('Top artists', _artists.length),
+      2 => ('Top albums', _albums.length),
+      _ => ('Top songs', _songs.length),
     };
-    final itemCount = switch (widget.tab) {
-      1 => _artists.length,
-      2 => _albums.length,
-      _ => _songs.length,
-    };
-
-    if (itemCount == 0) {
+    if (count == 0) {
       return ListView(
         padding: const EdgeInsets.only(bottom: _listBottomInset),
-        children: const [
-          SizedBox(height: 40),
-          StatsEmptyState('No listening in this period yet.'),
-        ],
+        children: const [SizedBox(height: 40), StatsEmptyState('No listening in this period yet.')],
       );
     }
 
     return _rankedListView(
       title: title,
-      itemCount: itemCount,
-      itemBuilder: (context, index) => switch (widget.tab) {
-        1 => TopArtistTile(
-            stat: _artists[index],
-            rank: index + 1,
-            artworkResolver: widget.artworkResolver,
-          ),
+      itemCount: count,
+      itemBuilder: (_, i) => switch (widget.tab) {
+        1 => TopArtistTile(stat: _artists[i], rank: i + 1, artworkResolver: widget.artworkResolver),
         2 => TopAlbumTile(
-            stat: _albums[index],
-            rank: index + 1,
+            stat: _albums[i],
+            rank: i + 1,
             artworkResolver: widget.artworkResolver,
             albumsById: widget.albumsById,
           ),
-        _ => TopSongTile(
-            stat: _songs[index],
-            rank: index + 1,
-            artworkResolver: widget.artworkResolver,
-          ),
+        _ => TopSongTile(stat: _songs[i], rank: i + 1, artworkResolver: widget.artworkResolver),
       },
     );
   }
-}
-
-class _SectionTitle extends StatelessWidget {
-  const _SectionTitle(this.title);
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) => SettingsHeader(title);
 }

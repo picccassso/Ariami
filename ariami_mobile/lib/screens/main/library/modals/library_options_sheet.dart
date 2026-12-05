@@ -1,8 +1,6 @@
 import 'dart:async';
-
 import 'package:ariami_core/models/library_curation.dart';
 import 'package:flutter/material.dart';
-
 import '../../../../services/curation/library_curation_service.dart';
 import '../../../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../../curation/curate_library_screen.dart';
@@ -103,17 +101,16 @@ Future<void> showLibraryOptionsSheet({
   required LibraryController controller,
   required bool isOffline,
   required VoidCallback onRefresh,
-}) {
-  return showAriamiSheet<void>(
-    context: context,
-    header: const AriamiSheetHeader(
-      title: 'Library Options',
-      leading: Icon(Icons.tune_rounded),
-    ),
-    child: LibraryOptionsSheet(
-      controller: controller,
-      isOffline: isOffline,
-      onRefresh: onRefresh,
-    ),
-  );
-}
+}) =>
+    showAriamiSheet<void>(
+      context: context,
+      header: const AriamiSheetHeader(
+        title: 'Library Options',
+        leading: Icon(Icons.tune_rounded),
+      ),
+      child: LibraryOptionsSheet(
+        controller: controller,
+        isOffline: isOffline,
+        onRefresh: onRefresh,
+      ),
+    );

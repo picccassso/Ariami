@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
-import '../../models/websocket_models.dart';
+
 import '../../models/server_info.dart';
+import '../../models/websocket_models.dart';
 import '../offline/offline_playback_service.dart';
 
 class WebSocketService {
-  // Use lazy getter to avoid circular dependency during construction
   OfflinePlaybackService get _offlineService => OfflinePlaybackService();
 
   WebSocketChannel? _channel;
@@ -16,117 +18,74 @@ class WebSocketService {
   Timer? _reconnectTimer;
   Timer? _pingTimer;
 
-  /// Callback for when WebSocket reconnects after being disconnected
-  /// Used to notify ConnectionService to restore full connection
   void Function()? onReconnected;
-
-  /// Callback for when WebSocket disconnects
-  /// Used to notify ConnectionService immediately
   void Function()? onDisconnected;
-
-  /// Callback for server-driven auth/session invalidation.
-  /// This is triggered on close codes that indicate forced logout.
   Future<void> Function(int? closeCode, String? closeReason)?
       onSessionInvalidated;
-
   void Function(WsMessage message)? onMessage;
 
-  final StreamController<WsMessage> _messageController =
-      StreamController<WsMessage>.broadcast();
+  final _messageController = StreamController<WsMessage>.broadcast();
 
   Stream<WsMessage> get messages => _messageController.stream;
-
   bool get isConnected => _isConnected;
 
   Future<void> connect(ServerInfo serverInfo) async {
-    if (_isConnected) {
-      print('WebSocket already connected');
-      return;
-    }
-
+    if (_isConnected) return;
     _serverInfo = serverInfo;
 
     try {
-      final wsUrl = Uri.parse('${serverInfo.wsUrl}/api/ws');
-      print('Connecting to WebSocket: $wsUrl');
-
-      _channel = WebSocketChannel.connect(wsUrl);
-
+      _channel = WebSocketChannel.connect(Uri.parse('${serverInfo.wsUrl}/api/ws'));
       _subscription = _channel!.stream.listen(
         _handleMessage,
         onError: _handleError,
         onDone: _handleDisconnect,
       );
-
       _isConnected = true;
       _startPingTimer();
-
-      print('WebSocket connected');
     } catch (e) {
-      print('WebSocket connection failed: $e');
+      debugPrint('WebSocket connection failed: $e');
       _scheduleReconnect();
     }
   }
 
   void disconnect() {
-    print('Disconnecting WebSocket');
-
     _stopPingTimer();
     _stopReconnectTimer();
-
     _subscription?.cancel();
     _subscription = null;
-
     _channel?.sink.close();
     _channel = null;
-
     _isConnected = false;
     _serverInfo = null;
   }
 
   void _handleMessage(dynamic rawMessage) {
     try {
-      final jsonMessage =
-          jsonDecode(rawMessage as String) as Map<String, dynamic>;
-      final message = WsMessage.fromJson(jsonMessage);
-
-      print('WebSocket received: ${message.type}');
-
-      if (message.type == WsMessageType.pong) {
-        return;
-      }
-
+      final message = WsMessage.fromJson(
+        jsonDecode(rawMessage as String) as Map<String, dynamic>,
+      );
+      if (message.type == WsMessageType.pong) return;
       _messageController.add(message);
-      if (onMessage != null) {
-        onMessage!(message);
-      }
+      onMessage?.call(message);
     } catch (e) {
-      print('Error parsing WebSocket message: $e');
+      debugPrint('Error parsing WebSocket message: $e');
     }
   }
 
   void _handleError(dynamic error) {
-    print('WebSocket error: $error');
+    debugPrint('WebSocket error: $error');
     _isConnected = false;
     _stopPingTimer();
-
-    // Only skip reconnect if in MANUAL offline mode
-    // Auto offline should still attempt reconnection
-    if (!_offlineService.isManualOfflineModeEnabled) {
-      _scheduleReconnect();
-    }
+    if (!_offlineService.isManualOfflineModeEnabled) _scheduleReconnect();
   }
 
   void _handleDisconnect() {
     final closeCode = _channel?.closeCode;
     final closeReason = _channel?.closeReason;
-    print('WebSocket disconnected (code: $closeCode, reason: $closeReason)');
     _isConnected = false;
     _stopPingTimer();
 
-    // Server closed socket due auth/session invalidation. Trigger immediate
-    // logout flow instead of background reconnect attempts.
-    if (_isSessionInvalidated(closeCode)) {
+    if (closeCode == 4001 || closeCode == 4002) {
       _stopReconnectTimer();
       if (onSessionInvalidated != null) {
         unawaited(onSessionInvalidated!(closeCode, closeReason));
@@ -134,39 +93,24 @@ class WebSocketService {
       return;
     }
 
-    // Notify ConnectionService immediately (which will enable offline mode)
-    if (onDisconnected != null) {
-      onDisconnected!();
-    }
-
-    // Schedule reconnect for auto-offline mode (manual offline won't reconnect)
+    onDisconnected?.call();
     _scheduleReconnect();
   }
 
   void sendMessage(WsMessage message) {
-    if (!_isConnected || _channel == null) {
-      print('Cannot send message: WebSocket not connected');
-      return;
-    }
-
+    if (!_isConnected || _channel == null) return;
     try {
-      final jsonString = jsonEncode(message.toJson());
-      _channel!.sink.add(jsonString);
+      _channel!.sink.add(jsonEncode(message.toJson()));
     } catch (e) {
-      print('Error sending WebSocket message: $e');
+      debugPrint('Error sending WebSocket message: $e');
     }
-  }
-
-  void _sendPing() {
-    sendMessage(PingMessage());
   }
 
   void _startPingTimer() {
     _stopPingTimer();
-
     _pingTimer = Timer.periodic(
       const Duration(seconds: 30),
-      (_) => _sendPing(),
+      (_) => sendMessage(PingMessage()),
     );
   }
 
@@ -176,53 +120,25 @@ class WebSocketService {
   }
 
   void _scheduleReconnect() {
-    if (_serverInfo == null) return;
-
-    // Don't reconnect if MANUAL offline mode is enabled
-    // Auto offline should still attempt reconnection
-    if (_offlineService.isManualOfflineModeEnabled) {
-      print('Manual offline mode enabled - skipping WebSocket reconnect');
+    if (_serverInfo == null || _offlineService.isManualOfflineModeEnabled) {
       return;
     }
-
     _stopReconnectTimer();
-
-    print('Scheduling WebSocket reconnect in 5 seconds...');
-
-    _reconnectTimer = Timer(
-      const Duration(seconds: 5),
-      () => _attemptReconnect(),
-    );
+    _reconnectTimer = Timer(const Duration(seconds: 5), _attemptReconnect);
   }
 
   Future<void> _attemptReconnect() async {
-    if (_serverInfo == null) return;
-
-    // Check again in case MANUAL offline mode was enabled while waiting
-    // Auto offline should still attempt reconnection
-    if (_offlineService.isManualOfflineModeEnabled) {
-      print('Manual offline mode enabled - aborting WebSocket reconnect');
+    if (_serverInfo == null || _offlineService.isManualOfflineModeEnabled) {
       return;
     }
-
-    print('Attempting WebSocket reconnect...');
-
     final wasConnected = _isConnected;
     await connect(_serverInfo!);
-
-    if (_isConnected && !wasConnected && onReconnected != null) {
-      print('WebSocket reconnected - notifying ConnectionService');
-      onReconnected!();
-    }
+    if (_isConnected && !wasConnected) onReconnected?.call();
   }
 
   void _stopReconnectTimer() {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
-  }
-
-  bool _isSessionInvalidated(int? closeCode) {
-    return closeCode == 4001 || closeCode == 4002;
   }
 
   void dispose() {

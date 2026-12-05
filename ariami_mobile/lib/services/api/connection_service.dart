@@ -1,345 +1,261 @@
-import 'package:flutter/foundation.dart';
-import 'package:ariami_core/models/music_availability.dart';
 import 'dart:async';
 import 'dart:io';
+
+import 'package:ariami_core/models/music_availability.dart';
+import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
+
 import '../../models/api_models.dart';
 import '../../models/auth_models.dart';
 import '../../models/server_info.dart';
 import '../../models/websocket_models.dart';
-import '../download/download_manager.dart';
+import '../../utils/qr_payload_parser.dart';
 import '../audio/playback_state_manager.dart';
-import '../library/library_read_facade.dart';
+import '../download/download_manager.dart';
 import '../library/library_pin_storage.dart';
+import '../library/library_read_facade.dart';
 import '../library/library_repository.dart';
 import '../music_discovery_cache.dart';
 import '../offline/offline_playback_service.dart';
 import '../sync/library_sync_engine.dart';
 import 'api_client.dart';
-import 'websocket_service.dart';
-import 'connection/connection_state_manager.dart';
 import 'connection/auth_manager.dart';
-import 'connection/server_info_manager.dart';
-import 'connection/connection_lifecycle_manager.dart';
-import 'connection/heartbeat_manager.dart';
-import 'connection/websocket_handler.dart';
-import 'connection/device_info_manager.dart';
 import 'connection/connection_persistence_manager.dart';
-import 'connection/endpoint_switch_handler.dart';
+import 'connection/connection_state_manager.dart';
+import 'connection/server_info_manager.dart';
+import 'websocket_service.dart';
 
-/// Service for managing server connection and session.
-///
-/// This is a facade that coordinates multiple specialized modules:
-/// - [ConnectionStateManager]: Core state and streams
-/// - [AuthManager]: Authentication state and secure storage
-/// - [ServerInfoManager]: Server metadata and endpoint resolution
-/// - [ConnectionLifecycleManager]: Connect/disconnect/restore logic
-/// - [HeartbeatManager]: Health checks and auto-reconnect
-/// - [WebSocketHandler]: WebSocket events and message handling
-/// - [DeviceInfoManager]: Device ID and name
-/// - [ConnectionPersistenceManager]: SharedPreferences and secure storage
-/// - [EndpointSwitchHandler]: LAN/Tailscale failover
-///
-/// All public methods and getters maintain 100% backward compatibility
-/// with the original monolithic implementation.
+typedef _ProbeResult = ({
+  ServerInfo serverInfo,
+  MusicAvailability musicAvailability,
+});
+
 class ConnectionService {
   static final ConnectionService _instance = ConnectionService._internal();
   factory ConnectionService() => _instance;
 
-  late final ConnectionStateManager _stateManager;
-  late final AuthManager _authManager;
-  late final ServerInfoManager _serverInfoManager;
-  late final ConnectionLifecycleManager _lifecycleManager;
-  late final HeartbeatManager _heartbeatManager;
-  late final WebSocketHandler _webSocketHandler;
-  late final DeviceInfoManager _deviceInfoManager;
-  late final ConnectionPersistenceManager _persistenceManager;
-  late final EndpointSwitchHandler _endpointSwitchHandler;
-  final musicAvailability = ValueNotifier(MusicAvailability.unknown);
-  Future<bool>? _restoreConnectionInFlight;
-  Future<bool>? _connectionProbeInFlight;
+  static const _uuid = Uuid();
+  static const _restoreAttemptWatchdog = Duration(seconds: 12);
+  static const _restoreProbeTimeout = Duration(seconds: 4);
+  static const _preferredEndpointGrace = Duration(milliseconds: 200);
+  static const _heartbeatMaxFailures = 3;
+  static const _heartbeatConnectedInterval = Duration(seconds: 30);
+  static const _heartbeatOfflineIntervals = [
+    Duration(seconds: 5),
+    Duration(seconds: 5),
+    Duration(seconds: 10),
+    Duration(seconds: 15),
+    Duration(seconds: 30),
+  ];
 
-  // Legacy services still managed directly
-  final WebSocketService _webSocketService = WebSocketService();
-  final LibraryRepository _libraryRepository = LibraryRepository();
-  final StreamController<WsMessage> _messageController =
-      StreamController<WsMessage>.broadcast();
+  final _persistenceManager = ConnectionPersistenceManager();
+  final _stateManager = ConnectionStateManager();
+  final _serverInfoManager = ServerInfoManager();
+  final _webSocketService = WebSocketService();
+  final _libraryRepository = LibraryRepository();
+  final _messageController = StreamController<WsMessage>.broadcast();
+  final musicAvailability = ValueNotifier(MusicAvailability.unknown);
+
+  late final AuthManager _authManager;
   late final LibrarySyncEngine _librarySyncEngine;
   late final LibraryReadFacade _libraryReadFacade;
+
+  ApiClient? _apiClient;
+  String? _sessionId;
+  Future<bool>? _restoreConnectionInFlight;
+  Future<bool>? _connectionProbeInFlight;
+  StreamSubscription<String>? _endpointSubscription;
   Timer? _serverInfoRefreshTimer;
+  Timer? _heartbeatTimer;
+  int _consecutiveHeartbeatFailures = 0;
+  int _reconnectAttempt = 0;
+  bool _isHeartbeatRunning = false;
+  bool _isHeartbeatTickInFlight = false;
   bool _isRefreshingServerInfo = false;
+  bool _isSwitchingEndpoint = false;
 
   ConnectionService._internal() {
-    _persistenceManager = ConnectionPersistenceManager();
-
-    _stateManager = ConnectionStateManager();
-    _authManager = AuthManager(
-      persistence: _persistenceManager,
-    );
-    _serverInfoManager = ServerInfoManager();
-    _deviceInfoManager = DeviceInfoManager();
-
-    _lifecycleManager = ConnectionLifecycleManager(
-      stateManager: _stateManager,
-      serverInfoManager: _serverInfoManager,
-      deviceInfoManager: _deviceInfoManager,
-      persistence: _persistenceManager,
-      onApiClientCreated: _onApiClientCreated,
-      onDownloadLimitsChanged: _applyDownloadLimits,
-    );
-
-    _heartbeatManager = HeartbeatManager(
-      stateManager: _stateManager,
-      apiClientProvider: () async => _lifecycleManager.apiClient,
-      deviceIdProvider: _deviceInfoManager.getDeviceId,
-      isManualOfflineProvider: () async =>
-          OfflinePlaybackService().isManualOfflineModeEnabled,
-      tryRestoreConnection: tryRestoreConnection,
-      onConnectionLoss: _handleConnectionLoss,
-    );
-
-    _webSocketHandler = WebSocketHandler(
-      webSocketService: _webSocketService,
-      onReconnect: _handleWebSocketReconnect,
-      onDisconnect: _handleWebSocketDisconnect,
-      onSessionInvalidated: _handleWebSocketSessionInvalidated,
-      onSyncTokenAdvanced: _onSyncTokenAdvanced,
-      onEndpointAliasesChanged: _refreshServerEndpointsFromServer,
-      deviceIdProvider: _deviceInfoManager.getDeviceId,
-      deviceNameProvider: _deviceInfoManager.getDeviceName,
-      sessionTokenProvider: () async => _authManager.sessionToken,
-    );
-    _webSocketHandler.messages.listen(forwardWebSocketMessage);
-
-    _endpointSwitchHandler = EndpointSwitchHandler(
-      endpointResolver: _serverInfoManager.endpointResolver,
-      isServerReachable: (serverInfo) async {
-        // Short timeout for quick check during switch
-        return _lifecycleManager.isServerReachable(
-          serverInfo,
-          timeout: const Duration(milliseconds: 800),
-        );
-      },
-      onSwitchEndpoint: _performEndpointSwitch,
-      onRestoreAfterFailedSwitch: _restoreAfterFailedEndpointSwitch,
-    );
-
+    _authManager = AuthManager(persistence: _persistenceManager);
+    _webSocketService.messages.listen(forwardWebSocketMessage);
     _librarySyncEngine = LibrarySyncEngine(
       apiClientProvider: _requireApiClient,
       libraryRepository: _libraryRepository,
-      onBootstrapCompleted: _onLocalBootstrapCompleted,
+      onBootstrapCompleted: (token) async => forwardWebSocketMessage(
+        SyncTokenAdvancedMessage(
+          latestToken: token,
+          reason: 'bootstrap_complete',
+        ),
+      ),
       onLibraryChanged: () =>
           unawaited(DownloadManager().syncDownloadedLyrics()),
     );
     _libraryReadFacade = LibraryReadFacade(
-      apiClientProvider: () => _lifecycleManager.apiClient,
+      apiClientProvider: () => _apiClient,
       libraryRepository: _libraryRepository,
-      syncHealthProvider: () => _librarySyncEngine.getSyncHealth(),
+      syncHealthProvider: _librarySyncEngine.getSyncHealth,
     );
   }
 
   bool get isConnected => _stateManager.isConnected;
-
-  ApiClient? get apiClient => _lifecycleManager.apiClient;
-
+  ApiClient? get apiClient => _apiClient;
   ServerInfo? get serverInfo => _stateManager.serverInfo;
-
-  String? get sessionId => _lifecycleManager.sessionId;
-
+  String? get sessionId => _sessionId;
   String? get sessionToken => _authManager.sessionToken;
-
   Map<String, String>? get authHeaders => _authManager.authHeaders;
-
   String? get userId => _authManager.userId;
-
   String? get username => _authManager.username;
-
   bool get isAuthenticated => _authManager.isAuthenticated;
-
   Stream<WsMessage> get webSocketMessages => _messageController.stream;
-
-  /// Read facade over the locally synced (v2) library store.
   LibraryReadFacade get libraryReadFacade => _libraryReadFacade;
-
-  /// V2 library sync engine for explicit refresh and health queries.
   LibrarySyncEngine get librarySyncEngine => _librarySyncEngine;
-
-  /// Stream of connection state changes (true = connected, false = disconnected)
   Stream<bool> get connectionStateStream => _stateManager.connectionStateStream;
-
-  /// Stream of server info changes, including endpoint switches
   Stream<ServerInfo?> get serverInfoStream => _stateManager.serverInfoStream;
-
-  /// Stream that emits when session expires (401 from server)
   Stream<void> get sessionExpiredStream => _authManager.sessionExpiredStream;
-
   String? get lastRestoreFailureCode => _stateManager.lastRestoreFailureCode;
-
   String? get lastRestoreFailureMessage =>
       _stateManager.lastRestoreFailureMessage;
-
   Map<String, dynamic>? get lastRestoreFailureDetails =>
       _stateManager.lastRestoreFailureDetails;
-
-  /// Whether the last restore failed due to authentication issues
   bool get didLastRestoreFailForAuth => _stateManager.didLastRestoreFailForAuth;
-
-  /// Check if we have saved server info (even if not currently connected)
   bool get hasServerInfo => _stateManager.hasServerInfo;
 
-  Future<String> getCurrentDeviceName() => _deviceInfoManager.getDeviceName();
+  Future<String> getCurrentDeviceName() async => Platform.isAndroid
+      ? 'Android Device'
+      : Platform.isIOS
+          ? 'iOS Device'
+          : 'Mobile Device';
 
-  /// Stable identity used by the dedicated Ariami Connect socket.
-  Future<String> getCurrentDeviceId() => _deviceInfoManager.getDeviceId();
+  Future<String> getCurrentDeviceId() async {
+    var deviceId = await _persistenceManager.loadDeviceId();
+    if (deviceId == null || deviceId.isEmpty || deviceId == 'unknown-device') {
+      deviceId = _uuid.v4();
+      await _persistenceManager.saveDeviceId(deviceId);
+    }
+    return deviceId;
+  }
 
-  /// Resolve a server-relative media URL (for example `/api/artwork/...`)
-  /// into an absolute URL using the current connected server.
   String? resolveServerUrl(String? url) {
     if (url == null || url.isEmpty) return url;
-
     final parsed = Uri.tryParse(url);
     if (parsed != null && parsed.hasScheme && parsed.host.isNotEmpty) {
       return parsed.toString();
     }
-
-    final baseUrl = _lifecycleManager.apiClient?.serverInfo.baseUrl ??
-        _stateManager.serverInfo?.baseUrl;
-    if (baseUrl == null || baseUrl.isEmpty) {
-      return url;
-    }
-
-    final baseUri = Uri.parse(baseUrl.endsWith('/') ? baseUrl : '$baseUrl/');
-    return baseUri.resolve(url).toString();
+    final baseUrl =
+        _apiClient?.serverInfo.baseUrl ?? _stateManager.serverInfo?.baseUrl;
+    if (baseUrl == null || baseUrl.isEmpty) return url;
+    return Uri.parse(baseUrl.endsWith('/') ? baseUrl : '$baseUrl/')
+        .resolve(url)
+        .toString();
   }
 
   Future<void> register({
     required String username,
     required String password,
     required ServerInfo serverInfo,
-  }) async {
-    final deviceId = await _deviceInfoManager.getDeviceId();
-    final deviceName = await _deviceInfoManager.getDeviceName();
-
-    final resolvedServerInfo =
-        await _serverInfoManager.resolvePreferredServerInfo(serverInfo);
-
-    final apiClient = ApiClient(
-      serverInfo: resolvedServerInfo,
-      deviceId: deviceId,
-      deviceName: deviceName,
-      onSessionExpired: handleSessionExpired,
-    );
-
-    _stateManager.setServerInfo(resolvedServerInfo);
-    _applyDownloadLimits(resolvedServerInfo);
-
-    try {
-      await apiClient.ping();
-    } catch (e) {
-      apiClient.close();
-      throw Exception('Cannot reach server: $e');
-    }
-
-    try {
-      await apiClient.register(RegisterRequest(
-        username: username,
-        password: password,
-        registrationToken: resolvedServerInfo.registrationToken,
-      ));
-
-      final loginResponse = await apiClient.login(LoginRequest(
-        username: username,
-        password: password,
-        deviceId: deviceId,
-        deviceName: deviceName,
-      ));
-
-      await _authManager.setAuthInfo(
-        sessionToken: loginResponse.sessionToken,
-        userId: loginResponse.userId,
-        username: loginResponse.username,
+  }) =>
+      _authenticate(
+        serverInfo: serverInfo,
+        performAuth: (client, resolved, deviceId, deviceName) async {
+          await client.register(RegisterRequest(
+            username: username,
+            password: password,
+            registrationToken: resolved.registrationToken,
+          ));
+          return client.login(LoginRequest(
+            username: username,
+            password: password,
+            deviceId: deviceId,
+            deviceName: deviceName,
+          ));
+        },
       );
-
-      apiClient.sessionToken = loginResponse.sessionToken;
-
-      await _completeAuthConnection(apiClient, resolvedServerInfo);
-    } catch (e) {
-      apiClient.close();
-      await _authManager.clearAuthInfo();
-      rethrow;
-    }
-  }
 
   Future<void> login({
     required String username,
     required String password,
     required ServerInfo serverInfo,
     bool allowOtherDeviceTakeover = false,
-  }) async {
-    final deviceId = await _deviceInfoManager.getDeviceId();
-    final deviceName = await _deviceInfoManager.getDeviceName();
+  }) =>
+      _authenticate(
+        serverInfo: serverInfo,
+        performAuth: (client, _, deviceId, deviceName) => client.login(
+          LoginRequest(
+            username: username,
+            password: password,
+            deviceId: deviceId,
+            deviceName: deviceName,
+            allowOtherDeviceTakeover: allowOtherDeviceTakeover,
+          ),
+        ),
+      );
 
-    final resolvedServerInfo =
+  Future<void> _authenticate({
+    required ServerInfo serverInfo,
+    required Future<LoginResponse> Function(
+      ApiClient client,
+      ServerInfo resolved,
+      String deviceId,
+      String deviceName,
+    ) performAuth,
+  }) async {
+    final deviceId = await getCurrentDeviceId();
+    final deviceName = await getCurrentDeviceName();
+    final resolved =
         await _serverInfoManager.resolvePreferredServerInfo(serverInfo);
 
-    final apiClient = ApiClient(
-      serverInfo: resolvedServerInfo,
+    final client = _createApiClient(
+      resolved,
       deviceId: deviceId,
       deviceName: deviceName,
-      onSessionExpired: handleSessionExpired,
+      token: null,
     );
-
-    _stateManager.setServerInfo(resolvedServerInfo);
-    _applyDownloadLimits(resolvedServerInfo);
+    _setServerInfo(resolved, notifyLimits: true);
 
     try {
-      await apiClient.ping();
+      await client.ping();
     } catch (e) {
-      apiClient.close();
+      client.close();
       throw Exception('Cannot reach server: $e');
     }
 
     try {
-      final response = await apiClient.login(LoginRequest(
-        username: username,
-        password: password,
+      final loginResponse =
+          await performAuth(client, resolved, deviceId, deviceName);
+      await _authManager.setAuthInfo(
+        sessionToken: loginResponse.sessionToken,
+        userId: loginResponse.userId,
+        username: loginResponse.username,
+      );
+      client.sessionToken = loginResponse.sessionToken;
+      await _establishSession(
+        client,
+        resolved,
         deviceId: deviceId,
         deviceName: deviceName,
-        allowOtherDeviceTakeover: allowOtherDeviceTakeover,
-      ));
-
-      await _authManager.setAuthInfo(
-        sessionToken: response.sessionToken,
-        userId: response.userId,
-        username: response.username,
       );
-
-      apiClient.sessionToken = response.sessionToken;
-
-      await _completeAuthConnection(apiClient, resolvedServerInfo);
-    } catch (e) {
-      apiClient.close();
+      await _onConnected();
+    } catch (_) {
+      client.close();
       await _authManager.clearAuthInfo();
       rethrow;
     }
   }
 
   Future<void> logout() async {
-    final apiClient = _lifecycleManager.apiClient;
-    final sessionToken = _authManager.sessionToken;
-    final userId = _authManager.userId;
+    final client = _apiClient;
+    final token = _authManager.sessionToken;
+    final currentUserId = _authManager.userId;
 
-    if (apiClient != null && sessionToken != null) {
+    if (client != null && token != null) {
       try {
-        await apiClient.logout(sessionToken);
-      } catch (e) {
-        // Ignore logout errors
-      }
+        await client.logout(token);
+      } catch (_) {}
     }
 
-    if (userId != null && userId.trim().isNotEmpty) {
-      await LibraryPinStorage.migrateLegacyPinsToUser(userId);
+    if (currentUserId != null && currentUserId.trim().isNotEmpty) {
+      await LibraryPinStorage.migrateLegacyPinsToUser(currentUserId);
       await PlaybackStateManager()
-          .migrateLegacyCompletePlaybackStateToUser(userId);
+          .migrateLegacyCompletePlaybackStateToUser(currentUserId);
     }
 
     await _authManager.clearAuthInfo();
@@ -349,63 +265,67 @@ class ConnectionService {
 
   Future<void> handleSessionExpired() async {
     await _authManager.handleSessionExpired();
-
-    _endpointSwitchHandler.stopMonitoring();
-    _librarySyncEngine.stop();
-    _heartbeatManager.stop();
-    _webSocketService.disconnect();
-    _lifecycleManager.clearActiveConnection();
-
+    _stopBackgroundServices();
+    _clearActiveConnection();
     _stateManager.resetConnectionState();
     _stateManager.setConnected(false);
   }
 
-  Future<void> loadAuthInfo() async {
-    await _authManager.loadAuthInfo();
-  }
+  Future<void> loadAuthInfo() => _authManager.loadAuthInfo();
 
   Future<void> connectFromQr(String qrData) async {
-    await _lifecycleManager.connectFromQr(
-      qrData,
-      sessionToken: _authManager.sessionToken,
-      onSessionExpired: handleSessionExpired,
-    );
-    await _onConnected();
+    final parsed = QrPayloadParser.parse(qrData);
+    if (!parsed.isValid) throw Exception('Invalid QR code format');
+    await connectToServer(parsed.serverInfo!);
   }
 
   Future<void> connectToServer(ServerInfo serverInfo) async {
-    await _lifecycleManager.connectToServer(
-      serverInfo,
-      sessionToken: _authManager.sessionToken,
-      onSessionExpired: handleSessionExpired,
+    final deviceId = await getCurrentDeviceId();
+    final deviceName = await getCurrentDeviceName();
+    final resolved =
+        await _serverInfoManager.resolvePreferredServerInfo(serverInfo);
+
+    final client = _createApiClient(
+      resolved,
+      deviceId: deviceId,
+      deviceName: deviceName,
+      token: _authManager.sessionToken,
     );
-    await _onConnected();
+    _adoptApiClient(client);
+    _setServerInfo(resolved, notifyLimits: true);
+
+    try {
+      await client.ping();
+    } catch (e) {
+      _clearActiveConnection();
+      throw Exception('Cannot reach server: $e');
+    }
+
+    try {
+      await _establishSession(
+        client,
+        resolved,
+        deviceId: deviceId,
+        deviceName: deviceName,
+        persistDeviceId: true,
+      );
+      await _onConnected();
+    } catch (e) {
+      _clearActiveConnection();
+      throw Exception('Connection failed: $e');
+    }
   }
 
   Future<void> disconnect({bool isManual = false}) async {
-    await _lifecycleManager.disconnect(isManual: isManual);
+    await _disconnectActiveClient(isManual: isManual);
     await _onDisconnected();
   }
 
-  /// Disconnect, forget the saved server, and clear auth for this device.
-  ///
-  /// Unlike [disconnect], this is a terminal unlink flow. It deliberately avoids
-  /// notifying offline mode that the connection was merely lost, otherwise the
-  /// app would move into auto-offline and keep trying to restore the server.
   Future<void> disconnectAndForgetServer() async {
-    // Clear the in-memory server first. Disconnecting emits a disconnected
-    // connection-state event; without this ordering, listeners can still see
-    // the old server and briefly route the app as though it were recoverable.
-    _stateManager.setServerInfo(null);
-    _serverInfoManager.setServerInfo(null);
-
-    await _lifecycleManager.disconnect(isManual: true);
-
-    _stopServerInfoRefreshTimer();
-    _endpointSwitchHandler.stopMonitoring();
-    _librarySyncEngine.stop();
-    _heartbeatManager.stop();
-    _webSocketService.disconnect();
+    // Clear in-memory server first so the disconnect event never routes as recoverable.
+    _setServerInfo(null);
+    await _disconnectActiveClient(isManual: true);
+    _stopBackgroundServices();
 
     await _authManager.clearAuthInfo();
     await _persistenceManager.clearConnectionInfo();
@@ -417,115 +337,191 @@ class ConnectionService {
     _stateManager.clearRestoreFailure();
   }
 
-  static const Duration _restoreAttemptWatchdog = Duration(seconds: 12);
-
   Future<bool> tryRestoreConnection() async {
-    final inFlight = _restoreConnectionInFlight;
-    if (inFlight != null) {
-      return inFlight;
-    }
+    if (_restoreConnectionInFlight != null) return _restoreConnectionInFlight!;
 
-    final restoreFuture = _tryRestoreConnectionInternal().timeout(
+    final future = _tryRestoreConnectionInternal().timeout(
       _restoreAttemptWatchdog,
       onTimeout: () async {
-        _lifecycleManager.clearActiveConnection();
+        _clearActiveConnection();
         await _onDisconnected(keepAutoReconnect: true);
         return false;
       },
     );
-    _restoreConnectionInFlight = restoreFuture;
-
+    _restoreConnectionInFlight = future;
     try {
-      return await restoreFuture;
+      return await future;
     } finally {
-      if (identical(_restoreConnectionInFlight, restoreFuture)) {
+      if (identical(_restoreConnectionInFlight, future)) {
         _restoreConnectionInFlight = null;
       }
     }
   }
 
   Future<bool> _tryRestoreConnectionInternal() async {
-    final restored = await _lifecycleManager.tryRestoreConnection(
-      sessionToken: _authManager.sessionToken,
-      onSessionExpired: handleSessionExpired,
-    );
-
-    if (restored) {
-      await _onConnected();
-    } else {
-      if (_stateManager.didLastRestoreFailForAuth &&
-          _authManager.sessionToken == null) {
-        await handleSessionExpired();
-      } else {
-        await _onDisconnected(
-          keepAutoReconnect: !_stateManager.didLastRestoreFailForAuth,
-        );
-      }
+    _stateManager.clearRestoreFailure();
+    final saved = await _persistenceManager.loadServerInfo();
+    if (saved == null) {
+      await _onDisconnected(keepAutoReconnect: true);
+      return false;
     }
 
-    return restored;
+    final deviceId = await getCurrentDeviceId();
+    final deviceName = await getCurrentDeviceName();
+    final winner = await _findReachableAriamiEndpoint(
+      saved,
+      deviceId: deviceId,
+      deviceName: deviceName,
+    );
+    if (winner == null) {
+      _stateManager.setServerInfo(saved);
+      _applyDownloadLimits(saved);
+      await _onDisconnected(keepAutoReconnect: true);
+      return false;
+    }
+
+    _applyDownloadLimits(winner.serverInfo);
+    final client = _createApiClient(
+      winner.serverInfo,
+      deviceId: deviceId,
+      deviceName: deviceName,
+      token: _authManager.sessionToken,
+    )..musicAvailability = winner.musicAvailability;
+    _adoptApiClient(client);
+    _setServerInfo(winner.serverInfo);
+
+    try {
+      await _establishSession(
+        client,
+        winner.serverInfo,
+        deviceId: deviceId,
+        deviceName: deviceName,
+      );
+      await _onConnected();
+      return true;
+    } on ApiException catch (e) {
+      _stateManager.setRestoreFailure(
+        code: e.code,
+        message: e.message,
+        details: e.details,
+      );
+      _clearActiveConnection();
+    } catch (e) {
+      _stateManager.setRestoreFailure(code: 'SERVER_ERROR', message: '$e');
+      _clearActiveConnection();
+    }
+
+    if (_stateManager.didLastRestoreFailForAuth &&
+        _authManager.sessionToken == null) {
+      await handleSessionExpired();
+    } else {
+      await _onDisconnected(
+        keepAutoReconnect: !_stateManager.didLastRestoreFailForAuth,
+      );
+    }
+    return false;
   }
 
   Future<void> loadServerInfoFromStorage() async {
-    await _lifecycleManager.loadServerInfoFromStorage();
+    final info = await _persistenceManager.loadServerInfo();
+    if (info != null) {
+      _setServerInfo(info, notifyLimits: true);
+    } else if (!_stateManager.isConnected) {
+      _setServerInfo(null);
+    }
   }
 
-  /// Ensure the auto-reconnect loop is running while in auto-offline mode.
-  ///
-  /// The heartbeat timer doubles as the auto-reconnect poller: while
-  /// disconnected, each tick retries [tryRestoreConnection]. It is normally
-  /// started by [_onConnected], so a cold launch that never managed to connect
-  /// (server briefly unreachable, slow Tailscale, a transient network hiccup,
-  /// or the aggressive restore timeouts) would drop into auto-offline without
-  /// the poller ever running. The app then stayed stuck offline until a network
-  /// change, an app resume, or a restart. Calling this when we enter
-  /// auto-offline keeps the poller alive so the connection recovers on its own.
-  ///
-  /// Safe to call repeatedly: it no-ops when already connected, when there is no
-  /// saved server, in manual offline mode, or when the loop is already running.
   void ensureReconnectLoopRunning({bool resetBackoff = false}) {
-    if (_stateManager.isConnected) return;
-    if (!_stateManager.hasServerInfo) return;
-    if (OfflinePlaybackService().isManualOfflineModeEnabled) return;
-    if (_heartbeatManager.isRunning) {
-      if (resetBackoff) _heartbeatManager.resetReconnectBackoff();
+    if (_stateManager.isConnected ||
+        !_stateManager.hasServerInfo ||
+        OfflinePlaybackService().isManualOfflineModeEnabled) {
       return;
     }
-    _heartbeatManager.start();
+    if (_isHeartbeatRunning) {
+      if (resetBackoff) {
+        _reconnectAttempt = 0;
+        if (!_stateManager.isConnected && !_isHeartbeatTickInFlight) {
+          _scheduleNextHeartbeat();
+        }
+      }
+      return;
+    }
+    _startHeartbeat();
   }
 
-  /// Actively verify the server is reachable right now with a short-timeout
-  /// ping, instead of waiting for the periodic heartbeat to notice.
-  ///
-  /// Playback calls this when a stream stalls on a network the 30s heartbeat
-  /// still believes is healthy (e.g. Wi-Fi that just lost internet as the user
-  /// walks out the door). A failed probe runs the full connection-loss
-  /// transition, flipping the app into auto-offline mode with the reconnect
-  /// loop running. Returns true if the server responded in time. Concurrent
-  /// calls share one probe.
+  void _startHeartbeat() {
+    _stopHeartbeat();
+    _isHeartbeatRunning = true;
+    _reconnectAttempt = 0;
+    _scheduleNextHeartbeat();
+  }
+
+  void _stopHeartbeat() {
+    _isHeartbeatRunning = false;
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+  }
+
+  void _scheduleNextHeartbeat() {
+    if (!_isHeartbeatRunning) return;
+    _heartbeatTimer?.cancel();
+    final delay = _stateManager.isConnected
+        ? _heartbeatConnectedInterval
+        : _heartbeatOfflineIntervals[
+            _reconnectAttempt.clamp(0, _heartbeatOfflineIntervals.length - 1)];
+    _heartbeatTimer = Timer(delay, () => unawaited(_runHeartbeatTick()));
+  }
+
+  Future<void> _runHeartbeatTick() async {
+    if (!_isHeartbeatRunning || _isHeartbeatTickInFlight) return;
+    _isHeartbeatTickInFlight = true;
+    try {
+      if (_stateManager.isManuallyDisconnected ||
+          OfflinePlaybackService().isManualOfflineModeEnabled) {
+        return;
+      }
+      if (!_stateManager.isConnected) {
+        if (await tryRestoreConnection()) {
+          _reconnectAttempt = 0;
+        } else if (_reconnectAttempt < _heartbeatOfflineIntervals.length - 1) {
+          _reconnectAttempt++;
+        }
+        return;
+      }
+      _reconnectAttempt = 0;
+      final client = _apiClient;
+      if (client == null) return;
+      try {
+        await client.ping(deviceId: await getCurrentDeviceId());
+        _consecutiveHeartbeatFailures = 0;
+      } catch (_) {
+        if (++_consecutiveHeartbeatFailures >= _heartbeatMaxFailures) {
+          _consecutiveHeartbeatFailures = 0;
+          await _handleConnectionLoss();
+        }
+      }
+    } finally {
+      _isHeartbeatTickInFlight = false;
+      if (_isHeartbeatRunning) _scheduleNextHeartbeat();
+    }
+  }
+
   Future<bool> verifyConnectionNow({
     Duration timeout = const Duration(seconds: 3),
-  }) {
-    final inFlight = _connectionProbeInFlight;
-    if (inFlight != null) return inFlight;
-
-    final probe = _verifyConnectionNowInternal(timeout).whenComplete(() {
-      _connectionProbeInFlight = null;
-    });
-    _connectionProbeInFlight = probe;
-    return probe;
-  }
+  }) =>
+      _connectionProbeInFlight ??= _verifyConnectionNowInternal(timeout)
+          .whenComplete(() => _connectionProbeInFlight = null);
 
   Future<bool> _verifyConnectionNowInternal(Duration timeout) async {
-    if (!_stateManager.isConnected) return false;
-    if (OfflinePlaybackService().isManualOfflineModeEnabled) return false;
-    final apiClient = _lifecycleManager.apiClient;
-    if (apiClient == null) return false;
-
+    final client = _apiClient;
+    if (!_stateManager.isConnected ||
+        OfflinePlaybackService().isManualOfflineModeEnabled ||
+        client == null) {
+      return false;
+    }
     try {
-      final deviceId = await _deviceInfoManager.getDeviceId();
-      await apiClient.ping(deviceId: deviceId).timeout(timeout);
-      _heartbeatManager.resetFailureCount();
+      await client.ping(deviceId: await getCurrentDeviceId()).timeout(timeout);
+      _consecutiveHeartbeatFailures = 0;
       return true;
     } catch (_) {
       await _handleConnectionLoss();
@@ -533,14 +529,35 @@ class ConnectionService {
     }
   }
 
-  Future<void> _completeAuthConnection(
-    ApiClient apiClient,
-    ServerInfo serverInfo,
-  ) async {
-    final deviceId = await _deviceInfoManager.getDeviceId();
-    final deviceName = await _deviceInfoManager.getDeviceName();
+  ApiClient _createApiClient(
+    ServerInfo info, {
+    required String deviceId,
+    required String deviceName,
+    required String? token,
+  }) =>
+      ApiClient(
+        serverInfo: info,
+        deviceId: deviceId,
+        deviceName: deviceName,
+        sessionToken: token,
+        onSessionExpired: handleSessionExpired,
+      );
 
-    final response = await apiClient.connect(ConnectRequest(
+  void _adoptApiClient(ApiClient client) {
+    if (!identical(_apiClient, client)) _apiClient?.close();
+    _apiClient = client;
+    musicAvailability.value = client.musicAvailability;
+    client.onMusicAvailabilityChanged = (v) => musicAvailability.value = v;
+  }
+
+  Future<ServerInfo> _establishSession(
+    ApiClient client,
+    ServerInfo info, {
+    required String deviceId,
+    required String deviceName,
+    bool persistDeviceId = false,
+  }) async {
+    final response = await client.connect(ConnectRequest(
       deviceId: deviceId,
       deviceName: deviceName,
       appVersion: '5.0 Preview',
@@ -548,56 +565,61 @@ class ConnectionService {
     ));
 
     if (response.deviceId != null && response.deviceId != deviceId) {
-      await _deviceInfoManager.saveDeviceId(response.deviceId!);
+      await _persistenceManager.saveDeviceId(response.deviceId!);
     }
 
-    final hydratedServerInfo =
-        await _serverInfoManager.hydrateServerInfoMetadata(
-      apiClient,
-      serverInfo,
-    );
-
-    _onApiClientCreated(apiClient);
-    _lifecycleManager.adoptEstablishedConnection(
-      apiClient: apiClient,
-      sessionId: response.sessionId,
-      serverInfo: hydratedServerInfo,
-    );
-    _applyDownloadLimits(hydratedServerInfo);
-    await _persistenceManager.saveConnectionInfo(
-      hydratedServerInfo,
-      response.sessionId,
-    );
-
-    _stateManager.setServerInfo(hydratedServerInfo);
+    final hydrated =
+        await _serverInfoManager.hydrateServerInfoMetadata(client, info);
+    _adoptApiClient(client);
+    _sessionId = response.sessionId;
+    _setServerInfo(hydrated, notifyLimits: true);
     _stateManager.setConnected(true);
     _stateManager.setManuallyDisconnected(false);
     _stateManager.clearRestoreFailure();
 
-    await _onConnected();
+    await _persistenceManager.saveConnectionInfo(hydrated, response.sessionId);
+    if (persistDeviceId) {
+      await _persistenceManager.saveDeviceId(response.deviceId ?? deviceId);
+    }
+    return hydrated;
+  }
+
+  Future<void> _disconnectActiveClient({required bool isManual}) async {
+    _stateManager.setManuallyDisconnected(isManual);
+    if (_apiClient != null && _stateManager.isConnected) {
+      try {
+        await _apiClient!
+            .disconnect(DisconnectRequest(deviceId: _apiClient!.deviceId))
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
+    }
+    _clearActiveConnection();
+    _stateManager.setConnected(false);
+  }
+
+  void _clearActiveConnection() {
+    _apiClient?.close();
+    _apiClient = null;
+    _sessionId = null;
+  }
+
+  void _setServerInfo(ServerInfo? info, {bool notifyLimits = false}) {
+    _stateManager.setServerInfo(info);
+    _serverInfoManager.setServerInfo(info);
+    if (notifyLimits && info != null) _applyDownloadLimits(info);
   }
 
   Future<void> _onConnected() async {
-    final serverInfo = _stateManager.serverInfo;
-    if (serverInfo == null) return;
+    final info = _stateManager.serverInfo;
+    if (info == null) return;
 
     await OfflinePlaybackService().notifyConnectionRestored();
-
-    // The download scope (server + user) just became fully resolved. Re-broadcast
-    // the scoped queue so offline-availability views reflect the settled scope.
     DownloadManager().refreshScopedQueueBroadcast();
 
-    _heartbeatManager.start();
-
-    await _webSocketHandler.connect(serverInfo);
-
+    _startHeartbeat();
+    await _connectWebSocket(info);
     _librarySyncEngine.start();
-
-    _endpointSwitchHandler.configureMonitoring(serverInfo);
-    _startServerInfoRefreshTimer();
-  }
-
-  void _startServerInfoRefreshTimer() {
+    _configureEndpointMonitoring(info);
     _serverInfoRefreshTimer?.cancel();
     _serverInfoRefreshTimer = Timer.periodic(
       const Duration(seconds: 30),
@@ -605,238 +627,293 @@ class ConnectionService {
     );
   }
 
-  void _stopServerInfoRefreshTimer() {
+  Future<void> _connectWebSocket(ServerInfo info) async {
+    _webSocketService.onReconnected = () => unawaited(_handleWebSocketReconnect());
+    _webSocketService.onDisconnected = () => unawaited(_handleWebSocketDisconnect());
+    _webSocketService.onSessionInvalidated = (_, __) => handleSessionExpired();
+    _webSocketService.onMessage = _handleWebSocketMessage;
+    await _webSocketService.connect(info);
+    await _sendWebSocketIdentify();
+  }
+
+  Future<void> _sendWebSocketIdentify() async {
+    if (!_webSocketService.isConnected) return;
+    _webSocketService.sendMessage(IdentifyMessage(
+      deviceId: await getCurrentDeviceId(),
+      deviceName: await getCurrentDeviceName(),
+      sessionToken: _authManager.sessionToken,
+    ));
+  }
+
+  void _handleWebSocketMessage(WsMessage message) {
+    if (message.type == WsMessageType.endpointAliasesChanged) {
+      unawaited(_refreshServerEndpointsFromServer());
+      return;
+    }
+    if (message.type != WsMessageType.syncTokenAdvanced) return;
+    final raw = message.data?['latestToken'];
+    final token = raw is num
+        ? raw.toInt()
+        : raw is String
+            ? int.tryParse(raw) ?? 0
+            : 0;
+    if (token > 0) unawaited(_librarySyncEngine.syncUntil(token));
+  }
+
+  void _configureEndpointMonitoring(ServerInfo info) {
+    _stopEndpointMonitoring();
+    if (info.isSecurePublicConnection) return;
+    final resolver = _serverInfoManager.endpointResolver;
+    resolver.configure(
+      primaryIp: info.tailscaleServer ?? info.server,
+      lanIp: info.lanServer,
+      port: info.port,
+      activeIp: info.server,
+    );
+    _endpointSubscription = resolver.endpointChangedStream
+        .listen((newIp) => unawaited(_handleEndpointSwitch(newIp, info)));
+    resolver.startMonitoring();
+  }
+
+  void _stopEndpointMonitoring() {
+    _endpointSubscription?.cancel();
+    _endpointSubscription = null;
+    _serverInfoManager.endpointResolver.stopMonitoring();
+  }
+
+  Future<void> _handleEndpointSwitch(String newIp, ServerInfo current) async {
+    if (_isSwitchingEndpoint || current.server == newIp) return;
+    _isSwitchingEndpoint = true;
+    final next = current.withServer(newIp);
+    try {
+      if (!await _isTcpReachable(next, timeout: const Duration(milliseconds: 800))) {
+        return;
+      }
+      await _performEndpointSwitch(next);
+    } catch (_) {
+      try {
+        await _performEndpointSwitch(current);
+      } catch (_) {
+        await _handleConnectionLoss();
+      }
+    } finally {
+      _isSwitchingEndpoint = false;
+    }
+  }
+
+  void _stopBackgroundServices({
+    bool stopHeartbeat = true,
+    bool stopWebSocket = true,
+  }) {
     _serverInfoRefreshTimer?.cancel();
     _serverInfoRefreshTimer = null;
+    _stopEndpointMonitoring();
+    _librarySyncEngine.stop();
+    if (stopHeartbeat) _stopHeartbeat();
+    if (stopWebSocket) _webSocketService.disconnect();
   }
 
   Future<void> _refreshServerEndpointsFromServer() async {
-    if (_isRefreshingServerInfo || !_stateManager.isConnected) {
-      return;
-    }
-
-    final apiClient = _lifecycleManager.apiClient;
+    final client = _apiClient;
     final current = _stateManager.serverInfo;
-    if (apiClient == null || current == null) {
+    if (_isRefreshingServerInfo ||
+        !_stateManager.isConnected ||
+        client == null ||
+        current == null) {
       return;
     }
-
     _isRefreshingServerInfo = true;
     try {
-      final fetched = await apiClient.getServerInfo();
-      final result = _serverInfoManager.applyEndpointRefresh(current, fetched);
-
+      final result = _serverInfoManager.applyEndpointRefresh(
+        current,
+        await client.getServerInfo(),
+      );
       if (!result.endpointConfigChanged &&
-          !_serverInfoManager.hasServerInfoChanged(
-              result.serverInfo, current)) {
+          !_serverInfoManager.hasServerInfoChanged(result.serverInfo, current)) {
         return;
       }
-
-      _stateManager.setServerInfo(result.serverInfo);
-      _applyDownloadLimits(result.serverInfo);
-
+      _setServerInfo(result.serverInfo, notifyLimits: true);
       if (result.endpointConfigChanged) {
-        _endpointSwitchHandler.configureMonitoring(result.serverInfo);
+        _configureEndpointMonitoring(result.serverInfo);
       }
-
-      final sessionId = _lifecycleManager.sessionId;
-      if (sessionId != null) {
+      if (_sessionId != null) {
         await _persistenceManager.saveConnectionInfo(
           result.serverInfo,
-          sessionId,
+          _sessionId!,
         );
       }
     } catch (_) {
-      // Ignore transient refresh failures; existing connection stays active.
     } finally {
       _isRefreshingServerInfo = false;
     }
   }
 
   Future<void> _onDisconnected({bool keepAutoReconnect = false}) async {
-    _stopServerInfoRefreshTimer();
-    _endpointSwitchHandler.stopMonitoring();
-    _librarySyncEngine.stop();
-    if (!keepAutoReconnect) {
-      _heartbeatManager.stop();
-    }
-    _webSocketService.disconnect();
-
+    _stopBackgroundServices(stopHeartbeat: !keepAutoReconnect);
     await OfflinePlaybackService().notifyConnectionLost();
-
-    if (keepAutoReconnect) {
-      ensureReconnectLoopRunning();
-    }
-
-    // A reconnect attempt can transiently set the API client (and therefore the
-    // download scope) before failing back to offline. Re-broadcast the scoped
-    // queue now that the scope has settled to offline, so a startup snapshot
-    // computed mid-attempt doesn't leave downloads stuck looking unavailable.
+    if (keepAutoReconnect) ensureReconnectLoopRunning();
     DownloadManager().refreshScopedQueueBroadcast();
   }
 
-  void _onApiClientCreated(ApiClient apiClient) {
-    musicAvailability.value = apiClient.musicAvailability;
-    apiClient.onMusicAvailabilityChanged = (value) {
-      musicAvailability.value = value;
-    };
-  }
-
-  void _applyDownloadLimits(ServerInfo serverInfo) {
-    final limits = serverInfo.downloadLimits;
-    DownloadManager().setMaxConcurrentDownloads(limits.maxConcurrentPerUser);
-  }
+  void _applyDownloadLimits(ServerInfo info) => DownloadManager()
+      .setMaxConcurrentDownloads(info.downloadLimits.maxConcurrentPerUser);
 
   Future<void> _handleWebSocketReconnect() async {
-    await _webSocketHandler.sendIdentify();
-
+    await _sendWebSocketIdentify();
     if (_stateManager.isConnected) {
       unawaited(_librarySyncEngine.syncNow());
-      return;
+    } else {
+      await tryRestoreConnection();
     }
-
-    await tryRestoreConnection();
   }
 
   Future<void> _handleWebSocketDisconnect() async {
-    if (_stateManager.isConnected) {
-      _stopServerInfoRefreshTimer();
-      _endpointSwitchHandler.stopMonitoring();
-      _librarySyncEngine.stop();
-      _lifecycleManager.clearActiveConnection();
-      _stateManager.setConnected(false);
-
-      await OfflinePlaybackService().notifyConnectionLost();
-      DownloadManager().refreshScopedQueueBroadcast();
-      _stateManager.setConnected(false);
-      ensureReconnectLoopRunning(resetBackoff: true);
-    }
-  }
-
-  Future<void> _handleWebSocketSessionInvalidated(
-    int? closeCode,
-    String? closeReason,
-  ) async {
-    // closeCode/closeReason are currently informational; force standard
-    // session-expired handling to clear auth and route user to login.
-    await handleSessionExpired();
+    if (_stateManager.isConnected) await _handleConnectionLoss();
   }
 
   Future<void> _handleConnectionLoss() async {
-    _endpointSwitchHandler.stopMonitoring();
-    _librarySyncEngine.stop();
-    _lifecycleManager.clearActiveConnection();
+    _stopBackgroundServices(stopHeartbeat: false, stopWebSocket: false);
+    _clearActiveConnection();
     _stateManager.setConnected(false);
-
     await OfflinePlaybackService().notifyConnectionLost();
     DownloadManager().refreshScopedQueueBroadcast();
-    _stateManager.setConnected(false);
     ensureReconnectLoopRunning(resetBackoff: true);
   }
 
-  Future<void> _onSyncTokenAdvanced(int latestToken) async {
-    await _librarySyncEngine.syncUntil(latestToken);
-  }
-
-  Future<void> _onLocalBootstrapCompleted(int latestToken) async {
-    if (_messageController.isClosed) return;
-    _messageController.add(
-      SyncTokenAdvancedMessage(
-        latestToken: latestToken,
-        reason: 'bootstrap_complete',
-      ),
-    );
-  }
-
   void forwardWebSocketMessage(WsMessage message) {
-    if (_messageController.isClosed) return;
-    _messageController.add(message);
+    if (!_messageController.isClosed) _messageController.add(message);
   }
 
   Future<void> _performEndpointSwitch(ServerInfo newServerInfo) async {
     _librarySyncEngine.stop();
     _webSocketService.disconnect();
-    _heartbeatManager.stop();
+    _stopHeartbeat();
 
-    final deviceId = await _deviceInfoManager.getDeviceId();
-    final deviceName = await _deviceInfoManager.getDeviceName();
-
-    final apiClient = ApiClient(
-      serverInfo: newServerInfo,
+    final deviceId = await getCurrentDeviceId();
+    final deviceName = await getCurrentDeviceName();
+    final client = _createApiClient(
+      newServerInfo,
       deviceId: deviceId,
       deviceName: deviceName,
-      sessionToken: _authManager.sessionToken,
-      onSessionExpired: handleSessionExpired,
+      token: _authManager.sessionToken,
     );
     var adopted = false;
     try {
-      await apiClient.ping();
-
-      final response = await apiClient.connect(ConnectRequest(
+      await client.ping();
+      final hydrated = await _establishSession(
+        client,
+        newServerInfo,
         deviceId: deviceId,
         deviceName: deviceName,
-        appVersion: '5.0 Preview',
-        platform: Platform.isAndroid ? 'android' : 'ios',
-      ));
-
-      if (response.deviceId != null) {
-        await _deviceInfoManager.saveDeviceId(response.deviceId!);
-      }
-
-      final hydratedServerInfo =
-          await _serverInfoManager.hydrateServerInfoMetadata(
-        apiClient,
-        newServerInfo,
-      );
-
-      _onApiClientCreated(apiClient);
-      _lifecycleManager.adoptEstablishedConnection(
-        apiClient: apiClient,
-        sessionId: response.sessionId,
-        serverInfo: hydratedServerInfo,
       );
       adopted = true;
-
-      _stateManager.setServerInfo(hydratedServerInfo);
-      _stateManager.setConnected(true);
-
-      await _persistenceManager.saveConnectionInfo(
-        hydratedServerInfo,
-        response.sessionId,
-      );
-
-      _heartbeatManager.start();
-      await _webSocketHandler.connect(hydratedServerInfo);
+      _startHeartbeat();
+      await _connectWebSocket(hydrated);
       _librarySyncEngine.start();
-      _endpointSwitchHandler.configureMonitoring(hydratedServerInfo);
+      _configureEndpointMonitoring(hydrated);
     } finally {
-      if (!adopted) apiClient.close();
+      if (!adopted) client.close();
     }
   }
 
-  Future<void> _restoreAfterFailedEndpointSwitch(
-      ServerInfo originalServerInfo) async {
+  Future<_ProbeResult?> _findReachableAriamiEndpoint(
+    ServerInfo info, {
+    required String deviceId,
+    required String deviceName,
+  }) async {
+    final candidates = info.isSecurePublicConnection
+        ? <ServerInfo>[info]
+        : <String>{
+            if (info.lanServer?.trim().isNotEmpty ?? false)
+              info.lanServer!.trim(),
+            info.server.trim(),
+            if (info.tailscaleServer?.trim().isNotEmpty ?? false)
+              info.tailscaleServer!.trim(),
+          }
+            .where((h) => h.isNotEmpty)
+            .map((h) => h == info.server ? info : info.withServer(h))
+            .toList(growable: false);
+    if (candidates.isEmpty) return null;
+
+    final completer = Completer<_ProbeResult?>();
+    final results = List<_ProbeResult?>.filled(candidates.length, null);
+    final settled = List<bool>.filled(candidates.length, false);
+    Timer? graceTimer;
+
+    void finish(_ProbeResult? chosen) {
+      if (completer.isCompleted) return;
+      graceTimer?.cancel();
+      completer.complete(chosen);
+    }
+
+    void evaluate() {
+      if (completer.isCompleted) return;
+      final winner = results.indexWhere((r) => r != null);
+      if (winner != -1) {
+        if (settled.take(winner).every((s) => s)) {
+          finish(results[winner]);
+        } else {
+          graceTimer ??= Timer(_preferredEndpointGrace, () {
+            final best = results.indexWhere((r) => r != null);
+            finish(best == -1 ? null : results[best]);
+          });
+        }
+        return;
+      }
+      if (settled.every((s) => s)) finish(null);
+    }
+
+    for (var i = 0; i < candidates.length; i++) {
+      final candidate = candidates[i];
+      unawaited(() async {
+        final probe = ApiClient(
+          serverInfo: candidate,
+          timeout: _restoreProbeTimeout,
+          deviceId: deviceId,
+          deviceName: deviceName,
+          sessionToken: _authManager.sessionToken,
+        );
+        try {
+          await probe.ping();
+          if (!completer.isCompleted) {
+            results[i] = (
+              serverInfo: candidate,
+              musicAvailability: probe.musicAvailability,
+            );
+          }
+        } catch (_) {
+        } finally {
+          probe.close();
+          settled[i] = true;
+          evaluate();
+        }
+      }());
+    }
+    return completer.future;
+  }
+
+  Future<bool> _isTcpReachable(
+    ServerInfo info, {
+    Duration timeout = const Duration(milliseconds: 1500),
+  }) async {
     try {
-      await _performEndpointSwitch(originalServerInfo);
-    } catch (e) {
-      await _handleConnectionLoss();
+      final socket = await Socket.connect(info.server, info.port, timeout: timeout);
+      await socket.close();
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
-  ApiClient _requireApiClient() {
-    final client = _lifecycleManager.apiClient;
-    if (client == null) {
-      throw StateError('API client unavailable for sync operation');
-    }
-    return client;
-  }
+  ApiClient _requireApiClient() =>
+      _apiClient ??
+      (throw StateError('API client unavailable for sync operation'));
 
   Future<Map<String, dynamic>> updateEndpointAliases({
     String? lanAlias,
     String? tailscaleAlias,
   }) async {
-    final client = _requireApiClient();
-    final result = await client.updateEndpointAliases(
+    final result = await _requireApiClient().updateEndpointAliases(
       lanAlias: lanAlias,
       tailscaleAlias: tailscaleAlias,
     );
@@ -844,11 +921,9 @@ class ConnectionService {
       final updated = ServerInfo.fromJson(
         result['serverInfo'] as Map<String, dynamic>,
       );
-      _serverInfoManager.setServerInfo(updated);
-      _stateManager.setServerInfo(updated);
-      final sessionId = _lifecycleManager.sessionId;
-      if (sessionId != null) {
-        await _persistenceManager.saveConnectionInfo(updated, sessionId);
+      _setServerInfo(updated);
+      if (_sessionId != null) {
+        await _persistenceManager.saveConnectionInfo(updated, _sessionId!);
       }
     }
     return result;

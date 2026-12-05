@@ -39,15 +39,12 @@ class NativeDownloadService {
   NativeDownloadService._();
 
   static final NativeDownloadService _instance = NativeDownloadService._();
-  static const MethodChannel _channel =
-      MethodChannel('ariami/native_downloads');
+  static const _channel = MethodChannel('ariami/native_downloads');
 
   bool? _available;
 
   Future<bool> isAvailable() async {
-    final cached = _available;
-    if (cached != null) return cached;
-
+    if (_available != null) return _available!;
     try {
       _available = await _channel.invokeMethod<bool>('isAvailable') ?? false;
     } on MissingPluginException {
@@ -66,11 +63,10 @@ class NativeDownloadService {
     required int totalBytes,
   }) async {
     if (!await isAvailable()) return null;
-
     try {
       final result = await _channel.invokeMapMethod<String, dynamic>(
         'startDownload',
-        <String, dynamic>{
+        {
           'taskId': taskId,
           'url': url,
           'destinationPath': destinationPath,
@@ -78,9 +74,8 @@ class NativeDownloadService {
           'totalBytes': totalBytes,
         },
       );
-      if (result == null) return null;
-      final backend = result['backend'] as String?;
-      final nativeTaskId = result['nativeTaskId'] as String?;
+      final backend = result?['backend'] as String?;
+      final nativeTaskId = result?['nativeTaskId'] as String?;
       if (backend == null || nativeTaskId == null) return null;
       return NativeDownloadStartResult(
         backend: backend,
@@ -97,18 +92,25 @@ class NativeDownloadService {
   }) async {
     if (!await isAvailable()) {
       return const NativeDownloadSnapshot(
-          state: NativeDownloadState.unavailable);
-    }
-
-    try {
-      final result = await _channel.invokeMapMethod<String, dynamic>(
-        'queryDownload',
-        <String, dynamic>{
-          'taskId': taskId,
-          'nativeTaskId': nativeTaskId,
-        },
+        state: NativeDownloadState.unavailable,
       );
-      return _snapshotFromMap(result);
+    }
+    try {
+      final map = await _channel.invokeMapMethod<String, dynamic>(
+        'queryDownload',
+        {'taskId': taskId, 'nativeTaskId': nativeTaskId},
+      );
+      if (map == null) {
+        return const NativeDownloadSnapshot(
+          state: NativeDownloadState.unavailable,
+        );
+      }
+      return NativeDownloadSnapshot(
+        state: _stateFromString(map['state'] as String?),
+        bytesDownloaded: (map['bytesDownloaded'] as num?)?.toInt() ?? 0,
+        totalBytes: (map['totalBytes'] as num?)?.toInt() ?? 0,
+        errorMessage: map['errorMessage'] as String?,
+      );
     } on PlatformException catch (e) {
       return NativeDownloadSnapshot(
         state: NativeDownloadState.failed,
@@ -117,8 +119,6 @@ class NativeDownloadService {
     }
   }
 
-  /// Raise the persistent batch-download notification (foreground service).
-  /// Returns false when unavailable or the OS rejects the service start.
   Future<bool> startBatchNotification({
     required String text,
     int? progressPercent,
@@ -127,10 +127,7 @@ class NativeDownloadService {
     try {
       return await _channel.invokeMethod<bool>(
             'startBatchNotification',
-            <String, dynamic>{
-              'text': text,
-              'progressPercent': progressPercent ?? -1,
-            },
+            {'text': text, 'progressPercent': progressPercent ?? -1},
           ) ??
           false;
     } on PlatformException {
@@ -141,85 +138,46 @@ class NativeDownloadService {
   Future<void> updateBatchNotification({
     required String text,
     int? progressPercent,
-  }) async {
-    if (!await isAvailable()) return;
-    try {
-      await _channel.invokeMethod<void>(
+  }) =>
+      _invokeBestEffort(
         'updateBatchNotification',
-        <String, dynamic>{
-          'text': text,
-          'progressPercent': progressPercent ?? -1,
-        },
+        {'text': text, 'progressPercent': progressPercent ?? -1},
       );
-    } on PlatformException {
-      // Notification updates are best-effort.
-    }
-  }
 
-  /// Dismiss the batch notification and release the foreground service.
-  /// When [completionText] is given, a dismissible "Downloads complete"
-  /// notification is posted in its place.
-  Future<void> stopBatchNotification({String? completionText}) async {
-    if (!await isAvailable()) return;
-    try {
-      await _channel.invokeMethod<void>(
+  Future<void> stopBatchNotification({String? completionText}) =>
+      _invokeBestEffort(
         'stopBatchNotification',
-        <String, dynamic>{'completionText': completionText},
+        {'completionText': completionText},
       );
-    } on PlatformException {
-      // Service already stopped.
-    }
-  }
 
   Future<void> cancelDownload({
     required String taskId,
     required String nativeTaskId,
-  }) async {
-    if (!await isAvailable()) return;
-
-    try {
-      await _channel.invokeMethod<void>(
+  }) =>
+      _invokeBestEffort(
         'cancelDownload',
-        <String, dynamic>{
-          'taskId': taskId,
-          'nativeTaskId': nativeTaskId,
-        },
+        {'taskId': taskId, 'nativeTaskId': nativeTaskId},
       );
+
+  Future<void> _invokeBestEffort(
+    String method,
+    Map<String, dynamic> args,
+  ) async {
+    if (!await isAvailable()) return;
+    try {
+      await _channel.invokeMethod<void>(method, args);
     } on PlatformException {
-      // Existing Dart cancellation remains the source of truth.
+      // Best-effort native call.
     }
   }
 
-  NativeDownloadSnapshot _snapshotFromMap(Map<String, dynamic>? map) {
-    if (map == null) {
-      return const NativeDownloadSnapshot(
-          state: NativeDownloadState.unavailable);
-    }
-
-    return NativeDownloadSnapshot(
-      state: _stateFromString(map['state'] as String?),
-      bytesDownloaded: (map['bytesDownloaded'] as num?)?.toInt() ?? 0,
-      totalBytes: (map['totalBytes'] as num?)?.toInt() ?? 0,
-      errorMessage: map['errorMessage'] as String?,
-    );
-  }
-
-  NativeDownloadState _stateFromString(String? state) {
-    switch (state) {
-      case 'enqueued':
-        return NativeDownloadState.enqueued;
-      case 'running':
-        return NativeDownloadState.running;
-      case 'paused':
-        return NativeDownloadState.paused;
-      case 'completed':
-        return NativeDownloadState.completed;
-      case 'failed':
-        return NativeDownloadState.failed;
-      case 'cancelled':
-        return NativeDownloadState.cancelled;
-      default:
-        return NativeDownloadState.unavailable;
-    }
-  }
+  static NativeDownloadState _stateFromString(String? state) => switch (state) {
+        'enqueued' => NativeDownloadState.enqueued,
+        'running' => NativeDownloadState.running,
+        'paused' => NativeDownloadState.paused,
+        'completed' => NativeDownloadState.completed,
+        'failed' => NativeDownloadState.failed,
+        'cancelled' => NativeDownloadState.cancelled,
+        _ => NativeDownloadState.unavailable,
+      };
 }

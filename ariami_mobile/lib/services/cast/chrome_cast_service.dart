@@ -18,21 +18,19 @@ class ChromeCastService extends ChangeNotifier {
   factory ChromeCastService() => _instance;
   ChromeCastService._internal();
 
-  static const String _defaultCastAppId = 'CC1AD845';
-
-  /// Volume steps below this are indistinguishable to the receiver.
-  static const double _volumeEpsilon = 0.01;
+  static const _defaultCastAppId = 'CC1AD845';
+  static const _volumeEpsilon = 0.01;
 
   final ConnectionService _connectionService = ConnectionService();
   final QualitySettingsService _qualityService = QualitySettingsService();
-
   final List<GoogleCastDevice> _devices = [];
-  StreamSubscription<List<GoogleCastDevice>>? _devicesSubscription;
-  StreamSubscription<dynamic>? _sessionSubscription;
-  StreamSubscription<dynamic>? _mediaStatusSubscription;
-  StreamSubscription<Duration>? _positionSubscription;
-  StreamSubscription<OfflineMode>? _offlineSubscription;
-  StreamSubscription<NetworkType>? _networkSubscription;
+
+  StreamSubscription<List<GoogleCastDevice>>? _devicesSub;
+  StreamSubscription<dynamic>? _sessionSub;
+  StreamSubscription<dynamic>? _mediaStatusSub;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<OfflineMode>? _offlineSub;
+  StreamSubscription<NetworkType>? _networkSub;
 
   bool _isInitialized = false;
   bool _isDiscoveryActive = false;
@@ -47,26 +45,15 @@ class ChromeCastService extends ChangeNotifier {
   CastMediaPlayerState? _lastRemotePlayerState;
   CastSyncPayload? _lastSyncPayload;
 
-  /// Target position requested for an active Cast handoff, load, or seek,
-  /// held until the receiver catches up or a short grace window expires.
-  /// Receiver progress ticks emit 0 (or a stale pre-seek position) while
-  /// loading/buffering, which would otherwise snap the seek bar backward.
   Duration? _pendingTargetPosition;
   DateTime? _pendingTargetSetAt;
   bool _isConnectingHandoff = false;
-
-  /// Volume we last asked the receiver for, kept until the receiver either
-  /// confirms it or reports a different value of its own (physical buttons,
-  /// another controller). Receiver status echoes lag behind our requests, so
-  /// trusting them directly would snap the level back to a stale value.
   double? _requestedVolume;
   double? _reportedVolumeAtRequest;
 
   CastSyncPayload? get lastSyncPayload => _lastSyncPayload;
-
   bool get isSupportedPlatform =>
       !kIsWeb && (Platform.isAndroid || Platform.isIOS);
-
   bool get isInitialized => _isInitialized;
   bool get isDiscoveryActive => _isDiscoveryActive;
   List<GoogleCastDevice> get devices => List.unmodifiable(_devices);
@@ -76,33 +63,26 @@ class ChromeCastService extends ChangeNotifier {
 
   GoogleCastConnectState get connectionState =>
       GoogleCastSessionManager.instance.connectionState;
-
   bool get hasActiveSession =>
       connectionState == GoogleCastConnectState.connected;
-
   bool get isConnected => hasActiveSession && !_forceLocalPlayback;
-
   bool get isConnecting => connectionState == GoogleCastConnectState.connecting;
-
   bool get isBlockedByOffline =>
       OfflinePlaybackService().isOfflineModeEnabled ||
       NetworkMonitorService().isOffline;
 
-  /// Whether the cast button should accept taps.
-  /// Allows disconnect when already connected.
   bool canInteractWithCastButton({
     required bool isConnected,
     required bool isBusy,
   }) =>
       isSupportedPlatform && !isBusy && (!isBlockedByOffline || isConnected);
+
   double get deviceVolume {
     final reported =
         GoogleCastSessionManager.instance.currentSession?.currentDeviceVolume ??
             0.0;
     final requested = _requestedVolume;
-    if (requested == null) {
-      return reported;
-    }
+    if (requested == null) return reported;
 
     final confirmed = (reported - requested).abs() < _volumeEpsilon;
     final changedElsewhere =
@@ -113,7 +93,6 @@ class ChromeCastService extends ChangeNotifier {
       _reportedVolumeAtRequest = null;
       return reported;
     }
-
     return requested;
   }
 
@@ -123,65 +102,54 @@ class ChromeCastService extends ChangeNotifier {
       GoogleCastRemoteMediaClient.instance.playerPosition;
   Duration get remotePosition => _estimateRemotePosition();
   Duration? get remoteDuration => mediaStatus?.mediaInformation?.duration;
-
-  bool get isRemotePlaying {
-    final state = mediaStatus?.playerState;
-    return state == CastMediaPlayerState.playing ||
-        state == CastMediaPlayerState.buffering ||
-        state == CastMediaPlayerState.loading;
-  }
-
-  bool get isRemoteBuffering {
-    final state = mediaStatus?.playerState;
-    return state == CastMediaPlayerState.buffering ||
-        state == CastMediaPlayerState.loading;
-  }
+  bool get isRemotePlaying => _isAdvancingState(mediaStatus?.playerState);
+  bool get isRemoteBuffering =>
+      mediaStatus?.playerState == CastMediaPlayerState.buffering ||
+      mediaStatus?.playerState == CastMediaPlayerState.loading;
 
   void _ensureOfflineListeners() {
-    _offlineSubscription ??=
-        OfflinePlaybackService().offlineModeStream.listen((_) {
-      notifyListeners();
-    });
+    _offlineSub ??= OfflinePlaybackService()
+        .offlineModeStream
+        .listen((_) => notifyListeners());
     unawaited(NetworkMonitorService().initialize());
-    _networkSubscription ??=
-        NetworkMonitorService().networkTypeStream.listen((_) {
-      notifyListeners();
-    });
+    _networkSub ??= NetworkMonitorService()
+        .networkTypeStream
+        .listen((_) => notifyListeners());
   }
 
   Future<void> initialize() async {
     _ensureOfflineListeners();
-
-    if (_isInitialized || !isSupportedPlatform) {
-      return;
-    }
+    if (_isInitialized || !isSupportedPlatform) return;
 
     try {
-      await _initializeCastContext();
+      final GoogleCastOptions options = Platform.isIOS
+          ? IOSGoogleCastOptions(
+              GoogleCastDiscoveryCriteriaInitialize.initWithApplicationID(
+                _defaultCastAppId,
+              ),
+              physicalVolumeButtonsWillControlDeviceVolume: true,
+              stopCastingOnAppTerminated: true,
+            )
+          : GoogleCastOptionsAndroid(
+              appId: _defaultCastAppId,
+              stopCastingOnAppTerminated: true,
+            );
+      await GoogleCastContext.instance.setSharedInstanceWithOptions(options);
 
-      _devicesSubscription ??=
+      _devicesSub ??=
           GoogleCastDiscoveryManager.instance.devicesStream.listen((devices) {
         _devices
           ..clear()
           ..addAll(devices);
         notifyListeners();
       });
-
-      _sessionSubscription ??=
-          GoogleCastSessionManager.instance.currentSessionStream.listen((_) {
-        _handleSessionUpdate();
-      });
-      _mediaStatusSubscription ??=
-          GoogleCastRemoteMediaClient.instance.mediaStatusStream.listen((_) {
-        _handleMediaStatusChanged();
-      });
-      _positionSubscription ??= GoogleCastRemoteMediaClient
-          .instance.playerPositionStream
+      _sessionSub ??= GoogleCastSessionManager.instance.currentSessionStream
+          .listen((_) => _handleSessionUpdate());
+      _mediaStatusSub ??= GoogleCastRemoteMediaClient.instance.mediaStatusStream
+          .listen((_) => _handleMediaStatusChanged());
+      _positionSub ??= GoogleCastRemoteMediaClient.instance.playerPositionStream
           .listen((pos) {
-        if (!isConnected) return;
-        if (applyRemotePositionUpdate(pos)) {
-          notifyListeners();
-        }
+        if (isConnected && applyRemotePositionUpdate(pos)) notifyListeners();
       });
 
       _isInitialized = true;
@@ -191,41 +159,17 @@ class ChromeCastService extends ChangeNotifier {
     }
   }
 
-  Future<void> _initializeCastContext() async {
-    final GoogleCastOptions options;
-
-    if (Platform.isIOS) {
-      options = IOSGoogleCastOptions(
-        GoogleCastDiscoveryCriteriaInitialize.initWithApplicationID(
-          _defaultCastAppId,
-        ),
-        physicalVolumeButtonsWillControlDeviceVolume: true,
-        stopCastingOnAppTerminated: true,
-      );
-    } else {
-      options = GoogleCastOptionsAndroid(
-        appId: _defaultCastAppId,
-        stopCastingOnAppTerminated: true,
-      );
-    }
-
-    await GoogleCastContext.instance.setSharedInstanceWithOptions(options);
-  }
-
   Future<void> startDiscovery() async {
     if (!isSupportedPlatform) return;
     await initialize();
     if (_isDiscoveryActive) return;
-
     await GoogleCastDiscoveryManager.instance.startDiscovery();
     _isDiscoveryActive = true;
     notifyListeners();
   }
 
   Future<void> stopDiscovery() async {
-    if (!isSupportedPlatform) return;
-    if (!_isDiscoveryActive) return;
-
+    if (!isSupportedPlatform || !_isDiscoveryActive) return;
     await GoogleCastDiscoveryManager.instance.stopDiscovery();
     _isDiscoveryActive = false;
     notifyListeners();
@@ -249,21 +193,17 @@ class ChromeCastService extends ChangeNotifier {
     try {
       final started =
           await GoogleCastSessionManager.instance.startSessionWithDevice(device);
-      if (!started) {
-        throw StateError('Failed to start Chromecast session.');
-      }
+      if (!started) throw StateError('Failed to start Chromecast session.');
 
       if (!isConnected) {
         await GoogleCastSessionManager.instance.currentSessionStream
             .firstWhere(
-              (session) =>
-                  session?.connectionState == GoogleCastConnectState.connected,
+              (s) => s?.connectionState == GoogleCastConnectState.connected,
             )
             .timeout(
               const Duration(seconds: 10),
-              onTimeout: () => throw TimeoutException(
-                'Chromecast connection timed out.',
-              ),
+              onTimeout: () =>
+                  throw TimeoutException('Chromecast connection timed out.'),
             );
       }
 
@@ -282,13 +222,12 @@ class ChromeCastService extends ChangeNotifier {
     }
   }
 
-  /// Joins media that is already playing without issuing a replacement LOAD.
   Future<void> attachToExistingPlayback(GoogleCastDevice device) async {
     try {
       await connectToDevice(device);
       final status = mediaStatus ??
           (await GoogleCastRemoteMediaClient.instance.mediaStatusStream
-              .firstWhere((value) => value != null)
+              .firstWhere((v) => v != null)
               .timeout(const Duration(seconds: 6)))!;
       if (status.playerState == CastMediaPlayerState.idle) {
         throw StateError('The Cast receiver has no active media to hand off.');
@@ -304,18 +243,13 @@ class ChromeCastService extends ChangeNotifier {
 
   Future<void> disconnect({bool stopCasting = true}) async {
     if (!isSupportedPlatform || !hasActiveSession) return;
-
     logDebugSnapshot('before-disconnect');
     if (stopCasting) {
       await GoogleCastSessionManager.instance.endSessionAndStopCasting();
     } else {
       await GoogleCastSessionManager.instance.endSession();
     }
-    _connectedDeviceName = null;
-    _lastCastedSongId = null;
-    _lastSentPlaying = null;
-    _lastSyncPayload = null;
-    _attachedToExistingPlayback = false;
+    _clearSessionMetadata();
     _clearPendingTargetPosition();
     notifyListeners();
   }
@@ -329,81 +263,43 @@ class ChromeCastService extends ChangeNotifier {
 
   Future<void> pause() async {
     if (!isConnected) return;
-    final frozenPosition = _estimateRemotePosition();
+    final frozen = _estimateRemotePosition();
     await GoogleCastRemoteMediaClient.instance.pause();
-    _recordRemotePosition(frozenPosition);
+    _recordRemotePosition(frozen);
     _lastRemotePlayerState = CastMediaPlayerState.paused;
   }
 
-  /// Stops remote playback during app teardown.
-  ///
-  /// This is used as a backstop for task removal / app termination paths where
-  /// relying on the plugin's activity-destroy callback is not reliable enough.
-  Future<void> stopForAppTermination({
-    String reason = 'app-termination',
-  }) async {
-    final hasKnownSession = hasActiveSession ||
-        GoogleCastSessionManager.instance.currentSession != null;
-    if (!hasKnownSession) {
+  Future<void> stopForAppTermination({String reason = 'app-termination'}) async {
+    if (!hasActiveSession &&
+        GoogleCastSessionManager.instance.currentSession == null) {
       return;
     }
 
-    final frozenPosition = _estimateRemotePosition();
-    _recordRemotePosition(frozenPosition);
+    _recordRemotePosition(_estimateRemotePosition());
     _lastSentPlaying = false;
 
-    final playerState = mediaStatus?.playerState;
-    final alreadyInactive = playerState == CastMediaPlayerState.paused ||
-        playerState == CastMediaPlayerState.idle;
-
-    if (alreadyInactive) {
-      _lastRemotePlayerState = playerState;
-      debugPrint(
-        '[ChromeCastService][$reason] remote already inactive at '
-        '${frozenPosition.inMilliseconds}ms',
-      );
+    final state = mediaStatus?.playerState;
+    if (state == CastMediaPlayerState.paused ||
+        state == CastMediaPlayerState.idle) {
+      _lastRemotePlayerState = state;
     } else {
-      try {
-        await GoogleCastRemoteMediaClient.instance
-            .stop()
-            .timeout(const Duration(milliseconds: 750));
-        _lastRemotePlayerState = CastMediaPlayerState.idle;
-        debugPrint(
-          '[ChromeCastService][$reason] remote stop acknowledged at '
-          '${frozenPosition.inMilliseconds}ms',
-        );
-      } on TimeoutException {
-        debugPrint(
-          '[ChromeCastService][$reason] remote stop timed out, continuing',
-        );
-      } catch (e) {
-        debugPrint(
-          '[ChromeCastService][$reason] remote stop failed: $e',
-        );
-      }
-    }
-
-    try {
-      await GoogleCastSessionManager.instance
-          .endSessionAndStopCasting()
-          .timeout(const Duration(milliseconds: 900));
-      debugPrint(
-        '[ChromeCastService][$reason] cast session end requested',
-      );
-    } on TimeoutException {
-      debugPrint(
-        '[ChromeCastService][$reason] cast session end timed out, continuing',
-      );
-    } catch (e) {
-      debugPrint(
-        '[ChromeCastService][$reason] cast session end failed: $e',
+      await _runWithTimeout(
+        () async {
+          await GoogleCastRemoteMediaClient.instance.stop();
+          _lastRemotePlayerState = CastMediaPlayerState.idle;
+        },
+        const Duration(milliseconds: 750),
+        '$reason/stop',
       );
     }
 
-    _connectedDeviceName = null;
-    _lastCastedSongId = null;
-    _lastSyncPayload = null;
-    _forceLocalPlayback = false;
+    await _runWithTimeout(
+      GoogleCastSessionManager.instance.endSessionAndStopCasting,
+      const Duration(milliseconds: 900),
+      '$reason/end-session',
+    );
+
+    _clearSessionMetadata(resetForceLocal: true);
     _clearPendingTargetPosition();
     notifyListeners();
   }
@@ -426,100 +322,79 @@ class ChromeCastService extends ChangeNotifier {
   }
 
   void setDeviceVolume(double value) {
-    if (!hasActiveSession) {
-      return;
-    }
-
+    if (!hasActiveSession) return;
     final target = value.clamp(0.0, 1.0).toDouble();
     _reportedVolumeAtRequest =
         GoogleCastSessionManager.instance.currentSession?.currentDeviceVolume;
     _requestedVolume = target;
-
     GoogleCastSessionManager.instance.setDeviceVolume(target);
   }
 
-  /// Syncs the currently playing song to Chromecast when connected.
-  /// Returns true when a cast media load request was sent.
   Future<bool> syncFromPlayback({
     required Song? song,
     required Duration position,
     required bool isPlaying,
     bool force = false,
   }) async {
-    if (!isConnected || song == null) {
-      return false;
-    }
-
-    if (_isSyncing) {
-      return false;
-    }
+    if (!isConnected || song == null || _isSyncing) return false;
 
     if (!force && _lastCastedSongId == song.id) {
-      if (_lastSentPlaying != isPlaying) {
-        if (isPlaying) {
-          await GoogleCastRemoteMediaClient.instance.play();
-        } else {
-          await GoogleCastRemoteMediaClient.instance.pause();
-        }
-        _lastSentPlaying = isPlaying;
-        return true;
+      if (_lastSentPlaying == isPlaying) return false;
+      if (isPlaying) {
+        await GoogleCastRemoteMediaClient.instance.play();
+      } else {
+        await GoogleCastRemoteMediaClient.instance.pause();
       }
-      return false;
+      _lastSentPlaying = isPlaying;
+      return true;
     }
 
     _isSyncing = true;
-    if (position > Duration.zero) {
-      _setPendingTargetPosition(position);
-    } else {
-      _clearPendingTargetPosition();
-      _recordRemotePosition(Duration.zero);
-    }
+    _setOrClearTarget(position);
     try {
-      final payload = await _buildPayload(song, position);
-      if (payload == null) {
-        return false;
-      }
+      final apiClient = _connectionService.apiClient;
+      if (apiClient == null) return false;
 
-      final artworkUri = payload.artworkUri;
-      final mediaInfo = GoogleCastMediaInformation(
-        contentId: payload.streamUrl,
-        contentUrl: Uri.parse(payload.streamUrl),
-        streamType: CastMediaStreamType.buffered,
-        contentType: payload.contentType,
-        duration: song.duration,
-        metadata: GoogleCastMusicMediaMetadata(
-          title: song.title,
-          artist: song.artist,
-          albumName: song.album,
-          albumArtist: song.albumArtist,
-          trackNumber: song.trackNumber,
-          discNumber: song.discNumber,
-          images:
-              artworkUri != null ? [GoogleCastImage(url: artworkUri)] : null,
-        ),
+      final quality = _qualityService.getCurrentStreamingQuality();
+      final streamUrl = await _getStreamUrlWithRetry(
+        apiClient: apiClient,
+        song: song,
+        quality: quality,
       );
+      if (streamUrl == null) return false;
 
+      final artworkUri = _buildArtworkUri(song, streamUrl);
       await GoogleCastRemoteMediaClient.instance.loadMedia(
-        mediaInfo,
+        GoogleCastMediaInformation(
+          contentId: streamUrl,
+          contentUrl: Uri.parse(streamUrl),
+          streamType: CastMediaStreamType.buffered,
+          contentType: _resolveContentType(song, quality),
+          duration: song.duration,
+          metadata: GoogleCastMusicMediaMetadata(
+            title: song.title,
+            artist: song.artist,
+            albumName: song.album,
+            albumArtist: song.albumArtist,
+            trackNumber: song.trackNumber,
+            discNumber: song.discNumber,
+            images: artworkUri != null ? [GoogleCastImage(url: artworkUri)] : null,
+          ),
+        ),
         autoPlay: isPlaying,
-        playPosition: payload.position,
+        playPosition: position,
       );
 
-      if (payload.position > Duration.zero) {
-        _setPendingTargetPosition(payload.position);
-      } else {
-        _clearPendingTargetPosition();
-        _recordRemotePosition(Duration.zero);
-      }
+      _setOrClearTarget(position);
       _lastRemotePlayerState = isPlaying
           ? CastMediaPlayerState.playing
           : CastMediaPlayerState.paused;
       _lastCastedSongId = song.id;
       _lastSentPlaying = isPlaying;
       _lastSyncPayload = CastSyncPayload(
-        streamUrl: payload.streamUrl,
+        streamUrl: streamUrl,
         artworkUri: artworkUri,
-        position: payload.position,
+        position: position,
       );
       return true;
     } finally {
@@ -527,59 +402,34 @@ class ChromeCastService extends ChangeNotifier {
     }
   }
 
-  Future<_CastPayload?> _buildPayload(Song song, Duration position) async {
-    final apiClient = _connectionService.apiClient;
-    if (apiClient == null) {
-      return null;
+  void _setOrClearTarget(Duration position) {
+    if (position > Duration.zero) {
+      _setPendingTargetPosition(position);
+    } else {
+      _clearPendingTargetPosition();
+      _recordRemotePosition(Duration.zero);
     }
-
-    final quality = _qualityService.getCurrentStreamingQuality();
-    final streamUrl = await _getStreamUrlWithRetry(
-      apiClient: apiClient,
-      song: song,
-      quality: quality,
-    );
-    if (streamUrl == null) {
-      return null;
-    }
-
-    return _CastPayload(
-      streamUrl: streamUrl,
-      contentType: _resolveContentType(song, quality),
-      position: position,
-      artworkUri: _buildArtworkUri(song, streamUrl),
-    );
   }
 
   Uri? _buildArtworkUri(Song song, String streamUrl) {
     try {
       final apiClient = _connectionService.apiClient;
-      final String artworkUrl;
+      final String base;
       if (apiClient != null) {
-        if (song.albumId != null) {
-          artworkUrl = '${apiClient.baseUrl}/artwork/${song.albumId}';
-        } else {
-          artworkUrl = '${apiClient.baseUrl}/song-artwork/${song.id}';
-        }
+        base = apiClient.baseUrl;
       } else {
         final uri = Uri.parse(streamUrl);
-        if (uri.scheme != 'http' && uri.scheme != 'https') {
-          return null;
-        }
-        final baseUrl = '${uri.scheme}://${uri.host}:${uri.port}';
-        if (song.albumId != null) {
-          artworkUrl = '$baseUrl/api/artwork/${song.albumId}';
-        } else {
-          artworkUrl = '$baseUrl/api/song-artwork/${song.id}';
-        }
+        if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+        base = '${uri.scheme}://${uri.host}:${uri.port}/api';
       }
-
-      var artworkUri = Uri.parse(artworkUrl);
-      final streamToken = Uri.parse(streamUrl).queryParameters['streamToken'];
-      if (streamToken != null && streamToken.isNotEmpty) {
-        artworkUri = artworkUri.replace(
-          queryParameters: {'streamToken': streamToken},
-        );
+      var artworkUri = Uri.parse(
+        song.albumId != null
+            ? '$base/artwork/${song.albumId}'
+            : '$base/song-artwork/${song.id}',
+      );
+      final token = Uri.parse(streamUrl).queryParameters['streamToken'];
+      if (token != null && token.isNotEmpty) {
+        artworkUri = artworkUri.replace(queryParameters: {'streamToken': token});
       }
       return artworkUri;
     } catch (e) {
@@ -596,63 +446,49 @@ class ChromeCastService extends ChangeNotifier {
     if (!_connectionService.isAuthenticated) {
       return apiClient.getStreamUrlWithQuality(song.id, quality);
     }
-
     final qualityParam =
         quality == StreamingQuality.high ? null : quality.toApiParam();
+    Future<String> fetchUrl() async {
+      final ticket =
+          await apiClient.getStreamTicket(song.id, quality: qualityParam);
+      return apiClient.getStreamUrlWithToken(
+        song.id,
+        ticket.streamToken,
+        quality: quality,
+      );
+    }
 
     try {
-      final ticketResponse = await apiClient.getStreamTicket(
-        song.id,
-        quality: qualityParam,
-      );
-      return apiClient.getStreamUrlWithToken(
-        song.id,
-        ticketResponse.streamToken,
-        quality: quality,
-      );
+      return await fetchUrl();
     } on ApiException catch (e) {
-      if (!e.isCode(ApiErrorCodes.streamTokenExpired)) {
-        rethrow;
-      }
-
-      final retryTicketResponse = await apiClient.getStreamTicket(
-        song.id,
-        quality: qualityParam,
-      );
-      return apiClient.getStreamUrlWithToken(
-        song.id,
-        retryTicketResponse.streamToken,
-        quality: quality,
-      );
+      if (!e.isCode(ApiErrorCodes.streamTokenExpired)) rethrow;
+      return fetchUrl();
     }
   }
 
   String _resolveContentType(Song song, StreamingQuality quality) {
-    if (quality != StreamingQuality.high) {
-      return 'audio/aac';
-    }
-
-    final filePath = song.filePath.toLowerCase();
-    if (filePath.endsWith('.flac')) return 'audio/flac';
-    if (filePath.endsWith('.m4a') || filePath.endsWith('.mp4')) {
-      return 'audio/mp4';
-    }
-    if (filePath.endsWith('.aac')) return 'audio/aac';
-    if (filePath.endsWith('.ogg') || filePath.endsWith('.opus')) {
-      return 'audio/ogg';
-    }
-    if (filePath.endsWith('.wav')) return 'audio/wav';
+    if (quality != StreamingQuality.high) return 'audio/aac';
+    final path = song.filePath.toLowerCase();
+    if (path.endsWith('.flac')) return 'audio/flac';
+    if (path.endsWith('.m4a') || path.endsWith('.mp4')) return 'audio/mp4';
+    if (path.endsWith('.aac')) return 'audio/aac';
+    if (path.endsWith('.ogg') || path.endsWith('.opus')) return 'audio/ogg';
+    if (path.endsWith('.wav')) return 'audio/wav';
     return 'audio/mpeg';
+  }
+
+  void _clearSessionMetadata({bool resetForceLocal = false}) {
+    _connectedDeviceName = null;
+    _lastCastedSongId = null;
+    _lastSentPlaying = null;
+    _lastSyncPayload = null;
+    _attachedToExistingPlayback = false;
+    if (resetForceLocal) _forceLocalPlayback = false;
   }
 
   void _handleSessionUpdate() {
     if (!hasActiveSession) {
-      _connectedDeviceName = null;
-      _lastCastedSongId = null;
-      _lastSentPlaying = null;
-      _lastSyncPayload = null;
-      _forceLocalPlayback = false;
-      _attachedToExistingPlayback = false;
+      _clearSessionMetadata(resetForceLocal: true);
       _lastRemotePlayerState = null;
       _requestedVolume = null;
       _reportedVolumeAtRequest = null;
@@ -669,62 +505,49 @@ class ChromeCastService extends ChangeNotifier {
     required Duration capturedPosition,
     required bool wasPlaying,
   }) async {
-    if (!hasActiveSession) {
-      return;
-    }
-
+    if (!hasActiveSession) return;
     _clearPendingTargetPosition();
     _recordRemotePosition(capturedPosition);
     _lastRemotePlayerState =
         wasPlaying ? CastMediaPlayerState.playing : CastMediaPlayerState.paused;
     _forceLocalPlayback = true;
     notifyListeners();
+    if (!wasPlaying) return;
 
-    if (!wasPlaying) {
-      return;
-    }
-
-    try {
-      await GoogleCastRemoteMediaClient.instance
-          .pause()
-          .timeout(const Duration(milliseconds: 750));
-      _recordRemotePosition(capturedPosition);
-      _lastRemotePlayerState = CastMediaPlayerState.paused;
-      debugPrint(
-        '[ChromeCastService][local-handoff] remote pause acknowledged',
-      );
-    } on TimeoutException {
-      debugPrint(
-        '[ChromeCastService][local-handoff] remote pause timed out, continuing',
-      );
-    } catch (e) {
-      debugPrint(
-        '[ChromeCastService][local-handoff] remote pause failed: $e',
-      );
-    }
+    await _runWithTimeout(
+      () async {
+        await GoogleCastRemoteMediaClient.instance.pause();
+        _recordRemotePosition(capturedPosition);
+        _lastRemotePlayerState = CastMediaPlayerState.paused;
+      },
+      const Duration(milliseconds: 750),
+      'local-handoff/pause',
+    );
   }
 
   void disconnectInBackground() {
-    if (!hasActiveSession) {
-      return;
-    }
+    if (!hasActiveSession) return;
+    unawaited(
+      _runWithTimeout(
+        disconnect,
+        const Duration(seconds: 5),
+        'background-disconnect',
+      ),
+    );
+  }
 
-    unawaited(() async {
-      try {
-        await disconnect().timeout(const Duration(seconds: 5));
-        debugPrint(
-          '[ChromeCastService][background-disconnect] disconnect completed',
-        );
-      } on TimeoutException {
-        debugPrint(
-          '[ChromeCastService][background-disconnect] disconnect timed out',
-        );
-      } catch (e) {
-        debugPrint(
-          '[ChromeCastService][background-disconnect] disconnect failed: $e',
-        );
-      }
-    }());
+  Future<void> _runWithTimeout(
+    Future<void> Function() action,
+    Duration timeout,
+    String tag,
+  ) async {
+    try {
+      await action().timeout(timeout);
+    } on TimeoutException {
+      debugPrint('[ChromeCastService][$tag] timed out, continuing');
+    } catch (e) {
+      debugPrint('[ChromeCastService][$tag] failed: $e');
+    }
   }
 
   void _handleMediaStatusChanged() {
@@ -742,23 +565,20 @@ class ChromeCastService extends ChangeNotifier {
     } else if (!wasAdvancing && isAdvancing) {
       _lastRemotePositionUpdatedAt = now;
     }
-
     _lastRemotePlayerState = nextState;
     notifyListeners();
   }
 
-  bool _isAdvancingState(CastMediaPlayerState? state) {
-    return state == CastMediaPlayerState.playing ||
-        state == CastMediaPlayerState.buffering ||
-        state == CastMediaPlayerState.loading;
-  }
+  bool _isAdvancingState(CastMediaPlayerState? state) =>
+      state == CastMediaPlayerState.playing ||
+      state == CastMediaPlayerState.buffering ||
+      state == CastMediaPlayerState.loading;
 
-  bool _isLoadingOrIdleState(CastMediaPlayerState? state) {
-    return state == null ||
-        state == CastMediaPlayerState.idle ||
-        state == CastMediaPlayerState.loading ||
-        state == CastMediaPlayerState.buffering;
-  }
+  bool _isLoadingOrIdleState(CastMediaPlayerState? state) =>
+      state == null ||
+      state == CastMediaPlayerState.idle ||
+      state == CastMediaPlayerState.loading ||
+      state == CastMediaPlayerState.buffering;
 
   void _setPendingTargetPosition(Duration position, {DateTime? at}) {
     final clamped = position < Duration.zero ? Duration.zero : position;
@@ -800,35 +620,24 @@ class ChromeCastService extends ChangeNotifier {
     CastMediaPlayerState? playerState,
     DateTime? now,
   }) {
-    if (_isConnectingHandoff || _isSyncing || _forceLocalPlayback) {
-      return false;
-    }
+    if (_isConnectingHandoff || _isSyncing || _forceLocalPlayback) return false;
 
     final currentTime = now ?? DateTime.now();
     final effectiveState = playerState ?? mediaStatus?.playerState;
     final target = _pendingTargetPosition;
     if (target != null) {
-      final setAt = _pendingTargetSetAt ?? currentTime;
-      final elapsed = currentTime.difference(setAt);
-
+      final elapsed = currentTime.difference(_pendingTargetSetAt ?? currentTime);
       if (_isLoadingOrIdleState(effectiveState)) {
-        if (elapsed < const Duration(seconds: 15)) {
-          return false;
-        }
-        _clearPendingTargetPosition();
+        if (elapsed < const Duration(seconds: 15)) return false;
       } else {
         const tolerance = Duration(seconds: 2);
         const forwardWindow = Duration(seconds: 5);
         final lower = target > tolerance ? target - tolerance : Duration.zero;
-        final upper = target + forwardWindow;
-        final caughtUp = pos >= lower && pos <= upper;
-        if (!caughtUp && elapsed < const Duration(seconds: 5)) {
-          return false;
-        }
-        _clearPendingTargetPosition();
+        final caughtUp = pos >= lower && pos <= target + forwardWindow;
+        if (!caughtUp && elapsed < const Duration(seconds: 5)) return false;
       }
+      _clearPendingTargetPosition();
     }
-
     _recordRemotePosition(pos, at: currentTime);
     return true;
   }
@@ -849,33 +658,22 @@ class ChromeCastService extends ChangeNotifier {
 
     var position = _lastKnownRemotePosition;
     final capturedAt = _lastRemotePositionUpdatedAt;
-    final effectiveNow = now ?? DateTime.now();
-
     if (_isAdvancingState(mediaStatus?.playerState) && capturedAt != null) {
-      position += effectiveNow.difference(capturedAt);
+      position += (now ?? DateTime.now()).difference(capturedAt);
     }
-
     final duration = remoteDuration;
     if (duration != null && duration > Duration.zero && position > duration) {
       return duration;
     }
-
     return position < Duration.zero ? Duration.zero : position;
   }
 
   void logDebugSnapshot(String label) {
-    final status = mediaStatus;
-    final now = DateTime.now();
     debugPrint(
-      '[ChromeCastService][$label] '
-      'connected=$isConnected '
-      'state=${status?.playerState} '
-      'raw=${rawRemotePosition.inMilliseconds}ms '
-      'estimated=${_estimateRemotePosition(now: now).inMilliseconds}ms '
-      'lastKnown=${_lastKnownRemotePosition.inMilliseconds}ms '
-      'lastUpdateAt=${_lastRemotePositionUpdatedAt?.toIso8601String()} '
-      'duration=${remoteDuration?.inMilliseconds}ms '
-      'songId=$_lastCastedSongId',
+      '[ChromeCastService][$label] connected=$isConnected '
+      'state=${mediaStatus?.playerState} raw=${rawRemotePosition.inMilliseconds}ms '
+      'estimated=${_estimateRemotePosition().inMilliseconds}ms '
+      'duration=${remoteDuration?.inMilliseconds}ms songId=$_lastCastedSongId',
     );
   }
 }
@@ -889,19 +687,5 @@ class CastSyncPayload {
     required this.streamUrl,
     required this.artworkUri,
     required this.position,
-  });
-}
-
-class _CastPayload {
-  final String streamUrl;
-  final String contentType;
-  final Duration position;
-  final Uri? artworkUri;
-
-  const _CastPayload({
-    required this.streamUrl,
-    required this.contentType,
-    required this.position,
-    required this.artworkUri,
   });
 }

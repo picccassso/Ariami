@@ -6,8 +6,6 @@ import 'playtime_format.dart';
 
 typedef OverviewMetric = ({String label, String value});
 
-/// The three overview-card metrics for the current tab and range. The middle
-/// metric is always PLAYTIME, formatted (and recorded) through [playtime].
 List<OverviewMetric> computeOverviewMetrics({
   required int tabIndex,
   required bool useAllTimeData,
@@ -16,95 +14,70 @@ List<OverviewMetric> computeOverviewMetrics({
   required List<ArtistStats>? creditedArtists,
   required PlaytimeFormat playtime,
 }) {
-  String metric1Label;
-  String metric1Value;
-  String metric2Label;
-  String metric2Value;
-  String metric3Label;
-  String metric3Value;
-
   if (!useAllTimeData) {
-    final stats = periodStats;
-    metric1Label = switch (tabIndex) {
-      1 => 'Artists',
-      2 => 'Albums',
-      _ => 'Songs',
+    final (label, count) = switch (tabIndex) {
+      1 => ('Artists', periodStats?.artists.length ?? 0),
+      2 => ('Albums', periodStats?.albums.length ?? 0),
+      _ => ('Songs', periodStats?.songs.length ?? 0),
     };
-    metric1Value = switch (tabIndex) {
-      1 => '${stats?.artists.length ?? 0}',
-      2 => '${stats?.albums.length ?? 0}',
-      _ => '${stats?.songs.length ?? 0}',
-    };
-    metric2Label = 'Playtime';
-    metric2Value = playtime
-        .formatPlaytime(Duration(milliseconds: stats?.totalListenedMs ?? 0));
-    metric3Label = 'Plays';
-    metric3Value = '${stats?.totalPlays ?? 0}';
-  } else {
-    switch (tabIndex) {
-      case 0: // Tracks
-        final stats = statsService.getTotalStats();
-        final avgData = statsService.getAverageDailyTime();
-        metric1Label = 'Songs';
-        metric1Value = stats.totalSongsPlayed.toString();
-        metric2Label = 'Playtime';
-        metric2Value = playtime.formatPlaytime(stats.totalTimeStreamed);
-        metric3Label = 'Avg daily';
-        metric3Value = playtime.formatDurationShort(avgData.perActiveDay);
-        break;
-
-      case 1: // Artists
-        final avgData = statsService.getAverageDailyTime();
-        final credited = creditedArtists;
-        final artistCount = credited != null
-            ? credited.length
-            : statsService.getTopArtists().length;
-        // With credited artists every collaborator receives the full
-        // listened time, so summing per-artist time would double-count
-        // collabs — the account total is the honest playtime figure.
-        final totalTime = credited != null
-            ? statsService.getTotalStats().totalTimeStreamed
-            : statsService.getTopArtists().fold<Duration>(
-                  Duration.zero,
-                  (sum, artist) => sum + artist.totalTime,
-                );
-        metric1Label = 'Artists';
-        metric1Value = artistCount.toString();
-        metric2Label = 'Playtime';
-        metric2Value = playtime.formatPlaytime(totalTime);
-        metric3Label = 'Avg daily';
-        metric3Value = playtime.formatDurationShort(avgData.perActiveDay);
-        break;
-
-      case 2: // Albums
-        final avgData = statsService.getAverageDailyTime();
-        final albums = statsService.getTopAlbums();
-        final totalTime = albums.fold<Duration>(
-          Duration.zero,
-          (sum, album) => sum + album.totalTime,
-        );
-        metric1Label = 'Albums';
-        metric1Value = albums.length.toString();
-        metric2Label = 'Playtime';
-        metric2Value = playtime.formatPlaytime(totalTime);
-        metric3Label = 'Avg daily';
-        metric3Value = playtime.formatDurationShort(avgData.perActiveDay);
-        break;
-
-      default:
-        metric1Label = 'Songs';
-        metric1Value = '0';
-        metric2Label = 'Playtime';
-        playtime.lastTotalMs = 0;
-        metric2Value = '0h';
-        metric3Label = 'AVG';
-        metric3Value = '0m';
-    }
+    return [
+      (label: label, value: '$count'),
+      (
+        label: 'Playtime',
+        value: playtime.formatPlaytime(
+          Duration(milliseconds: periodStats?.totalListenedMs ?? 0),
+        ),
+      ),
+      (label: 'Plays', value: '${periodStats?.totalPlays ?? 0}'),
+    ];
   }
 
+  if (tabIndex < 0 || tabIndex > 2) {
+    playtime.lastTotalMs = 0;
+    return const [
+      (label: 'Songs', value: '0'),
+      (label: 'Playtime', value: '0h'),
+      (label: 'AVG', value: '0m'),
+    ];
+  }
+
+  final avg = playtime.formatDurationShort(
+    statsService.getAverageDailyTime().perActiveDay,
+  );
+  final (label, count, totalTime) = switch (tabIndex) {
+    0 => () {
+        final total = statsService.getTotalStats();
+        return ('Songs', total.totalSongsPlayed, total.totalTimeStreamed);
+      }(),
+    1 => () {
+        final credited = creditedArtists;
+        if (credited != null) {
+          return (
+            'Artists',
+            credited.length,
+            statsService.getTotalStats().totalTimeStreamed,
+          );
+        }
+        final artists = statsService.getTopArtists();
+        return (
+          'Artists',
+          artists.length,
+          artists.fold(Duration.zero, (s, a) => s + a.totalTime),
+        );
+      }(),
+    _ => () {
+        final albums = statsService.getTopAlbums();
+        return (
+          'Albums',
+          albums.length,
+          albums.fold(Duration.zero, (s, a) => s + a.totalTime),
+        );
+      }(),
+  };
+
   return [
-    (label: metric1Label, value: metric1Value),
-    (label: metric2Label, value: metric2Value),
-    (label: metric3Label, value: metric3Value),
+    (label: label, value: '$count'),
+    (label: 'Playtime', value: playtime.formatPlaytime(totalTime)),
+    (label: 'Avg daily', value: avg),
   ];
 }

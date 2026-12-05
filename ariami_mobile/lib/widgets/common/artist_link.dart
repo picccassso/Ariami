@@ -2,15 +2,6 @@ import 'package:flutter/material.dart';
 
 import 'artist_picker_sheet.dart';
 
-/// An artist name rendered as a tappable link to the artist's page.
-///
-/// If [name] credits multiple collaborating artists, tapping it presents a
-/// picker bottom sheet so the user can choose which artist to view.
-///
-/// When [enabled] is false the name is a plain [Text], so screens without an
-/// `/artist` route (e.g. selection mode) can show it safely. Callers
-/// can wrap this in `Flexible`/`Expanded`; the text stays single-line and
-/// ellipsized. No hover styling — mobile only.
 class ArtistLink extends StatelessWidget {
   const ArtistLink({
     super.key,
@@ -26,21 +17,18 @@ class ArtistLink extends StatelessWidget {
   final bool enabled;
 
   Future<void> _handleTap(BuildContext context) async {
-    final selectedArtist = await openArtistOrPicker(
-      context,
-      artistName: name,
-    );
-    if (selectedArtist == null || !context.mounted) return;
+    final selected = await openArtistOrPicker(context, artistName: name);
+    if (selected == null || !context.mounted) return;
 
-    final currentRoute = ModalRoute.of(context);
-    if (currentRoute?.settings.name == '/artist' &&
-        currentRoute?.settings.arguments is String &&
-        (currentRoute!.settings.arguments as String).trim().toLowerCase() ==
-            selectedArtist.trim().toLowerCase()) {
+    final route = ModalRoute.of(context);
+    final args = route?.settings.arguments;
+    if (route?.settings.name == '/artist' &&
+        args is String &&
+        args.trim().toLowerCase() == selected.trim().toLowerCase()) {
       return;
     }
 
-    Navigator.of(context).pushNamed('/artist', arguments: selectedArtist);
+    Navigator.of(context).pushNamed('/artist', arguments: selected);
   }
 
   @override
@@ -51,12 +39,8 @@ class ArtistLink extends StatelessWidget {
       maxLines: maxLines,
       overflow: TextOverflow.ellipsis,
     );
-
-    if (!enabled) return text;
-
-    return GestureDetector(
-      onTap: () => _handleTap(context),
-      child: text,
-    );
+    return enabled
+        ? GestureDetector(onTap: () => _handleTap(context), child: text)
+        : text;
   }
 }

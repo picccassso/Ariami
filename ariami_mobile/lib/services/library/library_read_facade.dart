@@ -1,19 +1,13 @@
 import 'package:flutter/foundation.dart';
-
 import '../../models/api_models.dart';
 import '../sync/library_sync_engine.dart';
-import 'library_repository.dart';
 import 'library_genre_index.dart';
+import 'library_repository.dart';
 
-enum LibraryReadSource {
-  v2LocalStore,
-}
+enum LibraryReadSource { v2LocalStore }
 
 class LibraryReadDecision {
-  const LibraryReadDecision({
-    required this.source,
-    required this.reason,
-  });
+  const LibraryReadDecision({required this.source, required this.reason});
 
   final LibraryReadSource source;
   final String reason;
@@ -63,151 +57,106 @@ class LibraryReadFacade {
   final Duration _bootstrapPollInterval;
 
   Future<({LibraryReadDecision decision, bool bootstrapComplete})>
-      _resolveSourceWithStatus({
-    bool waitForBootstrap = false,
-  }) async {
-    final bootstrapComplete = waitForBootstrap
+      _resolveSourceWithStatus({bool waitForBootstrap = false}) async {
+    final complete = waitForBootstrap
         ? await _waitForBootstrapCompletion()
         : await _libraryRepository.hasCompletedBootstrap();
-
-    if (bootstrapComplete) {
-      return (
-        decision: const LibraryReadDecision(
-          source: LibraryReadSource.v2LocalStore,
-          reason: 'v2 local sync bootstrap is complete',
-        ),
-        bootstrapComplete: true,
-      );
-    }
-
     return (
-      decision: const LibraryReadDecision(
+      decision: LibraryReadDecision(
         source: LibraryReadSource.v2LocalStore,
-        reason: 'v2 local sync bootstrap is still in progress; serving the '
-            'current local catalog snapshot',
+        reason: complete
+            ? 'v2 local sync bootstrap is complete'
+            : 'v2 local sync bootstrap is still in progress; serving the '
+                'current local catalog snapshot',
       ),
-      bootstrapComplete: false,
+      bootstrapComplete: complete,
     );
   }
 
   Future<LibraryReadDecision> resolveSource({
     bool waitForBootstrap = false,
-  }) async {
-    return (await _resolveSourceWithStatus(waitForBootstrap: waitForBootstrap))
-        .decision;
-  }
+  }) async =>
+      (await _resolveSourceWithStatus(waitForBootstrap: waitForBootstrap))
+          .decision;
 
-  Future<List<AlbumModel>> getAlbums() async {
+  Future<T> _read<T>(String op, Future<T> Function() fetch) async {
     final decision = await resolveSource(waitForBootstrap: true);
-    _logDecision('getAlbums', decision);
-    return _libraryRepository.getAlbums();
+    _logDecision(op, decision);
+    return fetch();
   }
 
-  Future<List<SongModel>> getSongs() async {
-    final decision = await resolveSource(waitForBootstrap: true);
-    _logDecision('getSongs', decision);
-    return _libraryRepository.getSongs();
-  }
+  Future<List<AlbumModel>> getAlbums() =>
+      _read('getAlbums', _libraryRepository.getAlbums);
 
-  Future<AlbumModel?> getAlbumById(String albumId) async {
-    final decision = await resolveSource(waitForBootstrap: true);
-    _logDecision('getAlbumById', decision);
-    return _libraryRepository.getAlbumById(albumId);
-  }
+  Future<List<SongModel>> getSongs() =>
+      _read('getSongs', _libraryRepository.getSongs);
 
-  Future<List<SongModel>> getSongsByAlbumId(String albumId) async {
-    final decision = await resolveSource(waitForBootstrap: true);
-    _logDecision('getSongsByAlbumId', decision);
-    return _libraryRepository.getSongsByAlbumId(albumId);
-  }
+  Future<AlbumModel?> getAlbumById(String albumId) =>
+      _read('getAlbumById', () => _libraryRepository.getAlbumById(albumId));
 
-  Future<AlbumDetailResponse?> getAlbumDetail(String albumId) async {
-    final decision = await resolveSource(waitForBootstrap: true);
-    _logDecision('getAlbumDetail', decision);
+  Future<List<SongModel>> getSongsByAlbumId(String albumId) => _read(
+        'getSongsByAlbumId',
+        () => _libraryRepository.getSongsByAlbumId(albumId),
+      );
 
-    final album = await _libraryRepository.getAlbumById(albumId);
-    if (album == null) {
-      return null;
-    }
+  Future<AlbumDetailResponse?> getAlbumDetail(String albumId) =>
+      _read('getAlbumDetail', () async {
+        final album = await _libraryRepository.getAlbumById(albumId);
+        if (album == null) return null;
+        return AlbumDetailResponse(
+          id: album.id,
+          title: album.title,
+          artist: album.artist,
+          coverArt: album.coverArt,
+          year: null,
+          songs: await _libraryRepository.getSongsByAlbumId(albumId),
+        );
+      });
 
-    final songs = await _libraryRepository.getSongsByAlbumId(albumId);
-    return AlbumDetailResponse(
-      id: album.id,
-      title: album.title,
-      artist: album.artist,
-      coverArt: album.coverArt,
-      year: null,
-      songs: songs,
-    );
-  }
+  Future<List<ServerPlaylist>> getServerPlaylists() =>
+      _read('getServerPlaylists', _libraryRepository.getServerPlaylists);
 
-  Future<List<ServerPlaylist>> getServerPlaylists() async {
-    final decision = await resolveSource(waitForBootstrap: true);
-    _logDecision('getServerPlaylists', decision);
-    return _libraryRepository.getServerPlaylists();
-  }
-
-  /// Whether the local library store has a completed sync bootstrap, i.e. there
-  /// is a previously-synced catalog on disk that can be shown without a live
-  /// connection.
   Future<bool> hasCompletedBootstrap() =>
       _libraryRepository.hasCompletedBootstrap();
 
   Future<int?> getActiveLastAppliedToken() async {
-    if (!await _libraryRepository.hasCompletedBootstrap()) {
-      return null;
-    }
-    final syncState = await _libraryRepository.getSyncState();
-    return syncState.lastAppliedToken;
+    if (!await _libraryRepository.hasCompletedBootstrap()) return null;
+    return (await _libraryRepository.getSyncState()).lastAppliedToken;
   }
 
-  Future<LibrarySearchCatalog> getSearchCatalog() async {
-    final decision = await resolveSource(waitForBootstrap: true);
-    _logDecision('getSearchCatalog', decision);
-    return _libraryRepository.getSearchCatalog();
-  }
+  Future<LibrarySearchCatalog> getSearchCatalog() =>
+      _read('getSearchCatalog', _libraryRepository.getSearchCatalog);
 
   Future<LibraryReadBundle> getLibraryBundle() async {
     final resolved = await _resolveSourceWithStatus(waitForBootstrap: true);
-    final decision = resolved.decision;
-    _logDecision('getLibraryBundle', decision);
+    _logDecision('getLibraryBundle', resolved.decision);
 
-    final localBundle = await _libraryRepository.getLibraryBundle();
+    final local = await _libraryRepository.getLibraryBundle();
     final syncHealth = _syncHealthProvider != null
         ? await _syncHealthProvider()
-        : await _defaultSyncHealth(bootstrapComplete: resolved.bootstrapComplete);
-    final isPartialRead = !resolved.bootstrapComplete || syncHealth.isPartialRead;
+        : LibrarySyncHealth(
+            isPartialBootstrap: !resolved.bootstrapComplete,
+            bootstrapMismatchReason: resolved.bootstrapComplete
+                ? null
+                : await _libraryRepository.getBootstrapPendingReason(),
+          );
 
     return LibraryReadBundle(
-      albums: localBundle.albums,
-      songs: localBundle.songs,
-      serverPlaylists: localBundle.serverPlaylists,
-      genreIndex: localBundle.genreIndex,
-      durationsReady: _durationsReady(localBundle.songs),
-      source: decision.source,
-      sourceReason: decision.reason,
+      albums: local.albums,
+      songs: local.songs,
+      serverPlaylists: local.serverPlaylists,
+      genreIndex: local.genreIndex,
+      durationsReady:
+          local.songs.isEmpty || local.songs.every((s) => s.duration > 0),
+      source: resolved.decision.source,
+      sourceReason: resolved.decision.reason,
       syncHealth: syncHealth,
-      isPartialRead: isPartialRead,
-    );
-  }
-
-  Future<LibrarySyncHealth> _defaultSyncHealth({
-    required bool bootstrapComplete,
-  }) async {
-    final mismatchReason = bootstrapComplete
-        ? null
-        : await _libraryRepository.getBootstrapPendingReason();
-    return LibrarySyncHealth(
-      isPartialBootstrap: !bootstrapComplete,
-      bootstrapMismatchReason: mismatchReason,
+      isPartialRead: !resolved.bootstrapComplete || syncHealth.isPartialRead,
     );
   }
 
   Future<bool> _waitForBootstrapCompletion() async {
-    if (await _libraryRepository.hasCompletedBootstrap()) {
-      return true;
-    }
-
+    if (await _libraryRepository.hasCompletedBootstrap()) return true;
     if (_bootstrapWaitTimeout <= Duration.zero ||
         _apiClientProvider() == null) {
       return false;
@@ -216,9 +165,7 @@ class LibraryReadFacade {
     final deadline = DateTime.now().add(_bootstrapWaitTimeout);
     while (DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(_bootstrapPollInterval);
-      if (await _libraryRepository.hasCompletedBootstrap()) {
-        return true;
-      }
+      if (await _libraryRepository.hasCompletedBootstrap()) return true;
     }
     return false;
   }
@@ -228,12 +175,5 @@ class LibraryReadFacade {
       '[LibraryReadFacade][$operation] source=v2_local_store '
       'reason=${decision.reason}',
     );
-  }
-
-  bool _durationsReady(List<SongModel> songs) {
-    if (songs.isEmpty) {
-      return true;
-    }
-    return songs.every((song) => song.duration > 0);
   }
 }

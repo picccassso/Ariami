@@ -9,29 +9,19 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 export 'package:ariami_core/models/equalizer_presets.dart' show EqParameters;
 
-/// Service for managing the graphic equalizer on Android and iOS.
-///
-/// Presets are stored as frequency curves so they can be projected onto the
-/// platform-specific equalizer bands (device-dependent on Android, fixed on
-/// iOS where the fork's DarwinEqualizer lets us choose the layout).
 class EqualizerService extends ChangeNotifier {
   static final EqualizerService _instance = EqualizerService._internal();
   factory EqualizerService() => _instance;
   EqualizerService._internal();
 
   static const String customPresetName = 'Custom';
-
   static const String _enabledKey = 'eq_enabled';
   static const String _selectedPresetKey = 'eq_selected_preset';
   static const String _customGainsKey = 'eq_custom_gains';
   static const String _userPresetsKey = 'eq_user_presets';
   static const String _flatPresetName = 'Flat';
-
   static const Duration _persistDebounce = Duration(milliseconds: 400);
 
-  // Both effects are created eagerly so the audio handler can build its
-  // AudioPipeline before initialize() runs; only the current platform's
-  // effect is ever activated by just_audio.
   final AndroidEqualizer androidEqualizer = AndroidEqualizer();
   final DarwinEqualizer darwinEqualizer = DarwinEqualizer(
     frequencies: equalizerCanonicalFrequencies,
@@ -50,49 +40,38 @@ class EqualizerService extends ChangeNotifier {
   List<double> _currentBandGains = [];
   Timer? _persistTimer;
 
-  static bool get isAndroidPlatform {
+  static bool _checkPlatform(bool Function() check) {
     if (kIsWeb) return false;
     try {
-      return Platform.isAndroid;
+      return check();
     } catch (_) {
       return false;
     }
   }
 
-  static bool get isDarwinPlatform {
-    if (kIsWeb) return false;
-    try {
-      return Platform.isIOS || Platform.isMacOS;
-    } catch (_) {
-      return false;
-    }
-  }
+  static bool get isAndroidPlatform => _checkPlatform(() => Platform.isAndroid);
+  static bool get isDarwinPlatform =>
+      _checkPlatform(() => Platform.isIOS || Platform.isMacOS);
 
   bool get isSupported => isAndroidPlatform || isDarwinPlatform;
-
   bool get isEnabled => _isEnabled;
   String get selectedPresetName => _selectedPresetName;
   List<String> get builtInPresetNames =>
       equalizerBuiltInPresetGains.keys.toList(growable: false);
   List<String> get userPresetNames =>
-      _userPresets.map((preset) => preset.name).toList(growable: false);
-
-  /// Null on Android until the platform reports its bands (which requires
-  /// audio playback to have started once); available immediately on iOS.
+      [for (final p in _userPresets) p.name];
   EqParameters? get parameters => _parameters;
-  List<double> get currentBandGains =>
-      List<double>.unmodifiable(_currentBandGains);
+  List<double> get currentBandGains => List.unmodifiable(_currentBandGains);
 
   Future<void> initialize() {
-    if (_initialized) return Future<void>.value();
+    if (_initialized) return Future.value();
     return _initializeFuture ??= _initialize();
   }
 
   Future<void> setEnabled(bool enabled) async {
     if (_isEnabled == enabled) return;
-
     _isEnabled = enabled;
-    await _saveEnabled();
+    await _savePref((p) => p.setBool(_enabledKey, _isEnabled), 'enabled state');
     await _applyEnabled();
     notifyListeners();
   }
@@ -102,14 +81,12 @@ class EqualizerService extends ChangeNotifier {
     if (curve == null) {
       throw ArgumentError.value(name, 'name', 'Unknown equalizer preset');
     }
-
     _selectedPresetName = name;
     await _applyCurveToDevice(curve);
     await _saveSelectedPreset();
     notifyListeners();
   }
 
-  /// Resets every band to 0 dB and selects the Flat preset.
   Future<void> resetToFlat() => applyPreset(_flatPresetName);
 
   Future<void> setBandGain(int bandIndex, double gainDb) async {
@@ -127,7 +104,6 @@ class EqualizerService extends ChangeNotifier {
     _selectedPresetName = customPresetName;
     _customCurve = _currentDeviceCurve(params);
 
-    // Slider drags call this many times a second; debounce the disk writes.
     _persistTimer?.cancel();
     _persistTimer = Timer(_persistDebounce, () {
       _saveSelectedPreset();
@@ -137,145 +113,119 @@ class EqualizerService extends ChangeNotifier {
   }
 
   Future<void> saveCurrentAsPreset(String name) async {
-    final normalizedName = name.trim();
-    if (normalizedName.isEmpty) {
+    final normalized = name.trim();
+    if (normalized.isEmpty) {
       throw ArgumentError.value(name, 'name', 'Preset name cannot be empty');
     }
-    if (isReservedPresetName(normalizedName)) {
-      throw ArgumentError.value(
-        name,
-        'name',
-        'Preset name is reserved',
-      );
+    if (isReservedPresetName(normalized)) {
+      throw ArgumentError.value(name, 'name', 'Preset name is reserved');
     }
-
     final params = _parameters;
     if (params == null) return;
 
-    final preset = UserEqualizerPreset(
-      normalizedName,
-      _currentDeviceCurve(params),
-    );
-    final existingIndex = _userPresets.indexWhere(
-      (userPreset) => userPreset.name == normalizedName,
-    );
-    if (existingIndex == -1) {
-      _userPresets = [..._userPresets, preset];
-    } else {
-      _userPresets = [
-        ..._userPresets.take(existingIndex),
+    final preset = UserEqualizerPreset(normalized, _currentDeviceCurve(params));
+    final idx = _userPresets.indexWhere((p) => p.name == normalized);
+    _userPresets = [
+      if (idx == -1) ...[..._userPresets, preset] else ...[
+        ..._userPresets.take(idx),
         preset,
-        ..._userPresets.skip(existingIndex + 1),
-      ];
-    }
-
-    _selectedPresetName = normalizedName;
+        ..._userPresets.skip(idx + 1),
+      ],
+    ];
+    _selectedPresetName = normalized;
     await _saveUserPresets();
     await _saveSelectedPreset();
     notifyListeners();
   }
 
-  /// Whether [name] clashes with a built-in preset or the Custom sentinel
-  /// and therefore cannot be used for a user preset.
   bool isReservedPresetName(String name) {
-    final lowerName = name.trim().toLowerCase();
-    if (lowerName == customPresetName.toLowerCase()) return true;
-    return equalizerBuiltInPresetGains.keys.any(
-      (presetName) => presetName.toLowerCase() == lowerName,
-    );
+    final lower = name.trim().toLowerCase();
+    return lower == customPresetName.toLowerCase() ||
+        equalizerBuiltInPresetGains.keys.any((k) => k.toLowerCase() == lower);
   }
 
   Future<void> deleteUserPreset(String name) async {
-    final existingIndex = _userPresets.indexWhere(
-      (preset) => preset.name == name,
-    );
-    if (existingIndex == -1) return;
+    final idx = _userPresets.indexWhere((p) => p.name == name);
+    if (idx == -1) return;
 
     _userPresets = [
-      ..._userPresets.take(existingIndex),
-      ..._userPresets.skip(existingIndex + 1),
+      ..._userPresets.take(idx),
+      ..._userPresets.skip(idx + 1),
     ];
-
     if (_selectedPresetName == name) {
       _selectedPresetName = customPresetName;
-      final params = _parameters;
-      if (params != null) {
+      if (_parameters case final params?) {
         _customCurve = _currentDeviceCurve(params);
         await _saveCustomCurve();
       }
       await _saveSelectedPreset();
     }
-
     await _saveUserPresets();
     notifyListeners();
   }
 
   Future<void> _initialize() async {
     await _loadPrefs();
-
     if (isSupported) {
       try {
-        // Safe before the platform player exists: just_audio stores the flag
-        // and carries it into the platform init request on activation.
         await _applyEnabled();
       } catch (e) {
         debugPrint('[EqualizerService] Error applying enabled state: $e');
       }
       if (isDarwinPlatform) {
-        // The fork's DarwinEqualizer has a fixed band layout known upfront.
-        final darwinParams = darwinEqualizer.parameters;
-        _parameters = EqParameters(
-          minDecibels: darwinParams.minDecibels,
-          maxDecibels: darwinParams.maxDecibels,
-          bandFrequencies: darwinParams.bands
-              .map((band) => band.centerFrequency)
-              .toList(growable: false),
+        final p = darwinEqualizer.parameters;
+        await _bindPlatformParameters(
+          minDecibels: p.minDecibels,
+          maxDecibels: p.maxDecibels,
+          frequencies: [for (final b in p.bands) b.centerFrequency],
+          gains: [for (final b in p.bands) b.gain],
         );
-        _currentBandGains =
-            darwinParams.bands.map((band) => band.gain).toList();
-        await _applyCurveToDevice(_activeCurve);
       } else {
-        _watchAndroidParameters();
+        androidEqualizer.parameters.then((p) async {
+          _androidParameters = p;
+          await _bindPlatformParameters(
+            minDecibels: p.minDecibels,
+            maxDecibels: p.maxDecibels,
+            frequencies: [for (final b in p.bands) b.centerFrequency],
+            gains: [for (final b in p.bands) b.gain],
+          );
+          notifyListeners();
+        }).catchError((Object e) {
+          debugPrint('[EqualizerService] Error loading parameters: $e');
+        });
       }
     }
-
     _initialized = true;
     notifyListeners();
-    debugPrint('[EqualizerService] Initialized');
   }
 
-  /// On Android the equalizer parameters future only completes once
-  /// just_audio creates the real platform player (on the first load of an
-  /// audio source), so initialization must not block on it. Apply the
-  /// persisted curve whenever the device bands become available.
-  void _watchAndroidParameters() {
-    androidEqualizer.parameters.then((params) async {
-      _androidParameters = params;
-      _parameters = EqParameters(
-        minDecibels: params.minDecibels,
-        maxDecibels: params.maxDecibels,
-        bandFrequencies: params.bands
-            .map((band) => band.centerFrequency)
-            .toList(growable: false),
-      );
-      _currentBandGains = params.bands.map((band) => band.gain).toList();
-      await _applyCurveToDevice(_activeCurve);
-      notifyListeners();
-    }).catchError((Object e) {
-      debugPrint('[EqualizerService] Error loading equalizer parameters: $e');
-    });
+  Future<void> _bindPlatformParameters({
+    required double minDecibels,
+    required double maxDecibels,
+    required List<double> frequencies,
+    required List<double> gains,
+  }) async {
+    _parameters = EqParameters(
+      minDecibels: minDecibels,
+      maxDecibels: maxDecibels,
+      bandFrequencies: List.unmodifiable(frequencies),
+    );
+    _currentBandGains = gains;
+    await _applyCurveToDevice(_activeCurve);
   }
 
   Future<void> _loadPrefs() async {
+    final flatCurve =
+        canonicalEqualizerCurve(equalizerBuiltInPresetGains[_flatPresetName]!);
     try {
       final prefs = await SharedPreferences.getInstance();
       _isEnabled = prefs.getBool(_enabledKey) ?? false;
       _selectedPresetName =
           prefs.getString(_selectedPresetKey) ?? _flatPresetName;
-      _customCurve = decodeEqualizerCurve(prefs.getString(_customGainsKey)) ??
-          canonicalEqualizerCurve(equalizerBuiltInPresetGains[_flatPresetName]!);
-      _userPresets = decodeUserEqualizerPresets(prefs.getString(_userPresetsKey)) ?? [];
-
+      _customCurve =
+          decodeEqualizerCurve(prefs.getString(_customGainsKey)) ?? flatCurve;
+      _userPresets =
+          decodeUserEqualizerPresets(prefs.getString(_userPresetsKey)) ?? [];
       if (_curveForPreset(_selectedPresetName) == null) {
         _selectedPresetName = customPresetName;
       }
@@ -283,52 +233,42 @@ class EqualizerService extends ChangeNotifier {
       debugPrint('[EqualizerService] Error loading settings: $e');
       _isEnabled = false;
       _selectedPresetName = _flatPresetName;
-      _customCurve = canonicalEqualizerCurve(equalizerBuiltInPresetGains[_flatPresetName]!);
+      _customCurve = flatCurve;
       _userPresets = [];
     }
   }
 
-  Future<void> _saveEnabled() async {
+  Future<void> _savePref(
+    Future<void> Function(SharedPreferences prefs) write,
+    String label,
+  ) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_enabledKey, _isEnabled);
+      await write(await SharedPreferences.getInstance());
     } catch (e) {
-      debugPrint('[EqualizerService] Error saving enabled state: $e');
+      debugPrint('[EqualizerService] Error saving $label: $e');
     }
   }
 
-  Future<void> _saveSelectedPreset() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_selectedPresetKey, _selectedPresetName);
-    } catch (e) {
-      debugPrint('[EqualizerService] Error saving selected preset: $e');
-    }
-  }
-
-  Future<void> _saveCustomCurve() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _customGainsKey,
-        jsonEncode(encodeEqualizerCurve(_customCurve)),
+  Future<void> _saveSelectedPreset() => _savePref(
+        (p) => p.setString(_selectedPresetKey, _selectedPresetName),
+        'selected preset',
       );
-    } catch (e) {
-      debugPrint('[EqualizerService] Error saving custom gains: $e');
-    }
-  }
 
-  Future<void> _saveUserPresets() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _userPresetsKey,
-        jsonEncode(_userPresets.map((preset) => preset.toJson()).toList()),
+  Future<void> _saveCustomCurve() => _savePref(
+        (p) => p.setString(
+          _customGainsKey,
+          jsonEncode(encodeEqualizerCurve(_customCurve)),
+        ),
+        'custom gains',
       );
-    } catch (e) {
-      debugPrint('[EqualizerService] Error saving user presets: $e');
-    }
-  }
+
+  Future<void> _saveUserPresets() => _savePref(
+        (p) => p.setString(
+          _userPresetsKey,
+          jsonEncode([for (final preset in _userPresets) preset.toJson()]),
+        ),
+        'user presets',
+      );
 
   Future<void> _applyEnabled() async {
     if (isAndroidPlatform) {
@@ -340,21 +280,15 @@ class EqualizerService extends ChangeNotifier {
 
   Future<void> _setDeviceBandGain(int bandIndex, double gainDb) async {
     if (isAndroidPlatform) {
-      final params = _androidParameters;
-      if (params == null) return;
-      await params.bands[bandIndex].setGain(gainDb);
+      await _androidParameters?.bands[bandIndex].setGain(gainDb);
     } else if (isDarwinPlatform) {
       await darwinEqualizer.parameters.bands[bandIndex].setGain(gainDb);
     }
   }
 
-  /// No-op until the device parameters are known; on Android
-  /// [_watchAndroidParameters] re-applies the active curve as soon as they
-  /// arrive.
   Future<void> _applyCurveToDevice(List<EqualizerPoint> curve) async {
     final params = _parameters;
     if (params == null) return;
-
     final gains = <double>[];
     for (var i = 0; i < params.bandCount; i++) {
       final gain = _clampGain(
@@ -372,29 +306,23 @@ class EqualizerService extends ChangeNotifier {
 
   List<EqualizerPoint>? _curveForPreset(String name) {
     if (name == customPresetName) return _customCurve;
-
-    final builtInGains = equalizerBuiltInPresetGains[name];
-    if (builtInGains != null) {
-      return canonicalEqualizerCurve(builtInGains);
+    if (equalizerBuiltInPresetGains[name] case final gains?) {
+      return canonicalEqualizerCurve(gains);
     }
-
-    for (final userPreset in _userPresets) {
-      if (userPreset.name == name) return userPreset.curve;
+    for (final preset in _userPresets) {
+      if (preset.name == name) return preset.curve;
     }
     return null;
   }
 
-  double _clampGain(double gain, EqParameters params) {
-    return gain.clamp(params.minDecibels, params.maxDecibels).toDouble();
-  }
+  double _clampGain(double gain, EqParameters params) =>
+      gain.clamp(params.minDecibels, params.maxDecibels).toDouble();
 
-  List<EqualizerPoint> _currentDeviceCurve(EqParameters params) {
-    return [
-      for (var i = 0; i < params.bandCount; i++)
-        EqualizerPoint(
-          params.bandFrequencies[i],
-          i < _currentBandGains.length ? _currentBandGains[i] : 0,
-        ),
-    ];
-  }
+  List<EqualizerPoint> _currentDeviceCurve(EqParameters params) => [
+        for (var i = 0; i < params.bandCount; i++)
+          EqualizerPoint(
+            params.bandFrequencies[i],
+            i < _currentBandGains.length ? _currentBandGains[i] : 0,
+          ),
+      ];
 }

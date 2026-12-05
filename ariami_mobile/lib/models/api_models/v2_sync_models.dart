@@ -13,23 +13,19 @@ class V2PageInfo {
     required this.limit,
   });
 
-  factory V2PageInfo.fromJson(Map<String, dynamic> json) {
-    return V2PageInfo(
-      cursor: json['cursor'] as String?,
-      nextCursor: json['nextCursor'] as String?,
-      hasMore: json['hasMore'] as bool? ?? false,
-      limit: json['limit'] as int? ?? 0,
-    );
-  }
+  factory V2PageInfo.fromJson(Map<String, dynamic> json) => V2PageInfo(
+        cursor: json['cursor'] as String?,
+        nextCursor: json['nextCursor'] as String?,
+        hasMore: json['hasMore'] as bool? ?? false,
+        limit: json['limit'] as int? ?? 0,
+      );
 
-  Map<String, dynamic> toJson() {
-    return {
-      'cursor': cursor,
-      'nextCursor': nextCursor,
-      'hasMore': hasMore,
-      'limit': limit,
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'cursor': cursor,
+        'nextCursor': nextCursor,
+        'hasMore': hasMore,
+        'limit': limit,
+      };
 }
 
 class V2PlaylistModel {
@@ -47,27 +43,22 @@ class V2PlaylistModel {
     this.songIds = const <String>[],
   });
 
-  factory V2PlaylistModel.fromJson(Map<String, dynamic> json) {
-    return V2PlaylistModel(
-      id: json['id'] as String,
-      name: EncodingUtils.fixEncoding(json['name'] as String) ??
-          json['name'] as String,
-      songCount: json['songCount'] as int? ?? 0,
-      duration: json['duration'] as int? ?? 0,
-      songIds: (json['songIds'] as List<dynamic>? ?? const <dynamic>[])
-          .cast<String>(),
-    );
-  }
+  factory V2PlaylistModel.fromJson(Map<String, dynamic> json) =>
+      V2PlaylistModel(
+        id: json['id'] as String,
+        name: _fixString(json['name'] as String),
+        songCount: json['songCount'] as int? ?? 0,
+        duration: json['duration'] as int? ?? 0,
+        songIds: _stringList(json['songIds']),
+      );
 
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'name': name,
-      'songCount': songCount,
-      'duration': duration,
-      'songIds': songIds,
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'songCount': songCount,
+        'duration': duration,
+        'songIds': songIds,
+      };
 }
 
 class V2BootstrapResponse {
@@ -85,23 +76,22 @@ class V2BootstrapResponse {
     required this.pageInfo,
   });
 
-  factory V2BootstrapResponse.fromJson(Map<String, dynamic> json) {
-    return V2BootstrapResponse(
-      syncToken: json['syncToken'] as int? ?? 0,
-      albums: (json['albums'] as List<dynamic>? ?? [])
-          .map((e) => AlbumModel.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      songs: (json['songs'] as List<dynamic>? ?? [])
-          .map((e) => SongModel.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      playlists: (json['playlists'] as List<dynamic>? ?? [])
-          .map((e) => V2PlaylistModel.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      pageInfo: V2PageInfo.fromJson(
-        (json['pageInfo'] as Map<String, dynamic>? ?? <String, dynamic>{}),
-      ),
-    );
-  }
+  factory V2BootstrapResponse.fromJson(Map<String, dynamic> json) =>
+      V2BootstrapResponse(
+        syncToken: json['syncToken'] as int? ?? 0,
+        albums: (json['albums'] as List<dynamic>? ?? const [])
+            .map((e) => AlbumModel.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        songs: (json['songs'] as List<dynamic>? ?? const [])
+            .map((e) => SongModel.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        playlists: (json['playlists'] as List<dynamic>? ?? const [])
+            .map((e) => V2PlaylistModel.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        pageInfo: V2PageInfo.fromJson(
+          json['pageInfo'] as Map<String, dynamic>? ?? const {},
+        ),
+      );
 }
 
 class V2ChangeOp {
@@ -134,17 +124,15 @@ class V2ChangeEvent {
     required this.occurredAt,
   });
 
-  factory V2ChangeEvent.fromJson(Map<String, dynamic> json) {
-    return V2ChangeEvent(
-      token: json['token'] as int? ?? 0,
-      op: json['op'] as String? ?? '',
-      entityType: json['entityType'] as String? ?? '',
-      entityId: json['entityId'] as String? ?? '',
-      payload:
-          (json['payload'] as Map<dynamic, dynamic>?)?.cast<String, dynamic>(),
-      occurredAt: json['occurredAt'] as String? ?? '',
-    );
-  }
+  factory V2ChangeEvent.fromJson(Map<String, dynamic> json) => V2ChangeEvent(
+        token: json['token'] as int? ?? 0,
+        op: json['op'] as String? ?? '',
+        entityType: json['entityType'] as String? ?? '',
+        entityId: json['entityId'] as String? ?? '',
+        payload:
+            (json['payload'] as Map<dynamic, dynamic>?)?.cast<String, dynamic>(),
+        occurredAt: json['occurredAt'] as String? ?? '',
+      );
 }
 
 class V2ChangesResponse {
@@ -162,15 +150,14 @@ class V2ChangesResponse {
     required this.syncToken,
   });
 
-  factory V2ChangesResponse.fromJson(Map<String, dynamic> json) {
-    return V2ChangesResponse(
-      fromToken: json['fromToken'] as int? ?? 0,
-      toToken: json['toToken'] as int? ?? 0,
-      events: (json['events'] as List<dynamic>? ?? [])
-          .map((e) => V2ChangeEvent.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      hasMore: json['hasMore'] as bool? ?? false,
-      syncToken: json['syncToken'] as int? ?? 0,
-    );
-  }
+  factory V2ChangesResponse.fromJson(Map<String, dynamic> json) =>
+      V2ChangesResponse(
+        fromToken: json['fromToken'] as int? ?? 0,
+        toToken: json['toToken'] as int? ?? 0,
+        events: (json['events'] as List<dynamic>? ?? const [])
+            .map((e) => V2ChangeEvent.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        hasMore: json['hasMore'] as bool? ?? false,
+        syncToken: json['syncToken'] as int? ?? 0,
+      );
 }

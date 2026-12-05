@@ -1,11 +1,8 @@
-import '../../utils/responsive.dart';
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'package:ariami_core/models/connect_models.dart';
 import 'package:ariami_core/models/library_curation.dart';
 import 'package:flutter/material.dart';
-import '../../widgets/common/confirm_dialog.dart';
-import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../../models/download_task.dart';
 import '../../services/api/connection_service.dart';
@@ -17,9 +14,12 @@ import '../../services/offline/offline_manual_reconnect.dart';
 import '../../services/offline/offline_playback_service.dart';
 import '../../services/playlist_service.dart';
 import '../../services/profile_image_service.dart';
+import '../../utils/constants.dart';
+import '../../utils/responsive.dart';
+import '../../widgets/common/confirm_dialog.dart';
+import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../widgets/settings/settings_section.dart';
 import '../../widgets/settings/settings_tile.dart';
-import '../../utils/constants.dart';
 import '../curation/curate_library_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -30,149 +30,111 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
+  final _offline = OfflinePlaybackService();
+  final _connection = ConnectionService();
+  final _profileImage = ProfileImageService();
+  final _connect = AriamiConnectController();
+
   String _version = 'Loading...';
-  final OfflinePlaybackService _offlineService = OfflinePlaybackService();
-  final ConnectionService _connectionService = ConnectionService();
-  final ProfileImageService _profileImageService = ProfileImageService();
-  final AriamiConnectController _connectController = AriamiConnectController();
-  bool _isOfflineModeEnabled = false;
+  bool _isOfflineMode = false;
   bool _isReconnecting = false;
-  StreamSubscription<OfflineMode>? _offlineSubscription;
+  StreamSubscription<OfflineMode>? _offlineSub;
 
   @override
   void initState() {
     super.initState();
     _loadVersion();
     _initOfflineService();
-    unawaited(_profileImageService.initialize());
+    unawaited(_profileImage.initialize());
   }
 
   @override
   void dispose() {
-    _offlineSubscription?.cancel();
+    _offlineSub?.cancel();
     super.dispose();
   }
 
   Future<void> _initOfflineService() async {
-    // Read current value immediately (in case service is already initialized)
-    // This prevents the switch from animating on page load
-    setState(() {
-      _isOfflineModeEnabled = _offlineService.isOfflineModeEnabled;
-    });
-
-    await _offlineService.initialize();
-
-    if (mounted) {
-      setState(() {
-        _isOfflineModeEnabled = _offlineService.isOfflineModeEnabled;
-      });
-    }
-
-    _offlineSubscription = _offlineService.offlineModeStream.listen((_) {
-      if (mounted) {
-        setState(() {
-          _isOfflineModeEnabled = _offlineService.isOfflineModeEnabled;
-        });
-      }
+    setState(() => _isOfflineMode = _offline.isOfflineModeEnabled);
+    await _offline.initialize();
+    if (mounted) setState(() => _isOfflineMode = _offline.isOfflineModeEnabled);
+    _offlineSub = _offline.offlineModeStream.listen((_) {
+      if (mounted) setState(() => _isOfflineMode = _offline.isOfflineModeEnabled);
     });
   }
 
   Future<void> _loadVersion() async {
     try {
-      final packageInfo = await PackageInfo.fromPlatform();
-      setState(() {
-        _version = packageInfo.version;
-      });
-    } catch (e) {
-      setState(() {
-        _version = 'Unknown';
-      });
+      final info = await PackageInfo.fromPlatform();
+      if (mounted) setState(() => _version = info.version);
+    } catch (_) {
+      if (mounted) setState(() => _version = 'Unknown');
     }
   }
 
-  void _showCleanupMessage(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+  void _snack(String msg) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  /// Removes ghost entries — playlist songs that no longer exist on the
-  /// server and aren't downloaded — from every local playlist, after a
-  /// preview + confirmation. Requires a synced online library so a stale or
-  /// empty snapshot can never masquerade as mass deletion.
+  static String _plural(int n, String word) => '$n ${n == 1 ? word : '${word}s'}';
+
   Future<void> _cleanUpUnavailableSongs() async {
-    if (_offlineService.isOffline) {
-      _showCleanupMessage(
-        'Connect to your server first — cleanup needs a fresh library.',
-      );
-      return;
+    if (_offline.isOffline) {
+      return _snack('Connect to your server first — cleanup needs a fresh library.');
     }
-
-    final libraryRepository = LibraryRepository();
-    if (!await libraryRepository.hasCompletedBootstrap()) {
-      _showCleanupMessage('Library has not finished syncing yet.');
-      return;
+    final repo = LibraryRepository();
+    if (!await repo.hasCompletedBootstrap()) {
+      return _snack('Library has not finished syncing yet.');
     }
-    final librarySongs = await libraryRepository.getSongs();
+    final librarySongs = await repo.getSongs();
     if (librarySongs.isEmpty) {
-      _showCleanupMessage('Library has not finished syncing yet.');
-      return;
+      return _snack('Library has not finished syncing yet.');
     }
 
-    final downloadedSongIds = <String>{
-      for (final task in DownloadManager().queue)
-        if (task.status == DownloadStatus.completed) task.songId,
+    final downloadedIds = {
+      for (final t in DownloadManager().queue)
+        if (t.status == DownloadStatus.completed) t.songId,
     };
-
-    final playlistService = PlaylistService();
-    final preview = await playlistService.previewUnavailableSongCleanup(
+    final playlists = PlaylistService();
+    final preview = await playlists.previewUnavailableSongCleanup(
       librarySongs: librarySongs,
-      downloadedSongIds: downloadedSongIds,
+      downloadedSongIds: downloadedIds,
     );
     if (!mounted) return;
-
     if (preview.isEmpty) {
-      _showCleanupMessage('No unavailable songs found — playlists are clean.');
-      return;
+      return _snack('No unavailable songs found — playlists are clean.');
     }
 
-    final songLabel = preview.songCount == 1 ? 'song' : 'songs';
-    final playlistLabel = preview.playlistCount == 1 ? 'playlist' : 'playlists';
     final confirmed = await showConfirmDialog(
       context,
       title: 'Clean Up Playlists?',
-      message: 'Remove ${preview.songCount} unavailable $songLabel from '
-          '${preview.playlistCount} $playlistLabel?\n\n'
+      message:
+          'Remove ${_plural(preview.songCount, 'unavailable song')} from '
+          '${_plural(preview.playlistCount, 'playlist')}?\n\n'
           'These entries no longer exist on the server and cannot play. '
           'Imported playlists will sync the change back to the server.',
       confirmLabel: 'Remove',
     );
     if (confirmed != true || !mounted) return;
 
-    final result = await playlistService.removeUnavailableSongs(
+    final result = await playlists.removeUnavailableSongs(
       librarySongs: librarySongs,
-      downloadedSongIds: downloadedSongIds,
+      downloadedSongIds: downloadedIds,
     );
-    final removedSongLabel = result.songCount == 1 ? 'song' : 'songs';
-    final removedPlaylistLabel =
-        result.playlistCount == 1 ? 'playlist' : 'playlists';
-    _showCleanupMessage(
+    _snack(
       result.isEmpty
           ? 'Nothing left to remove — playlists are clean.'
-          : 'Removed ${result.songCount} $removedSongLabel from '
-              '${result.playlistCount} $removedPlaylistLabel.',
+          : 'Removed ${_plural(result.songCount, 'song')} from '
+              '${_plural(result.playlistCount, 'playlist')}.',
     );
   }
 
-  /// Renames this phone in Ariami Connect; the server persists the name and
-  /// every client of the account sees it immediately.
   Future<void> _showRenameDeviceDialog() async {
-    final currentName = _connectController.thisDevice?.name ?? '';
+    final currentName = _connect.thisDevice?.name ?? '';
     final controller = TextEditingController(text: currentName);
     final name = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (ctx) => AlertDialog(
         title: const Text('Rename this device'),
         content: TextField(
           controller: controller,
@@ -181,113 +143,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
           textCapitalization: TextCapitalization.words,
           decoration: const InputDecoration(
             labelText: 'Device name',
-            hintText: 'e.g. Alex\'s Phone',
+            hintText: "e.g. Alex's Phone",
           ),
-          onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
-            child: const Text('Rename'),
-          ),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(controller.text), child: const Text('Rename')),
         ],
       ),
     );
     controller.dispose();
     final normalized = normalizeDeviceDisplayName(name);
     if (normalized != null && normalized != currentName) {
-      _connectController.renameThisDevice(normalized);
+      _connect.renameThisDevice(normalized);
     }
   }
 
-  String _getOfflineModeSubtitle() {
-    final mode = _offlineService.offlineMode;
-    switch (mode) {
-      case OfflineMode.online:
-        return 'Connected to server';
-      case OfflineMode.manualOffline:
-        return 'Manually disconnected';
-      case OfflineMode.autoOffline:
-        return 'Connection lost - will auto-reconnect';
-    }
-  }
+  String get _offlineSubtitle => switch (_offline.offlineMode) {
+        OfflineMode.online => 'Connected to server',
+        OfflineMode.manualOffline => 'Manually disconnected',
+        OfflineMode.autoOffline => 'Connection lost - will auto-reconnect',
+      };
 
   Future<void> _handleOfflineModeToggle(bool enabled) async {
     if (enabled) {
-      // Turning ON offline mode - set manual offline mode FIRST, then disconnect
-      // Order is critical: setManualOfflineMode must be called before disconnect
-      // to prevent race condition where connectionStateStream listener fires
-      await _offlineService.setManualOfflineMode(true);
-      await _connectionService.disconnect(isManual: true);
-      setState(() {
-        _isOfflineModeEnabled = true;
-      });
-    } else {
-      setState(() {
-        _isReconnecting = true;
-      });
-
-      final outcome = await reconnectFromManualOffline(
-        offline: _offlineService,
-        connection: _connectionService,
-      );
-
-      switch (outcome) {
-        case ManualOfflineReconnectOutcome.success:
-          setState(() {
-            _isOfflineModeEnabled = false;
-            _isReconnecting = false;
-          });
-          break;
-        case ManualOfflineReconnectOutcome.authFailure:
-          // Don't re-enable manual offline.
-          // Session-expired handler may navigate to login.
-          setState(() {
-            _isOfflineModeEnabled = false;
-            _isReconnecting = false;
-          });
-          break;
-        case ManualOfflineReconnectOutcome.networkFailure:
-          setState(() {
-            _isReconnecting = false;
-          });
-          break;
-      }
+      await _offline.setManualOfflineMode(true);
+      await _connection.disconnect(isManual: true);
+      if (mounted) setState(() => _isOfflineMode = true);
+      return;
     }
+    setState(() => _isReconnecting = true);
+    final outcome = await reconnectFromManualOffline(offline: _offline, connection: _connection);
+    if (!mounted) return;
+    setState(() {
+      _isReconnecting = false;
+      if (outcome != ManualOfflineReconnectOutcome.networkFailure) _isOfflineMode = false;
+    });
   }
 
-  Widget _buildUserProfileHeader() {
-    final colorScheme = Theme.of(context).colorScheme;
-    final username = _connectionService.username ?? 'Guest';
-    final initial = username.isNotEmpty ? username[0].toUpperCase() : '?';
-    final imageProvider = _profileImageService.imageProvider;
+  SettingsTile _navTile(IconData icon, String title, String subtitle, String route) => SettingsTile(
+        icon: icon,
+        title: title,
+        subtitle: subtitle,
+        onTap: () => Navigator.of(context).pushNamed(route),
+      );
 
+  Widget _buildProfileHeader() {
+    final scheme = Theme.of(context).colorScheme;
+    final username = _connection.username ?? 'Guest';
+    final image = _profileImage.imageProvider;
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: () {
-          Navigator.of(context).pushNamed('/profile');
-        },
+        onTap: () => Navigator.of(context).pushNamed('/profile'),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
           child: Row(
             children: [
               CircleAvatar(
                 radius: 36,
-                backgroundImage: imageProvider,
-                backgroundColor: colorScheme.surfaceContainerHighest,
-                child: imageProvider == null
+                backgroundImage: image,
+                backgroundColor: scheme.surfaceContainerHighest,
+                child: image == null
                     ? Text(
-                        initial,
-                        style: TextStyle(
-                          fontSize: 32,
-                          fontWeight: FontWeight.bold,
-                          color: colorScheme.onSurface,
-                        ),
+                        username.isNotEmpty ? username[0].toUpperCase() : '?',
+                        style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: scheme.onSurface),
                       )
                     : null,
               ),
@@ -296,27 +217,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      username,
-                      style: AppTheme.heading(24,
-                          color: context.colors.textPrimary),
-                    ),
+                    Text(username, style: AppTheme.heading(24, color: context.colors.textPrimary)),
                     const SizedBox(height: 2),
-                    Text(
-                      'View profile',
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: context.colors.textSecondary,
-                      ),
-                    ),
+                    Text('View profile', style: TextStyle(fontSize: 14, color: context.colors.textSecondary)),
                   ],
                 ),
               ),
-              Icon(
-                Icons.chevron_right_rounded,
-                color: context.colors.textSecondary,
-                size: 22,
-              ),
+              Icon(Icons.chevron_right_rounded, color: context.colors.textSecondary, size: 22),
             ],
           ),
         ),
@@ -324,10 +231,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  void _showAboutDialog() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('About Ariami'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Ariami music streaming'),
+            const SizedBox(height: 4),
+            Text('Version $_version', style: const TextStyle(fontFeatures: AppTheme.tabular)),
+            const SizedBox(height: 12),
+            const Text('A music streaming application with offline support.'),
+          ],
+        ),
+        actions: [TextButton(onPressed: Navigator.of(ctx).pop, child: const Text('Close'))],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
+    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
@@ -339,135 +266,65 @@ class _SettingsScreenState extends State<SettingsScreen> {
         elevation: 0,
       ),
       body: ContentWidthLimiter(
-          child: ListenableBuilder(
-        listenable: Listenable.merge([
-          _profileImageService,
-          _connectController,
-          LibraryCurationService(),
-        ]),
-        builder: (context, _) {
-          return ListView(
-            padding: EdgeInsets.only(
-              bottom: getMiniPlayerScrollBottomPadding(context),
-            ),
+        child: ListenableBuilder(
+          listenable: Listenable.merge([_profileImage, _connect, LibraryCurationService()]),
+          builder: (context, _) => ListView(
+            padding: EdgeInsets.only(bottom: getMiniPlayerScrollBottomPadding(context)),
             children: [
-              _buildUserProfileHeader(),
-              // General section — search settings live on their own screen
-              // so this list stays scannable.
+              _buildProfileHeader(),
               SettingsSection(
                 title: 'General',
                 tiles: [
-                  SettingsTile(
-                    icon: Icons.manage_search_rounded,
-                    title: 'General',
-                    subtitle: 'Search mode and recent searches limit',
-                    onTap: () {
-                      Navigator.of(context).pushNamed('/general');
-                    },
-                  ),
+                  _navTile(Icons.manage_search_rounded, 'General', 'Search mode and recent searches limit', '/general'),
                   SettingsTile(
                     icon: Icons.tune_rounded,
                     title: 'Curate My Library',
-                    subtitle: UserLibraryCuration.formatSummaryLabel(
-                      LibraryCurationService().curation.toSummaryJson(),
-                    ),
-                    onTap: _isOfflineModeEnabled
-                        ? null
-                        : () => CurateLibraryScreen.open(context),
+                    subtitle: UserLibraryCuration.formatSummaryLabel(LibraryCurationService().curation.toSummaryJson()),
+                    onTap: _isOfflineMode ? null : () => CurateLibraryScreen.open(context),
                   ),
                 ],
               ),
-
               SettingsSection(
                 title: 'Connection',
                 tiles: [
-                  SettingsTile(
-                    icon: Icons.cloud_done_rounded,
-                    title: 'Connection Status',
-                    subtitle: 'View server connection details',
-                    onTap: () {
-                      Navigator.of(context).pushNamed('/connection');
-                    },
-                  ),
+                  _navTile(Icons.cloud_done_rounded, 'Connection Status', 'View server connection details', '/connection'),
                   SettingsTile(
                     icon: Icons.badge_rounded,
                     title: 'Device Name',
-                    subtitle: _connectController.isConnected
-                        ? (_connectController.thisDevice?.name ?? 'This device')
+                    subtitle: _connect.isConnected
+                        ? (_connect.thisDevice?.name ?? 'This device')
                         : 'Connect to your server to rename this device',
-                    onTap: _connectController.isConnected
-                        ? _showRenameDeviceDialog
-                        : null,
+                    onTap: _connect.isConnected ? _showRenameDeviceDialog : null,
                   ),
                   SettingsTile(
                     icon: Icons.wifi_off_rounded,
                     title: 'Offline Mode',
-                    subtitle: _isReconnecting
-                        ? 'Reconnecting...'
-                        : _getOfflineModeSubtitle(),
+                    subtitle: _isReconnecting ? 'Reconnecting...' : _offlineSubtitle,
                     trailing: _isReconnecting
-                        ? const SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
+                        ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
                         : Switch(
-                            value: _isOfflineModeEnabled,
-                            activeThumbColor: colorScheme.onPrimary,
-                            activeTrackColor: colorScheme.primary,
-                            inactiveThumbColor: colorScheme.onSurfaceVariant,
-                            inactiveTrackColor:
-                                colorScheme.surfaceContainerHighest,
-                            onChanged: (value) =>
-                                _handleOfflineModeToggle(value),
+                            value: _isOfflineMode,
+                            activeThumbColor: scheme.onPrimary,
+                            activeTrackColor: scheme.primary,
+                            inactiveThumbColor: scheme.onSurfaceVariant,
+                            inactiveTrackColor: scheme.surfaceContainerHighest,
+                            onChanged: _handleOfflineModeToggle,
                           ),
                   ),
                 ],
               ),
-
-              // Audio section — the individual playback controls live on
-              // their own screen so this list stays scannable.
               SettingsSection(
                 title: 'Audio',
                 tiles: [
-                  SettingsTile(
-                    icon: Icons.play_circle_outline_rounded,
-                    title: 'Playback',
-                    subtitle: 'Gapless, play button behaviour and equalizer',
-                    onTap: () {
-                      Navigator.of(context).pushNamed('/playback');
-                    },
-                  ),
-                  SettingsTile(
-                    icon: Icons.high_quality_rounded,
-                    title: 'Streaming Quality',
-                    subtitle: 'Configure audio quality settings',
-                    onTap: () {
-                      Navigator.of(context).pushNamed('/quality');
-                    },
-                  ),
+                  _navTile(Icons.play_circle_outline_rounded, 'Playback', 'Gapless, play button behaviour and equalizer', '/playback'),
+                  _navTile(Icons.high_quality_rounded, 'Streaming Quality', 'Configure audio quality settings', '/quality'),
                 ],
               ),
-
               SettingsSection(
                 title: 'Downloads',
                 tiles: [
-                  SettingsTile(
-                    icon: Icons.download_rounded,
-                    title: 'Manage Downloads',
-                    subtitle: 'View storage and downloaded songs',
-                    onTap: () {
-                      Navigator.of(context).pushNamed('/downloads');
-                    },
-                  ),
-                  SettingsTile(
-                    icon: Icons.import_export_rounded,
-                    title: 'Import / Export',
-                    subtitle: 'Import or Export Stats & Playlists',
-                    onTap: () {
-                      Navigator.of(context).pushNamed('/import-export');
-                    },
-                  ),
+                  _navTile(Icons.download_rounded, 'Manage Downloads', 'View storage and downloaded songs', '/downloads'),
+                  _navTile(Icons.import_export_rounded, 'Import / Export', 'Import or Export Stats & Playlists', '/import-export'),
                   SettingsTile(
                     icon: Icons.playlist_remove_rounded,
                     title: 'Clean Up Playlists',
@@ -476,110 +333,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
               ),
-
               SettingsSection(
                 title: 'Streaming stats',
                 tiles: [
-                  SettingsTile(
-                    icon: Icons.bar_chart_rounded,
-                    title: 'Listening Statistics',
-                    subtitle: 'View your listening habits',
-                    onTap: () {
-                      Navigator.of(context).pushNamed('/stats');
-                    },
-                  ),
-                  SettingsTile(
-                    icon: Icons.explore_rounded,
-                    title: 'Discover Music',
-                    subtitle: 'Recommendations from your Ariami listening',
-                    onTap: () {
-                      Navigator.of(context).pushNamed('/discover');
-                    },
-                  ),
-                  SettingsTile(
-                    icon: Icons.history_rounded,
-                    title: 'Recently Played',
-                    subtitle: 'Revisit your listening history',
-                    onTap: () {
-                      Navigator.of(context).pushNamed('/recently-played');
-                    },
-                  ),
+                  _navTile(Icons.bar_chart_rounded, 'Listening Statistics', 'View your listening habits', '/stats'),
+                  _navTile(Icons.explore_rounded, 'Discover Music', 'Recommendations from your Ariami listening', '/discover'),
+                  _navTile(Icons.history_rounded, 'Recently Played', 'Revisit your listening history', '/recently-played'),
                 ],
               ),
-
-              // Ariami TV section — hidden on iOS: activating a TV license
-              // here would be an out-of-app purchase Apple does not allow.
               if (!Platform.isIOS)
                 SettingsSection(
                   title: 'Ariami TV',
                   tiles: [
-                    SettingsTile(
-                      icon: Icons.tv_rounded,
-                      title: 'Activate TV License',
-                      subtitle: 'Unlock your TVs with a license key — '
-                          'no typing on the TV',
-                      onTap: () {
-                        Navigator.of(context).pushNamed('/tv-license');
-                      },
+                    _navTile(
+                      Icons.tv_rounded,
+                      'Activate TV License',
+                      'Unlock your TVs with a license key — no typing on the TV',
+                      '/tv-license',
                     ),
                   ],
                 ),
-
               SettingsSection(
                 title: 'About',
                 tiles: [
-                  SettingsTile(
-                    icon: Icons.info_outline_rounded,
-                    title: 'Version',
-                    subtitle: _version,
-                    onTap: () {
-                      _showAboutDialog();
-                    },
-                  ),
+                  SettingsTile(icon: Icons.info_outline_rounded, title: 'Version', subtitle: _version, onTap: _showAboutDialog),
                   SettingsTile(
                     icon: Icons.description_outlined,
                     title: 'Licenses',
                     subtitle: 'Third-party licenses',
-                    onTap: () {
-                      showLicensePage(context: context);
-                    },
+                    onTap: () => showLicensePage(context: context),
                   ),
                 ],
               ),
-
               const SizedBox(height: 32),
             ],
-          );
-        },
-      )),
-    );
-  }
-
-  void _showAboutDialog() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('About Ariami'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Ariami music streaming'),
-            const SizedBox(height: 4),
-            Text(
-              'Version $_version',
-              style: const TextStyle(fontFeatures: AppTheme.tabular),
-            ),
-            const SizedBox(height: 12),
-            const Text('A music streaming application with offline support.'),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: Navigator.of(context).pop,
-            child: const Text('Close'),
           ),
-        ],
+        ),
       ),
     );
   }

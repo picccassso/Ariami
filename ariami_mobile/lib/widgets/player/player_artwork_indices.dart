@@ -1,59 +1,32 @@
 import '../../models/repeat_mode.dart';
 
-/// Whether the artwork carousel should show wrap-around sentinel pages.
-bool playerArtworkWrapEnabled({
-  required RepeatMode repeatMode,
-  required int queueLength,
-}) {
-  return repeatMode == RepeatMode.all && queueLength > 1;
-}
+bool playerArtworkWrapEnabled({required RepeatMode repeatMode, required int queueLength}) =>
+    repeatMode == RepeatMode.all && queueLength > 1;
 
-int playerArtworkPageCount({
-  required bool wrapEnabled,
-  required int queueLength,
-}) {
-  if (queueLength <= 0) {
-    return 0;
-  }
-  return wrapEnabled ? queueLength + 2 : queueLength;
-}
+int playerArtworkPageCount({required bool wrapEnabled, required int queueLength}) =>
+    queueLength <= 0 ? 0 : (wrapEnabled ? queueLength + 2 : queueLength);
 
 int playerArtworkQueueIndexToPageIndex({
   required int queueIndex,
   required bool wrapEnabled,
   required int queueLength,
-}) {
-  if (queueLength <= 0) {
-    return 0;
-  }
-  final clampedIndex = queueIndex.clamp(0, queueLength - 1);
-  return wrapEnabled ? clampedIndex + 1 : clampedIndex;
-}
+}) =>
+    queueLength <= 0
+        ? 0
+        : queueIndex.clamp(0, queueLength - 1) + (wrapEnabled ? 1 : 0);
 
 int playerArtworkPageIndexToQueueIndex({
   required int pageIndex,
   required bool wrapEnabled,
   required int queueLength,
 }) {
-  if (queueLength <= 0) {
-    return 0;
-  }
-
-  if (!wrapEnabled) {
-    return pageIndex.clamp(0, queueLength - 1);
-  }
-
-  if (pageIndex == 0) {
-    return queueLength - 1;
-  }
-  if (pageIndex == queueLength + 1) {
-    return 0;
-  }
+  if (queueLength <= 0) return 0;
+  if (!wrapEnabled) return pageIndex.clamp(0, queueLength - 1);
+  if (pageIndex == 0) return queueLength - 1;
+  if (pageIndex == queueLength + 1) return 0;
   return (pageIndex - 1).clamp(0, queueLength - 1);
 }
 
-/// Chooses the carousel page to animate to when moving from [fromQueueIndex]
-/// to [toQueueIndex], using sentinel pages for repeat-all wrap jumps.
 int playerArtworkAnimateTargetPageIndex({
   required int fromQueueIndex,
   required int toQueueIndex,
@@ -67,18 +40,8 @@ int playerArtworkAnimateTargetPageIndex({
       queueLength: queueLength,
     );
   }
-
-  final isWrapNext =
-      fromQueueIndex == queueLength - 1 && toQueueIndex == 0;
-  if (isWrapNext) {
-    return queueLength + 1;
-  }
-
-  final isWrapPrevious = fromQueueIndex == 0 && toQueueIndex == queueLength - 1;
-  if (isWrapPrevious) {
-    return 0;
-  }
-
+  if (fromQueueIndex == queueLength - 1 && toQueueIndex == 0) return queueLength + 1;
+  if (fromQueueIndex == 0 && toQueueIndex == queueLength - 1) return 0;
   return playerArtworkQueueIndexToPageIndex(
     queueIndex: toQueueIndex,
     wrapEnabled: true,
@@ -86,13 +49,9 @@ int playerArtworkAnimateTargetPageIndex({
   );
 }
 
-/// Whether [pageIndex] is a sentinel page used only for wrap-around peeks.
 bool playerArtworkIsSentinelPageIndex({
   required int pageIndex,
   required bool wrapEnabled,
   required int queueLength,
-}) {
-  return wrapEnabled &&
-      queueLength > 1 &&
-      (pageIndex == 0 || pageIndex == queueLength + 1);
-}
+}) =>
+    wrapEnabled && queueLength > 1 && (pageIndex == 0 || pageIndex == queueLength + 1);

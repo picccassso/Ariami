@@ -26,92 +26,64 @@ class SongsSection extends StatelessWidget {
     this.selectedSongIds = const {},
   });
 
+  Widget _emptySliver(String message) => SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            message,
+            style: const TextStyle(color: Colors.grey),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     if (state.isOfflineMode) {
-      return _buildOfflineSongs(context);
-    }
-    return _buildOnlineSongs(context);
-  }
-
-  Widget _buildOfflineSongs(BuildContext context) {
-    if (state.offlineSongs.isEmpty) {
-      return const SliverToBoxAdapter(
-        child: Padding(
-          padding: EdgeInsets.all(16.0),
-          child: Text(
-            'No downloaded standalone songs',
-            style: TextStyle(color: Colors.grey),
-            textAlign: TextAlign.center,
-          ),
+      if (state.offlineSongs.isEmpty) {
+        return _emptySliver('No downloaded standalone songs');
+      }
+      return SliverList(
+        delegate: SliverChildBuilderDelegate(
+          (_, index) {
+            final song = state.offlineSongs[index];
+            return SongListItem(
+              key: ValueKey('song-${song.id}'),
+              song: SongModel(
+                id: song.id,
+                title: song.title,
+                artist: song.artist,
+                albumId: song.albumId,
+                duration: song.duration.inSeconds,
+                trackNumber: song.trackNumber,
+              ),
+              onTap: () => onOfflineSongTap(song),
+              onLongPress: () => onOfflineSongLongPress(song),
+              isDownloaded: state.isSongDownloaded(song.id),
+              isCached: state.isSongCached(song.id),
+              isAvailable: true,
+              albumName: song.album,
+              albumArtist: song.albumArtist,
+              isSelectionMode: isSelectionMode,
+              isSelected: selectedSongIds.contains(song.id),
+            );
+          },
+          childCount: state.offlineSongs.length,
         ),
       );
     }
 
+    final songs = state.onlineSongsToShow;
+    if (songs.isEmpty) return _emptySliver('No songs found');
+
+    final albumById = {for (final a in state.albums) a.id: a};
     return SliverList(
       delegate: SliverChildBuilderDelegate(
-        (context, index) {
-          final song = state.offlineSongs[index];
+        (_, index) {
+          final song = songs[index];
           final isDownloaded = state.isSongDownloaded(song.id);
           final isCached = state.isSongCached(song.id);
-
-          final songModel = SongModel(
-            id: song.id,
-            title: song.title,
-            artist: song.artist,
-            albumId: song.albumId,
-            duration: song.duration.inSeconds,
-            trackNumber: song.trackNumber,
-          );
-
-          return SongListItem(
-            key: ValueKey('song-${song.id}'),
-            song: songModel,
-            onTap: () => onOfflineSongTap(song),
-            onLongPress: () => onOfflineSongLongPress(song),
-            isDownloaded: isDownloaded,
-            isCached: isCached,
-            isAvailable: true,
-            albumName: song.album,
-            albumArtist: song.albumArtist,
-            isSelectionMode: isSelectionMode,
-            isSelected: selectedSongIds.contains(song.id),
-          );
-        },
-        childCount: state.offlineSongs.length,
-      ),
-    );
-  }
-
-  Widget _buildOnlineSongs(BuildContext context) {
-    final songsToShow = state.onlineSongsToShow;
-
-    if (songsToShow.isEmpty) {
-      return const SliverToBoxAdapter(
-        child: Padding(
-          padding: EdgeInsets.all(16.0),
-          child: Text(
-            'No songs found',
-            style: TextStyle(color: Colors.grey),
-            textAlign: TextAlign.center,
-          ),
-        ),
-      );
-    }
-
-    final albumById = <String, AlbumModel>{
-      for (final album in state.albums) album.id: album,
-    };
-
-    return SliverList(
-      delegate: SliverChildBuilderDelegate(
-        (context, index) {
-          final song = songsToShow[index];
-          final isDownloaded = state.isSongDownloaded(song.id);
-          final isCached = state.isSongCached(song.id);
-          final isOfflineCopy = state.isOfflineCopySong(song.id);
           final isAvailable = !isOffline || isDownloaded || isCached;
-
           final album = song.albumId == null ? null : albumById[song.albumId!];
 
           return SongListItem(
@@ -122,14 +94,14 @@ class SongsSection extends StatelessWidget {
             isDownloaded: isDownloaded,
             isCached: isCached,
             isAvailable: isAvailable,
-            isOfflineCopy: isOfflineCopy,
+            isOfflineCopy: state.isOfflineCopySong(song.id),
             albumName: album?.title,
             albumArtist: album?.artist,
             isSelectionMode: isSelectionMode,
             isSelected: selectedSongIds.contains(song.id),
           );
         },
-        childCount: songsToShow.length,
+        childCount: songs.length,
       ),
     );
   }

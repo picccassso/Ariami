@@ -4,7 +4,6 @@ extension _LibraryControllerLocalState on LibraryController {
   void _scheduleDownloadedSongsRefresh(List<DownloadTask> tasks) {
     final signature = _buildCompletedDownloadsSignature(tasks);
     if (signature == _lastCompletedDownloadsSignature) return;
-
     _lastCompletedDownloadsSignature = signature;
     _downloadStateRefreshTimer?.cancel();
     _downloadStateRefreshTimer = Timer(
@@ -18,11 +17,6 @@ extension _LibraryControllerLocalState on LibraryController {
   ]) async {
     await _loadDownloadedSongs(queueSnapshot);
     if (!_offlineService.isOfflineModeEnabled) return;
-
-    // A failed mobile-data reconnect can temporarily scope the download queue
-    // to an unreachable endpoint. When ConnectionService settles the scope and
-    // re-broadcasts the real queue, rebuild the offline catalog as well as its
-    // badges; otherwise playlists recover but albums/songs stay empty.
     _buildLibraryFromDownloads(queueSnapshot);
     await _loadDownloadedSongs(queueSnapshot);
   }
@@ -37,67 +31,46 @@ extension _LibraryControllerLocalState on LibraryController {
 
   String _buildCompletedDownloadsSignature(List<DownloadTask> queue) {
     final buffer = StringBuffer();
-    var completedCount = 0;
-
-    for (final task in queue) {
-      if (task.status != DownloadStatus.completed) continue;
-      completedCount++;
-      buffer
-        ..write(task.id)
-        ..write(':')
-        ..write(task.albumId ?? '')
-        ..write(':')
-        ..write(task.genre ?? '')
-        ..write('|');
+    var count = 0;
+    for (final t in queue) {
+      if (t.status != DownloadStatus.completed) continue;
+      count++;
+      buffer.write('${t.id}:${t.albumId ?? ''}:${t.genre ?? ''}|');
     }
-
-    return '$completedCount#$buffer';
+    return '$count#$buffer';
   }
 
   Future<void> _loadDownloadedSongs([List<DownloadTask>? queueSnapshot]) async {
     final queue = queueSnapshot ?? _downloadManager.queue;
     final downloadedIds = <String>{};
     final albumsWithDownloads = <String>{};
-    final albumDownloadCounts = <String, int>{};
+    final albumCounts = <String, int>{};
 
-    for (final task in queue) {
-      if (task.status == DownloadStatus.completed) {
-        downloadedIds.add(task.songId);
-        if (task.albumId != null) {
-          albumsWithDownloads.add(task.albumId!);
-          albumDownloadCounts[task.albumId!] =
-              (albumDownloadCounts[task.albumId!] ?? 0) + 1;
-        }
+    for (final t in queue) {
+      if (t.status != DownloadStatus.completed) continue;
+      downloadedIds.add(t.songId);
+      if (t.albumId != null) {
+        albumsWithDownloads.add(t.albumId!);
+        albumCounts[t.albumId!] = (albumCounts[t.albumId!] ?? 0) + 1;
       }
     }
 
-    final fullyDownloaded = <String>{};
-    for (final album in _state.albums) {
-      final downloadedCount = albumDownloadCounts[album.id] ?? 0;
-      if (downloadedCount >= album.songCount && album.songCount > 0) {
-        fullyDownloaded.add(album.id);
-      }
-    }
-
-    final playlistsWithDownloads = <String>{};
-    for (final playlist in _playlistService.playlists) {
-      for (final songId in playlist.songIds) {
-        if (downloadedIds.contains(songId)) {
-          playlistsWithDownloads.add(playlist.id);
-          break;
-        }
-      }
-    }
+    final fullyDownloaded = {
+      for (final a in _state.albums)
+        if (a.songCount > 0 && (albumCounts[a.id] ?? 0) >= a.songCount) a.id,
+    };
+    final playlistsWithDownloads = {
+      for (final p in _playlistService.playlists)
+        if (p.songIds.any(downloadedIds.contains)) p.id,
+    };
 
     if (_hasLoadedOnlineLibrary) {
-      await _offlineCopyService.reconcilePlaylists(
-        _playlistService.playlists
-            .where((playlist) =>
-                playlistsWithDownloads.contains(playlist.id) &&
-                _playlistService.isImportedServerPlaylistMissing(playlist.id))
-            .map((playlist) => playlist.id)
-            .toSet(),
-      );
+      await _offlineCopyService.reconcilePlaylists({
+        for (final p in _playlistService.playlists)
+          if (playlistsWithDownloads.contains(p.id) &&
+              _playlistService.isImportedServerPlaylistMissing(p.id))
+            p.id,
+      });
     }
     final offlineCopyPlaylistIds = _offlineCopyService.retainedPlaylistIds
         .where(playlistsWithDownloads.contains)
@@ -105,19 +78,13 @@ extension _LibraryControllerLocalState on LibraryController {
 
     _lastCompletedDownloadsSignature = _buildCompletedDownloadsSignature(queue);
 
-    final downloadStateUnchanged = _state.downloadedSongIds.length ==
-            downloadedIds.length &&
-        _state.downloadedSongIds.containsAll(downloadedIds) &&
-        _state.albumsWithDownloads.length == albumsWithDownloads.length &&
-        _state.albumsWithDownloads.containsAll(albumsWithDownloads) &&
-        _state.fullyDownloadedAlbumIds.length == fullyDownloaded.length &&
-        _state.fullyDownloadedAlbumIds.containsAll(fullyDownloaded) &&
-        _state.playlistsWithDownloads.length == playlistsWithDownloads.length &&
-        _state.playlistsWithDownloads.containsAll(playlistsWithDownloads) &&
-        _state.offlineCopyPlaylistIds.length == offlineCopyPlaylistIds.length &&
-        _state.offlineCopyPlaylistIds.containsAll(offlineCopyPlaylistIds);
-
-    if (downloadStateUnchanged) return;
+    if (setEquals(_state.downloadedSongIds, downloadedIds) &&
+        setEquals(_state.albumsWithDownloads, albumsWithDownloads) &&
+        setEquals(_state.fullyDownloadedAlbumIds, fullyDownloaded) &&
+        setEquals(_state.playlistsWithDownloads, playlistsWithDownloads) &&
+        setEquals(_state.offlineCopyPlaylistIds, offlineCopyPlaylistIds)) {
+      return;
+    }
 
     _updateState(_state.copyWith(
       downloadedSongIds: downloadedIds,
@@ -130,61 +97,53 @@ extension _LibraryControllerLocalState on LibraryController {
 
   Future<void> _loadCachedSongs() async {
     final allCachedIds = await _cacheManager.getCachedSongIds();
-
-    final cacheStateUnchanged =
-        _state.cachedSongIds.length == allCachedIds.length &&
-            _state.cachedSongIds.containsAll(allCachedIds);
-    if (cacheStateUnchanged) return;
-
+    if (setEquals(_state.cachedSongIds, allCachedIds)) return;
     _updateState(_state.copyWith(cachedSongIds: allCachedIds));
   }
 
   void _buildLibraryFromDownloads([List<DownloadTask>? queueSnapshot]) {
-    final queue = queueSnapshot ?? _downloadManager.queue;
-    final completedTasks =
-        queue.where((task) => task.status == DownloadStatus.completed).toList();
+    final completed = (queueSnapshot ?? _downloadManager.queue)
+        .where((t) => t.status == DownloadStatus.completed)
+        .toList();
 
     final songs = <Song>[];
     final albumMap = <String, List<DownloadTask>>{};
-
-    for (final task in completedTasks) {
-      if (task.albumId != null) {
-        albumMap.putIfAbsent(task.albumId!, () => []).add(task);
+    for (final t in completed) {
+      if (t.albumId != null) {
+        albumMap.putIfAbsent(t.albumId!, () => []).add(t);
       } else {
         songs.add(Song(
-          id: task.songId,
-          title: task.title,
-          artist: task.artist,
-          album: task.albumName,
-          albumId: task.albumId,
-          albumArtist: task.albumArtist,
-          trackNumber: task.trackNumber,
+          id: t.songId,
+          title: t.title,
+          artist: t.artist,
+          album: t.albumName,
+          albumId: t.albumId,
+          albumArtist: t.albumArtist,
+          trackNumber: t.trackNumber,
           discNumber: null,
           year: null,
-          genre: task.genre,
-          duration: Duration(seconds: task.duration),
-          filePath: task.songId,
-          fileSize: task.bytesDownloaded,
+          genre: t.genre,
+          duration: Duration(seconds: t.duration),
+          filePath: t.songId,
+          fileSize: t.bytesDownloaded,
           modifiedTime: DateTime.now(),
-          hasLyrics: _downloadManager.hasDownloadedLyrics(task.songId),
+          hasLyrics: _downloadManager.hasDownloadedLyrics(t.songId),
         ));
       }
     }
 
-    final albums = _buildAlbumsFromDownloadGroups(albumMap);
-    final genreIndex = _buildDownloadGenreIndex(completedTasks);
-    final keepGenreFilter = _state.genreFilter != null &&
+    final genreIndex = _buildDownloadGenreIndex(completed);
+    final keepGenre = _state.genreFilter != null &&
         genreIndex.genreAlbums.containsKey(_state.genreFilter);
-
     songs.sort((a, b) => a.title.compareTo(b.title));
 
     _updateState(_state.copyWith(
       offlineSongs: songs,
-      offlineTracks: completedTasks.map(_songModelFromTask).toList(),
+      offlineTracks: completed.map(_songModelFromTask).toList(),
       offlineCopySongs: const [],
-      albums: albums,
+      albums: _buildAlbumsFromDownloadGroups(albumMap),
       genreIndex: genreIndex,
-      clearGenreFilter: !keepGenreFilter,
+      clearGenreFilter: !keepGenre,
       offlineCopyAlbumIds: _offlineCopyService.retainedAlbumIds,
       offlineCopyPlaylistIds: _offlineCopyService.retainedPlaylistIds,
       isOfflineMode: true,
@@ -193,74 +152,54 @@ extension _LibraryControllerLocalState on LibraryController {
 
   List<AlbumModel> _buildRetainedOfflineAlbums() {
     final albumMap = <String, List<DownloadTask>>{};
-    for (final task in _downloadManager.queue) {
-      if (task.status != DownloadStatus.completed ||
-          task.albumId == null ||
-          !_offlineCopyService.isRetainedAlbum(task.albumId!)) {
-        continue;
+    for (final t in _downloadManager.queue) {
+      if (t.status == DownloadStatus.completed &&
+          t.albumId != null &&
+          _offlineCopyService.isRetainedAlbum(t.albumId!)) {
+        albumMap.putIfAbsent(t.albumId!, () => []).add(t);
       }
-      albumMap.putIfAbsent(task.albumId!, () => []).add(task);
     }
     return _buildAlbumsFromDownloadGroups(albumMap);
   }
 
-  List<SongModel> _buildRetainedOfflineSongs() {
-    final songs = _downloadManager.queue
-        .where((task) =>
-            task.status == DownloadStatus.completed &&
-            task.albumId == null &&
-            _offlineCopyService.isRetainedSong(task.songId))
-        .map(_songModelFromTask)
-        .toList();
-    songs.sort((a, b) => a.title.compareTo(b.title));
-    return songs;
-  }
+  List<SongModel> _buildRetainedOfflineSongs() => _downloadManager.queue
+      .where((t) =>
+          t.status == DownloadStatus.completed &&
+          t.albumId == null &&
+          _offlineCopyService.isRetainedSong(t.songId))
+      .map(_songModelFromTask)
+      .toList()
+    ..sort((a, b) => a.title.compareTo(b.title));
 
-  SongModel _songModelFromTask(DownloadTask task) => SongModel(
-        id: task.songId,
-        title: task.title,
-        artist: task.artist,
-        genre: task.genre,
-        albumId: task.albumId,
-        duration: task.duration,
-        trackNumber: task.trackNumber,
+  SongModel _songModelFromTask(DownloadTask t) => SongModel(
+        id: t.songId,
+        title: t.title,
+        artist: t.artist,
+        genre: t.genre,
+        albumId: t.albumId,
+        duration: t.duration,
+        trackNumber: t.trackNumber,
       );
 
   List<AlbumModel> _buildAlbumsFromDownloadGroups(
     Map<String, List<DownloadTask>> albumMap,
-  ) {
-    final albums = <AlbumModel>[];
-    for (final entry in albumMap.entries) {
-      final albumId = entry.key;
-      final albumTasks = entry.value;
-      final firstTask = albumTasks.first;
-      final totalDuration =
-          albumTasks.fold<int>(0, (sum, task) => sum + task.duration);
-
-      albums.add(AlbumModel(
-        id: albumId,
-        title: firstTask.albumName ?? '${firstTask.artist} Album',
-        artist: resolveDownloadedAlbumArtist(albumTasks),
-        coverArt: resolveAlbumArtworkUrl(albumId: albumId),
-        songCount: albumTasks.length,
-        duration: totalDuration,
-      ));
-    }
-
-    albums.sort((a, b) => a.title.compareTo(b.title));
-    return albums;
-  }
-
-  LibraryGenreIndex _buildDownloadGenreIndex(
-    Iterable<DownloadTask> tasks,
-  ) {
-    return LibraryGenreIndex.build(
-      tasks.where((task) => task.albumId != null).map(
-            (task) => LibraryGenreSource(
-              albumId: task.albumId!,
-              genre: task.genre,
-            ),
+  ) =>
+      [
+        for (final e in albumMap.entries)
+          AlbumModel(
+            id: e.key,
+            title: e.value.first.albumName ?? '${e.value.first.artist} Album',
+            artist: resolveDownloadedAlbumArtist(e.value),
+            coverArt: resolveAlbumArtworkUrl(albumId: e.key),
+            songCount: e.value.length,
+            duration: e.value.fold<int>(0, (sum, t) => sum + t.duration),
           ),
-    );
-  }
+      ]..sort((a, b) => a.title.compareTo(b.title));
+
+  LibraryGenreIndex _buildDownloadGenreIndex(Iterable<DownloadTask> tasks) =>
+      LibraryGenreIndex.build(
+        tasks.where((t) => t.albumId != null).map(
+              (t) => LibraryGenreSource(albumId: t.albumId!, genre: t.genre),
+            ),
+      );
 }

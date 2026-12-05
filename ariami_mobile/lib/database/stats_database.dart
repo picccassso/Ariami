@@ -1,30 +1,27 @@
-import 'package:sqflite/sqflite.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
+
 import '../models/song_stats.dart';
 
 class StatsDatabase {
-  static const String _databaseName = 'streaming_stats.db';
-  static const int _databaseVersion = 2;
-  static const String _tableName = 'song_stats';
+  static const _databaseName = 'streaming_stats.db';
+  static const _databaseVersion = 2;
+  static const _tableName = 'song_stats';
 
   Database? _database;
 
-  Future<Database> get database async {
-    if (_database != null) return _database!;
-    _database = await _initDatabase();
-    return _database!;
-  }
+  Future<Database> get database async => _database ??= await openDatabase(
+        join(await getDatabasesPath(), _databaseName),
+        version: _databaseVersion,
+        onCreate: _onCreate,
+        onUpgrade: _onUpgrade,
+      );
 
-  Future<Database> _initDatabase() async {
-    final databasesPath = await getDatabasesPath();
-    final path = join(databasesPath, _databaseName);
-
-    return await openDatabase(
-      path,
-      version: _databaseVersion,
-      onCreate: _onCreate,
-      onUpgrade: _onUpgrade,
-    );
+  static Future<StatsDatabase> create() async {
+    final db = StatsDatabase();
+    await db.database;
+    return db;
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -42,179 +39,132 @@ class StatsDatabase {
         album_artist TEXT
       )
     ''');
-
-    await db.execute('''
-      CREATE INDEX idx_play_count ON $_tableName (play_count DESC)
-    ''');
+    await db.execute(
+      'CREATE INDEX idx_play_count ON $_tableName (play_count DESC)',
+    );
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion < 2) {
-      // Add album columns for version 2
-      await db.execute('ALTER TABLE $_tableName ADD COLUMN album_id TEXT');
-      await db.execute('ALTER TABLE $_tableName ADD COLUMN album TEXT');
-      await db.execute('ALTER TABLE $_tableName ADD COLUMN album_artist TEXT');
-      print('[StatsDatabase] Migrated to version 2: Added album columns');
+      for (final col in const ['album_id', 'album', 'album_artist']) {
+        await db.execute('ALTER TABLE $_tableName ADD COLUMN $col TEXT');
+      }
     }
-  }
-
-  static Future<StatsDatabase> create() async {
-    final db = StatsDatabase();
-    await db.database; // Initialize database
-    return db;
   }
 
   Future<void> saveAllStats(List<SongStats> statsList) async {
     final db = await database;
-
     try {
       await db.transaction((txn) async {
         final batch = txn.batch();
-
-        for (final stats in statsList) {
+        for (final s in statsList) {
           batch.insert(
             _tableName,
             {
-              'song_id': stats.songId,
-              'song_title': stats.songTitle,
-              'song_artist': stats.songArtist,
-              'play_count': stats.playCount,
-              'total_seconds': stats.totalTime.inSeconds,
-              'first_played': stats.firstPlayed?.millisecondsSinceEpoch,
-              'last_played': stats.lastPlayed?.millisecondsSinceEpoch,
-              'album_id': stats.albumId,
-              'album': stats.album,
-              'album_artist': stats.albumArtist,
+              'song_id': s.songId,
+              'song_title': s.songTitle,
+              'song_artist': s.songArtist,
+              'play_count': s.playCount,
+              'total_seconds': s.totalTime.inSeconds,
+              'first_played': s.firstPlayed?.millisecondsSinceEpoch,
+              'last_played': s.lastPlayed?.millisecondsSinceEpoch,
+              'album_id': s.albumId,
+              'album': s.album,
+              'album_artist': s.albumArtist,
             },
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
         }
-
         await batch.commit(noResult: true);
       });
     } catch (e) {
-      print('Error saving all stats: $e');
+      debugPrint('Error saving all stats: $e');
     }
   }
 
   Future<SongStats?> getSongStats(String songId) async {
-    final db = await database;
-
     try {
-      final results = await db.query(
+      final rows = await (await database).query(
         _tableName,
         where: 'song_id = ?',
         whereArgs: [songId],
         limit: 1,
       );
-
-      if (results.isEmpty) return null;
-      return _songStatsFromMap(results.first);
+      return rows.isEmpty ? null : _songStatsFromMap(rows.first);
     } catch (e) {
-      print('Error getting song stats: $e');
+      debugPrint('Error getting song stats: $e');
       return null;
     }
   }
 
-  /// Get all songs with stats (only songs with play_count > 0)
-  Future<List<SongStats>> getAllStats() async {
-    final db = await database;
-
+  Future<List<SongStats>> _queryStats({int? limit}) async {
     try {
-      final results = await db.query(
-        _tableName,
-        where: 'play_count > 0',
-        orderBy: 'play_count DESC',
-      );
-
-      return results.map(_songStatsFromMap).toList();
-    } catch (e) {
-      print('Error getting all stats: $e');
-      return [];
-    }
-  }
-
-  Future<List<SongStats>> getTopSongs({int limit = 20}) async {
-    final db = await database;
-
-    try {
-      final results = await db.query(
+      final rows = await (await database).query(
         _tableName,
         where: 'play_count > 0',
         orderBy: 'play_count DESC',
         limit: limit,
       );
-
-      return results.map(_songStatsFromMap).toList();
+      return rows.map(_songStatsFromMap).toList();
     } catch (e) {
-      print('Error getting top songs: $e');
+      debugPrint('Error getting stats: $e');
       return [];
     }
   }
 
-  Future<({int totalSongsPlayed, Duration totalTimeStreamed})> getTotalStats() async {
-    final db = await database;
+  Future<List<SongStats>> getAllStats() => _queryStats();
+  Future<List<SongStats>> getTopSongs({int limit = 20}) =>
+      _queryStats(limit: limit);
 
+  Future<({int totalSongsPlayed, Duration totalTimeStreamed})>
+      getTotalStats() async {
     try {
-      final result = await db.rawQuery('''
-        SELECT
-          COUNT(*) as song_count,
-          SUM(total_seconds) as total_seconds
+      final result = await (await database).rawQuery('''
+        SELECT COUNT(*) as song_count, SUM(total_seconds) as total_seconds
         FROM $_tableName
         WHERE play_count > 0
       ''');
-
       if (result.isEmpty) {
         return (totalSongsPlayed: 0, totalTimeStreamed: Duration.zero);
       }
-
       final row = result.first;
-      final songCount = row['song_count'] as int? ?? 0;
-      final totalSeconds = row['total_seconds'] as int? ?? 0;
-
       return (
-        totalSongsPlayed: songCount,
-        totalTimeStreamed: Duration(seconds: totalSeconds),
+        totalSongsPlayed: row['song_count'] as int? ?? 0,
+        totalTimeStreamed: Duration(seconds: row['total_seconds'] as int? ?? 0),
       );
     } catch (e) {
-      print('Error getting total stats: $e');
+      debugPrint('Error getting total stats: $e');
       return (totalSongsPlayed: 0, totalTimeStreamed: Duration.zero);
     }
   }
 
   Future<void> resetAllStats() async {
-    final db = await database;
-
     try {
-      await db.delete(_tableName);
+      await (await database).delete(_tableName);
     } catch (e) {
-      print('Error resetting all stats: $e');
+      debugPrint('Error resetting all stats: $e');
     }
   }
 
   Future<void> close() async {
-    if (_database != null) {
-      await _database!.close();
-      _database = null;
-    }
+    await _database?.close();
+    _database = null;
   }
 
-  SongStats _songStatsFromMap(Map<String, dynamic> map) {
-    return SongStats(
-      songId: map['song_id'] as String,
-      playCount: map['play_count'] as int? ?? 0,
-      totalTime: Duration(seconds: map['total_seconds'] as int? ?? 0),
-      firstPlayed: map['first_played'] != null
-          ? DateTime.fromMillisecondsSinceEpoch(map['first_played'] as int)
-          : null,
-      lastPlayed: map['last_played'] != null
-          ? DateTime.fromMillisecondsSinceEpoch(map['last_played'] as int)
-          : null,
-      songTitle: map['song_title'] as String?,
-      songArtist: map['song_artist'] as String?,
-      albumId: map['album_id'] as String?,
-      album: map['album'] as String?,
-      albumArtist: map['album_artist'] as String?,
-    );
-  }
+  SongStats _songStatsFromMap(Map<String, dynamic> map) => SongStats(
+        songId: map['song_id'] as String,
+        playCount: map['play_count'] as int? ?? 0,
+        totalTime: Duration(seconds: map['total_seconds'] as int? ?? 0),
+        firstPlayed: map['first_played'] != null
+            ? DateTime.fromMillisecondsSinceEpoch(map['first_played'] as int)
+            : null,
+        lastPlayed: map['last_played'] != null
+            ? DateTime.fromMillisecondsSinceEpoch(map['last_played'] as int)
+            : null,
+        songTitle: map['song_title'] as String?,
+        songArtist: map['song_artist'] as String?,
+        albumId: map['album_id'] as String?,
+        album: map['album'] as String?,
+        albumArtist: map['album_artist'] as String?,
+      );
 }

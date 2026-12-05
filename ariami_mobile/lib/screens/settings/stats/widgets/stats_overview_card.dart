@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../../../utils/constants.dart';
 import '../overview_metrics.dart';
 import 'tap_hint.dart';
-import '../../../../utils/constants.dart';
 
 class StatsOverviewCard extends StatelessWidget {
   const StatsOverviewCard({
@@ -12,22 +12,17 @@ class StatsOverviewCard extends StatelessWidget {
     required this.showTapHint,
   });
 
-  /// Exactly three metrics; the middle one is always PLAYTIME.
   final List<OverviewMetric> metrics;
   final VoidCallback onPlaytimeTap;
   final bool showTapHint;
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 36),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceAround,
           children: [
             _StatItem(metric: metrics[0]),
-            // The middle metric is always PLAYTIME; tapping it flips units.
             _StatItem(
               metric: metrics[1],
               onTap: onPlaytimeTap,
@@ -36,9 +31,7 @@ class StatsOverviewCard extends StatelessWidget {
             _StatItem(metric: metrics[2]),
           ],
         ),
-      ),
-    );
-  }
+      );
 }
 
 class _StatItem extends StatelessWidget {
@@ -77,8 +70,6 @@ class _StatItem extends StatelessWidget {
   }
 }
 
-/// One-time explainer shown right after the first PLAYTIME tap, so the
-/// value switching units doesn't read as a glitch.
 void showPlaytimeHintDialog(BuildContext context) {
   showDialog(
     context: context,

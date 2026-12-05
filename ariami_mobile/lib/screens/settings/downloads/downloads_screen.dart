@@ -1,17 +1,21 @@
-import '../../../utils/responsive.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
 import '../../../models/download_task.dart';
 import '../../../services/api/connection_service.dart';
+import '../../../utils/responsive.dart';
 import '../../../widgets/common/confirm_dialog.dart';
 import '../../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../../widgets/common/queue_action_confirmation.dart';
 import '../../../widgets/settings/settings_header.dart';
 import 'downloads_controller.dart';
 import 'downloads_state.dart';
-import 'widgets/widgets.dart';
+import 'widgets/album_sections.dart';
+import 'widgets/download_all_card.dart';
+import 'widgets/download_mode_card.dart';
+import 'widgets/download_ui_kit.dart';
+import 'widgets/overview_cards.dart';
 
 class DownloadsScreen extends StatefulWidget {
   const DownloadsScreen({super.key});
@@ -31,119 +35,95 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   @override
   void initState() {
     super.initState();
-    _controller = DownloadsController();
-    _controller.addListener(_onControllerChanged);
+    _controller = DownloadsController()..addListener(_onControllerChanged);
     _wasConnected = _connectionService.isConnected;
-    _listenForConnectionRecovery();
+    _connectionSubscription = _connectionService.connectionStateStream.listen(
+      (isConnected) {
+        final reconnected = !_wasConnected && isConnected;
+        _wasConnected = isConnected;
+        final interrupted = _controller.state.interruptedDownloadCount;
+        if (reconnected && mounted && interrupted > 0) {
+          unawaited(_showReconnectRecoveryPrompt(interrupted));
+        }
+      },
+    );
   }
 
   @override
   void dispose() {
     _connectionSubscription?.cancel();
-    _controller.removeListener(_onControllerChanged);
-    _controller.dispose();
+    _controller
+      ..removeListener(_onControllerChanged)
+      ..dispose();
     super.dispose();
   }
 
   void _onControllerChanged() {
-    if (mounted) {
-      setState(() {});
-    }
+    if (mounted) setState(() {});
   }
 
-  void _listenForConnectionRecovery() {
-    _connectionSubscription = _connectionService.connectionStateStream.listen(
-      (isConnected) {
-        final reconnected = !_wasConnected && isConnected;
-        _wasConnected = isConnected;
-        if (!reconnected || !mounted) {
-          return;
-        }
-
-        final interruptedCount = _controller.state.interruptedDownloadCount;
-        if (interruptedCount <= 0) {
-          return;
-        }
-
-        unawaited(_showReconnectRecoveryPrompt(interruptedCount));
-      },
-    );
-  }
-
-  Future<void> _showReconnectRecoveryPrompt(int interruptedCount) async {
-    if (!mounted || _isReconnectPromptVisible) {
-      return;
-    }
+  Future<void> _showReconnectRecoveryPrompt(int count) async {
+    if (!mounted || _isReconnectPromptVisible) return;
     _isReconnectPromptVisible = true;
     try {
-      final shouldResume = await showConfirmDialog(
+      final resume = await showConfirmDialog(
         context,
         title: 'Connection Restored',
         message:
-            '$interruptedCount interrupted download${interruptedCount == 1 ? '' : 's'} are waiting. Resume now?',
+            '$count interrupted download${count == 1 ? '' : 's'} are waiting. Resume now?',
         confirmLabel: 'Resume All',
         cancelLabel: 'Keep Paused',
       );
-
-      if (!mounted || shouldResume != true) {
-        return;
+      if (mounted && resume == true) {
+        await _controller.downloadManager.resumeInterruptedDownloads();
       }
-      await _resumeInterruptedDownloads();
     } finally {
       _isReconnectPromptVisible = false;
     }
   }
 
-  Future<void> _clearAllDownloads() async {
-    final confirmed = await showClearDownloadsDialog(context);
-    if (confirmed == true) {
-      await _controller.clearAllDownloads();
-    }
+  Future<void> _confirmAndRun(
+    String title,
+    String message,
+    String confirmLabel,
+    Future<void> Function() action, {
+    String cancelLabel = 'Cancel',
+  }) async {
+    final confirmed = await showConfirmDialog(
+      context,
+      title: title,
+      message: message,
+      confirmLabel: confirmLabel,
+      cancelLabel: cancelLabel,
+      destructive: true,
+    );
+    if (confirmed == true) await action();
   }
 
   Future<void> _refreshLyrics() async {
     final messenger = ScaffoldMessenger.of(context);
     if (!_connectionService.isConnected) {
-      messenger.showSnackBar(const SnackBar(
-          content: Text('Connect to your server to refresh lyrics.')));
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Connect to your server to refresh lyrics.')),
+      );
       return;
     }
     setState(() => _isRefreshingLyrics = true);
-    final saved = await _controller.refreshDownloadedLyrics();
+    final saved = await _controller.downloadManager
+        .syncDownloadedLyrics(refreshAll: true);
     if (!mounted) return;
     setState(() => _isRefreshingLyrics = false);
     messenger.showSnackBar(SnackBar(
-      content: Text(saved == 0
-          ? 'No lyrics to update.'
-          : 'Updated lyrics for $saved song${saved == 1 ? '' : 's'}.'),
+      content: Text(
+        saved == 0
+            ? 'No lyrics to update.'
+            : 'Updated lyrics for $saved song${saved == 1 ? '' : 's'}.',
+      ),
     ));
   }
 
-  Future<void> _clearCache() async {
-    final confirmed = await showClearCacheDialog(context);
-    if (confirmed == true) {
-      await _controller.clearCache();
-    }
-  }
-
-  Future<void> _confirmDeleteAlbum(
-    String? albumId,
-    String albumName,
-    int songCount,
-  ) async {
-    final confirmed = await showDeleteAlbumDialog(
-      context,
-      albumName: albumName,
-      songCount: songCount,
-    );
-    if (confirmed == true) {
-      await _controller.deleteAlbumDownloads(albumId);
-    }
-  }
-
-  /// Removes one downloaded song; Undo downloads it again.
   void _removeDownload(DownloadTask task) {
-    _controller.cancelDownload(task.id);
+    _controller.downloadManager.cancelDownload(task.id);
     showUndoToast(
       context,
       'Removed "${task.title}"',
@@ -151,14 +131,9 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     );
   }
 
-  Future<void> _resumeInterruptedDownloads() async {
-    await _controller.resumeInterruptedDownloads();
-  }
-
-  /// Runs a "Download all" action and tells the user when it fails.
-  Future<void> _runDownloadAll(Future<bool> Function() action) async {
-    final succeeded = await action();
-    if (succeeded || !mounted) return;
+  Future<void> _runDownloadAll(BulkDownloadKind kind) async {
+    final ok = await _controller.downloadAll(kind);
+    if (ok || !mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text(
@@ -168,328 +143,260 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     );
   }
 
-  Future<void> _cancelInterruptedDownloads() async {
-    final confirmed = await showConfirmDialog(
-      context,
-      title: 'Cancel Remaining Downloads',
-      message:
-          'This will remove all downloads that were paused after connection loss. Already completed songs stay saved.',
-      confirmLabel: 'Cancel Remaining',
-      cancelLabel: 'Keep Paused',
-      destructive: true,
-    );
-
-    if (confirmed != true) return;
-
-    await _controller.cancelInterruptedDownloads();
-  }
-
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final dm = _controller.downloadManager;
-
     final state = _controller.state;
-    final bool hasAnythingToDelete = state.downloadedSongCount > 0 ||
-        state.completedTasks.isNotEmpty ||
+    final hasDownloadedSongs = state.counts.songs.downloaded > 0;
+    final hasAnythingToDelete = hasDownloadedSongs ||
+        state.hasCompleted ||
         state.hasAnyInProgress ||
         state.hasAnyFailed;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Downloads'),
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.bold,
-          color: isDark ? Colors.white : Colors.black,
-        ),
+        titleTextStyle: DownloadColors.text(isDark, 20, FontWeight.bold),
         centerTitle: false,
         backgroundColor: Colors.transparent,
         elevation: 0,
         actions: [
           IconButton(
             icon: const Icon(Icons.lyrics_outlined),
-            onPressed: state.downloadedSongCount > 0 && !_isRefreshingLyrics
-                ? _refreshLyrics
-                : null,
+            onPressed:
+                hasDownloadedSongs && !_isRefreshingLyrics ? _refreshLyrics : null,
             tooltip: 'Refresh lyrics',
           ),
           IconButton(
             icon: Icon(
               Icons.delete_outline,
-              color:
-                  hasAnythingToDelete ? null : Theme.of(context).disabledColor,
+              color: hasAnythingToDelete ? null : Theme.of(context).disabledColor,
             ),
-            onPressed: hasAnythingToDelete ? _clearAllDownloads : null,
+            onPressed: hasAnythingToDelete
+                ? () => unawaited(_confirmAndRun(
+                      'Clear All Downloads',
+                      'Are you sure you want to delete all downloaded songs? This action cannot be undone.',
+                      'Delete All',
+                      dm.clearAllDownloads,
+                    ))
+                : null,
             tooltip: 'Clear all downloads',
           ),
         ],
       ),
       body: ContentWidthLimiter(
-          child: FutureBuilder<void>(
-        future: _controller.initializeFuture,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
+        child: FutureBuilder<void>(
+          future: _controller.initializeFuture,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) {
+              return Center(
+                child: Text('Error initializing downloads: ${snapshot.error}'),
+              );
+            }
 
-          if (snapshot.hasError) {
-            return Center(
-              child: Text('Error initializing downloads: ${snapshot.error}'),
-            );
-          }
+            return StreamBuilder<List<DownloadTask>>(
+              stream: dm.queueStream,
+              initialData: dm.queue,
+              builder: (context, queueSnapshot) {
+                _controller.syncVisibleQueueState(queueSnapshot.data ?? []);
+                final current = _controller.state;
 
-          return StreamBuilder<List<DownloadTask>>(
-            stream: dm.queueStream,
-            initialData: dm.queue,
-            builder: (context, snapshot) {
-              final queue = snapshot.data ?? [];
-              _controller.syncVisibleQueueState(queue);
-              final state = _controller.state;
-              final bool hasActiveDownloads = dm.hasActiveOrPendingDownloads;
-
-              return CustomScrollView(
-                slivers: [
-                  SliverList(
-                    delegate: SliverChildListDelegate([
-                      DownloadsSummaryCard(
-                        isDark: isDark,
-                        summary: _controller.overallProgress,
-                      ),
-                      StatisticsCard(
-                        isDark: isDark,
-                        sizeMB: dm.getTotalDownloadedSizeMB(),
-                        stats: dm.getQueueStats(),
-                        activeCount: dm.activeDownloadCount,
-                      ),
-                      DownloadModeCard(
-                        isDark: isDark,
-                        currentQuality: state.effectiveDownloadQuality,
-                        onQualityChanged: (quality) async {
-                          await _controller.setDownloadQuality(quality);
-                        },
-                      ),
-                      DownloadsRecoveryPreferencesCard(
-                        isDark: isDark,
-                        autoResumeOnLaunch: state.autoResumeInterruptedOnLaunch,
-                        onChanged: (enabled) {
-                          unawaited(
-                            _controller
-                                .setAutoResumeInterruptedOnLaunch(enabled),
-                          );
-                        },
-                      ),
-                      CoolerDownloadsCard(
-                        isDark: isDark,
-                        coolerDownloads: state.coolerDownloads,
-                        onChanged: (enabled) {
-                          unawaited(_controller.setCoolerDownloads(enabled));
-                        },
-                      ),
-                      if (state.interruptedDownloadCount > 0)
-                        DownloadsInterruptionRecoveryCard(
-                          isDark: isDark,
-                          interruptedDownloadCount:
-                              state.interruptedDownloadCount,
-                          onResumeAll: () =>
-                              unawaited(_resumeInterruptedDownloads()),
-                          onCancelAll: () =>
-                              unawaited(_cancelInterruptedDownloads()),
+                return CustomScrollView(
+                  slivers: [
+                    SliverList(
+                      delegate: SliverChildListDelegate([
+                        buildDownloadsSummaryCard(isDark, _controller.overallProgress),
+                        buildStatisticsCard(
+                          isDark,
+                          sizeMB: dm.getTotalDownloadedSizeMB(),
+                          stats: dm.getQueueStats(),
+                          activeCount: dm.activeDownloadCount,
                         ),
-                      DownloadAllCard(
-                        isDark: isDark,
-                        downloadedSongCount: state.downloadedSongCount,
-                        totalSongCount: state.totalSongCount,
-                        downloadedAlbumCount: state.downloadedAlbumCount,
-                        totalAlbumCount: state.totalAlbumCount,
-                        downloadedPlaylistSongCount:
-                            state.downloadedPlaylistSongCount,
-                        totalPlaylistSongCount: state.totalPlaylistSongCount,
-                        isLoadingCounts: state.isLoadingCounts,
-                        isDownloadingAllSongs: state.isDownloadingAllSongs,
-                        isDownloadingAllAlbums: state.isDownloadingAllAlbums,
-                        isDownloadingAllPlaylists:
-                            state.isDownloadingAllPlaylists,
-                        isDisabled: hasActiveDownloads,
-                        onDownloadAllSongs: () => unawaited(
-                            _runDownloadAll(_controller.downloadAllSongs)),
-                        onDownloadAllAlbums: () => unawaited(
-                            _runDownloadAll(_controller.downloadAllAlbums)),
-                        onDownloadAllPlaylists: () => unawaited(
-                            _runDownloadAll(_controller.downloadAllPlaylists)),
-                      ),
-                      CacheSectionCard(
-                        isDark: isDark,
-                        cacheSizeMB: state.cacheSizeMB,
-                        cachedSongCount: state.cachedSongCount,
-                        cacheLimitMB: state.cacheLimitMB,
-                        onLimitChanged: (value) {
-                          _controller.setCacheLimitDuringDrag(value.round());
-                        },
-                        onLimitChangeEnd: (value) {
-                          unawaited(
-                              _controller.commitCacheLimit(value.round()));
-                        },
-                        onClearCache: () => unawaited(_clearCache()),
-                      ),
-                      const SizedBox(height: 8),
-                    ]),
-                  ),
-                  if (state.hasAnyInProgress)
-                    SliverToBoxAdapter(
-                      child: SettingsHeader('In progress'),
+                        DownloadModeCard(
+                          isDark: isDark,
+                          currentQuality: current.effectiveDownloadQuality,
+                          onQualityChanged: (q) =>
+                              unawaited(_controller.setDownloadQuality(q)),
+                        ),
+                        downloadToggleTile(
+                          icon: Icons.autorenew_rounded,
+                          title: 'Auto-Resume On Launch',
+                          subtitle: current.autoResumeInterruptedOnLaunch
+                              ? 'Interrupted downloads resume automatically when the app reopens.'
+                              : 'Show a prompt to continue or keep paused when reopening the app.',
+                          value: current.autoResumeInterruptedOnLaunch,
+                          isDark: isDark,
+                          onChanged: (v) => unawaited(
+                            _controller.setAutoResumeInterruptedOnLaunch(v),
+                          ),
+                        ),
+                        downloadToggleTile(
+                          icon: Icons.ac_unit_rounded,
+                          title: 'Cooler Downloads',
+                          subtitle: current.coolerDownloads
+                              ? 'Downloads are paced to reduce heat and battery drain. Large downloads take longer.'
+                              : 'Pace bulk downloads to keep the phone cooler, at the cost of speed.',
+                          value: current.coolerDownloads,
+                          isDark: isDark,
+                          onChanged: (v) =>
+                              unawaited(_controller.setCoolerDownloads(v)),
+                        ),
+                        if (current.interruptedDownloadCount > 0)
+                          buildInterruptionRecoveryCard(
+                            isDark,
+                            interruptedCount: current.interruptedDownloadCount,
+                            onResumeAll: () =>
+                                unawaited(dm.resumeInterruptedDownloads()),
+                            onCancelAll: () => unawaited(_confirmAndRun(
+                              'Cancel Remaining Downloads',
+                              'This will remove all downloads that were paused after connection loss. Already completed songs stay saved.',
+                              'Cancel Remaining',
+                              dm.cancelInterruptedDownloads,
+                              cancelLabel: 'Keep Paused',
+                            )),
+                          ),
+                        DownloadAllCard(
+                          isDark: isDark,
+                          counts: current.counts,
+                          activeBulkDownloads: current.activeBulkDownloads,
+                          isDisabled: dm.hasActiveOrPendingDownloads,
+                          onDownload: (k) => unawaited(_runDownloadAll(k)),
+                        ),
+                        buildCacheSectionCard(
+                          context,
+                          isDark,
+                          cache: current.cache,
+                          onLimitChanged: (v) =>
+                              _controller.setCacheLimitDuringDrag(v.round()),
+                          onLimitChangeEnd: (v) =>
+                              unawaited(_controller.commitCacheLimit(v.round())),
+                          onClearCache: () => unawaited(_confirmAndRun(
+                            'Clear Song Cache',
+                            'This will remove cached songs used for streaming. Artwork and explicitly downloaded songs will not be affected.',
+                            'Clear',
+                            _controller.clearCache,
+                          )),
+                        ),
+                        const SizedBox(height: 8),
+                      ]),
                     ),
-                  if (state.hasAnyInProgress)
-                    SliverList.builder(
-                      itemCount: state.inProgressAlbums.length,
-                      itemBuilder: (context, index) {
-                        final album = state.inProgressAlbums[index];
-                        return InProgressAlbumCard(
+                    if (current.hasAnyInProgress)
+                      ..._buildAlbumSection(
+                        'In progress',
+                        current.inProgressAlbums,
+                        (album, isLast, isExpanded) => InProgressAlbumCard(
                           key: ValueKey('in_progress_${album.key}'),
                           album: album,
+                          controller: _controller,
                           isDark: isDark,
-                          isLast: index == state.inProgressAlbums.length - 1,
-                          isExpanded: state.expandedAlbums.contains(album.key),
-                          onToggleExpand: () =>
-                              _controller.toggleAlbumExpanded(album.key),
-                          albumProgress:
-                              _controller.albumProgressFor(album.key),
-                          taskProgressBuilder: _controller.taskProgressFor,
-                          onPause: _controller.pauseDownload,
-                          onResume: _controller.resumeDownload,
-                          onCancel: _controller.cancelDownload,
-                        );
-                      },
-                    ),
-                  if (state.completedTasks.isNotEmpty)
-                    SliverToBoxAdapter(
-                      child: SettingsHeader('Downloaded'),
-                    ),
-                  if (state.completedTasks.isNotEmpty)
-                    ..._buildDownloadedSlivers(state, isDark),
-                  if (state.hasAnyFailed)
-                    SliverToBoxAdapter(
-                      child: SettingsHeader('Failed'),
-                    ),
-                  if (state.hasAnyFailed)
-                    SliverList.builder(
-                      itemCount: state.failedAlbums.length,
-                      itemBuilder: (context, index) {
-                        final album = state.failedAlbums[index];
-                        return FailedAlbumCard(
+                          isLast: isLast,
+                          isExpanded: isExpanded,
+                        ),
+                      ),
+                    if (current.hasCompleted) ...[
+                      const SliverToBoxAdapter(child: SettingsHeader('Downloaded')),
+                      ..._buildDownloadedSlivers(current, isDark),
+                    ],
+                    if (current.hasAnyFailed)
+                      ..._buildAlbumSection(
+                        'Failed',
+                        current.failedAlbums,
+                        (album, isLast, isExpanded) => FailedAlbumCard(
                           key: ValueKey('failed_${album.key}'),
                           album: album,
+                          controller: _controller,
                           isDark: isDark,
-                          isLast: index == state.failedAlbums.length - 1,
-                          isExpanded: state.expandedAlbums.contains(album.key),
-                          onToggleExpand: () =>
-                              _controller.toggleAlbumExpanded(album.key),
-                          onRetryAll: () =>
-                              _controller.retryAlbum(album.albumId),
-                          onRetrySong: _controller.retryDownload,
-                          onDismissSong: _controller.cancelDownload,
-                        );
-                      },
+                          isLast: isLast,
+                          isExpanded: isExpanded,
+                        ),
+                      ),
+                    SliverToBoxAdapter(
+                      child: SizedBox(
+                        height: getMiniPlayerScrollBottomPadding(context) + 16,
+                      ),
                     ),
-                  SliverToBoxAdapter(
-                    child: SizedBox(
-                      height: getMiniPlayerScrollBottomPadding(context) + 16,
-                    ),
-                  ),
-                ],
-              );
-            },
-          );
-        },
-      )),
-    );
-  }
-
-  List<Widget> _buildDownloadedSlivers(DownloadsState state, bool isDark) {
-    final slivers = <Widget>[];
-    for (var index = 0;
-        index < state.sortedCompletedAlbumKeys.length;
-        index++) {
-      final albumId = state.sortedCompletedAlbumKeys[index];
-      final songs = state.groupedCompletedTasks[albumId]!;
-      final isLast = index == state.sortedCompletedAlbumKeys.length - 1;
-
-      if (albumId == null) {
-        final isExpanded =
-            state.expandedAlbums.contains(SinglesCard.singlesKey);
-        slivers.add(
-          SliverToBoxAdapter(
-            child: SinglesCard(
-              songs: songs,
-              isDark: isDark,
-              isLast: isExpanded ? true : isLast,
-              isExpanded: isExpanded,
-              onToggleExpand: () =>
-                  _controller.toggleAlbumExpanded(SinglesCard.singlesKey),
-              onDeleteSingles: () =>
-                  _confirmDeleteAlbum(null, 'Singles', songs.length),
-            ),
-          ),
-        );
-
-        if (isExpanded) {
-          slivers.add(
-            SliverList.builder(
-              itemCount: songs.length,
-              itemBuilder: (context, songIndex) {
-                final song = songs[songIndex];
-                return Container(
-                  color: isDark
-                      ? Colors.black.withValues(alpha: 0.3)
-                      : Colors.grey[50],
-                  child: AlbumSongItem(
-                    task: song,
-                    isDark: isDark,
-                    isLast: songIndex == songs.length - 1,
-                    onRemove: () => _removeDownload(song),
-                  ),
+                  ],
                 );
               },
-            ),
-          );
-          if (!isLast) {
-            slivers.add(_buildDownloadedDivider(isDark));
-          }
-        }
-        continue;
-      }
-
-      slivers.add(
-        SliverToBoxAdapter(
-          child: AlbumCard(
-            albumId: albumId,
-            songs: songs,
-            isDark: isDark,
-            isLast: isLast,
-            isExpanded: state.expandedAlbums.contains(albumId),
-            onToggleExpand: () => _controller.toggleAlbumExpanded(albumId),
-            onDeleteAlbum: () {
-              final name = songs.first.albumName ?? 'Unknown Album';
-              _confirmDeleteAlbum(albumId, name, songs.length);
-            },
-            onRemoveSong: _removeDownload,
-          ),
-        ),
-      );
-    }
-    return slivers;
-  }
-
-  Widget _buildDownloadedDivider(bool isDark) {
-    return SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Divider(
-          height: 1,
-          thickness: 0.5,
-          color: isDark ? const Color(0xFF1A1A1A) : const Color(0xFFEEEEEE),
+            );
+          },
         ),
       ),
     );
+  }
+
+  List<Widget> _buildAlbumSection(
+    String title,
+    List<AlbumGroup> albums,
+    Widget Function(AlbumGroup album, bool isLast, bool isExpanded) buildCard,
+  ) =>
+      [
+        SliverToBoxAdapter(child: SettingsHeader(title)),
+        SliverList.builder(
+          itemCount: albums.length,
+          itemBuilder: (context, i) => buildCard(
+            albums[i],
+            i == albums.length - 1,
+            _controller.state.expandedAlbums.contains(albums[i].key),
+          ),
+        ),
+      ];
+
+  List<Widget> _buildDownloadedSlivers(DownloadsState state, bool isDark) {
+    final slivers = <Widget>[];
+    final groups = state.completedGroups;
+    for (final (i, (:albumId, :songs)) in groups.indexed) {
+      final isLast = i == groups.length - 1;
+      final isSingles = albumId == null;
+      final expandKey = albumId ?? DownloadedAlbumCard.singlesKey;
+      final isExpanded = state.expandedAlbums.contains(expandKey);
+      final name =
+          isSingles ? 'Singles' : (songs.first.albumName ?? 'Unknown Album');
+
+      slivers.add(
+        SliverToBoxAdapter(
+          child: DownloadedAlbumCard(
+            albumId: albumId,
+            songs: songs,
+            isDark: isDark,
+            isLast: isSingles && isExpanded ? true : isLast,
+            isExpanded: isExpanded,
+            onToggleExpand: () => _controller.toggleAlbumExpanded(expandKey),
+            onDelete: () => unawaited(_confirmAndRun(
+              'Delete $name',
+              'Are you sure you want to delete ${songs.length} downloaded song${songs.length != 1 ? 's' : ''} from "$name"? This action cannot be undone.',
+              'Delete',
+              () => _controller.downloadManager.deleteAlbumDownloads(albumId),
+            )),
+            onRemoveSong: isSingles ? null : _removeDownload,
+          ),
+        ),
+      );
+
+      if (isSingles && isExpanded) {
+        slivers.add(
+          SliverList.builder(
+            itemCount: songs.length,
+            itemBuilder: (context, songIndex) => Container(
+              color: DownloadColors.expandedBg(isDark),
+              child: AlbumSongItem(
+                task: songs[songIndex],
+                isDark: isDark,
+                isLast: songIndex == songs.length - 1,
+                onRemove: () => _removeDownload(songs[songIndex]),
+              ),
+            ),
+          ),
+        );
+        if (!isLast) {
+          slivers.add(SliverToBoxAdapter(child: downloadDivider(isDark)));
+        }
+      }
+    }
+    return slivers;
   }
 }

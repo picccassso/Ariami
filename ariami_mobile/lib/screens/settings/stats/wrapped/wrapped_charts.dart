@@ -2,15 +2,12 @@ import 'dart:math' as math;
 
 import 'package:ariami_core/models/wrapped_models.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'wrapped_palettes.dart';
 
 class WrappedGenreDnaBar extends StatelessWidget {
-  const WrappedGenreDnaBar({
-    super.key,
-    required this.families,
-    this.height = 16,
-  });
+  const WrappedGenreDnaBar({super.key, required this.families, this.height = 16});
 
   final List<WrappedGenreFamily> families;
   final double height;
@@ -32,9 +29,7 @@ class WrappedGenreDnaBar extends StatelessWidget {
               if (i > 0) const SizedBox(width: 2),
               Expanded(
                 flex: math.max(1, ((top[i].share / denom) * 1000).round()),
-                child: Container(
-                  color: WrappedPalettes.genreColor(top[i].name),
-                ),
+                child: Container(color: WrappedPalettes.genreColor(top[i].name)),
               ),
             ],
           ],
@@ -43,6 +38,59 @@ class WrappedGenreDnaBar extends StatelessWidget {
     );
   }
 }
+
+Widget wrappedBarItem({
+  required double heightFactor,
+  required Color barColor,
+  required String bottomLabel,
+  required Color bottomLabelColor,
+  String? topLabel,
+  Color? topLabelColor,
+  Color? borderColor,
+  double radius = 4,
+  double hPad = 3,
+  double labelSize = 11,
+  double bottomGap = 5,
+  VoidCallback? onTap,
+}) =>
+    Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: hPad),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              if (topLabel != null) ...[
+                Text(topLabel, style: WrappedType.heading(10.5, color: topLabelColor)),
+                const SizedBox(height: 4),
+              ],
+              Expanded(
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: FractionallySizedBox(
+                    heightFactor: heightFactor,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      decoration: BoxDecoration(
+                        color: barColor,
+                        borderRadius: BorderRadius.circular(radius),
+                        border: borderColor != null ? Border.all(color: borderColor, width: 1.5) : null,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              SizedBox(height: bottomGap),
+              Text(bottomLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.clip,
+                  style: WrappedType.heading(labelSize, color: bottomLabelColor)),
+            ],
+          ),
+        ),
+      ),
+    );
 
 class WrappedSeasonsRibbon extends StatelessWidget {
   const WrappedSeasonsRibbon({
@@ -56,8 +104,7 @@ class WrappedSeasonsRibbon extends StatelessWidget {
   });
 
   final List<WrappedSeasonBucket> buckets;
-  final Color ink;
-  final Color mutedInk;
+  final Color ink, mutedInk;
   final double height;
   final String? selectedKey;
   final ValueChanged<WrappedSeasonBucket>? onSelect;
@@ -72,62 +119,20 @@ class WrappedSeasonsRibbon extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          for (final bucket in buckets)
-            Expanded(
-              child: GestureDetector(
-                onTap: onSelect == null || bucket.plays == 0
-                    ? null
-                    : () => onSelect!(bucket),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.bottomCenter,
-                          child: FractionallySizedBox(
-                            heightFactor: bucket.listenedMs <= 0
-                                ? 0.06
-                                : (bucket.listenedMs / maxMs).clamp(0.14, 1.0),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 220),
-                              decoration: BoxDecoration(
-                                color: bucket.plays == 0
-                                    ? mutedInk.withValues(alpha: 0.18)
-                                    : WrappedPalettes.genreColor(
-                                        bucket.topFamily,
-                                      ).withValues(
-                                        alpha: selectedKey == null ||
-                                                selectedKey == bucket.key
-                                            ? 1.0
-                                            : 0.45,
-                                      ),
-                                borderRadius: BorderRadius.circular(3),
-                                border: selectedKey == bucket.key
-                                    ? Border.all(color: ink, width: 1.5)
-                                    : null,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        bucket.label.length > 3
-                            ? bucket.label.substring(bucket.label.length - 2)
-                            : bucket.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.clip,
-                        style: WrappedType.heading(
-                          10,
-                          color: selectedKey == bucket.key ? ink : mutedInk,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+          for (final b in buckets)
+            wrappedBarItem(
+              heightFactor: b.listenedMs <= 0 ? 0.06 : (b.listenedMs / maxMs).clamp(0.14, 1.0),
+              barColor: b.plays == 0
+                  ? mutedInk.withValues(alpha: 0.18)
+                  : WrappedPalettes.genreColor(b.topFamily).withValues(
+                      alpha: selectedKey == null || selectedKey == b.key ? 1.0 : 0.45),
+              borderColor: selectedKey == b.key ? ink : null,
+              radius: 3,
+              hPad: 2,
+              labelSize: 10,
+              bottomLabel: b.label.length > 3 ? b.label.substring(b.label.length - 2) : b.label,
+              bottomLabelColor: selectedKey == b.key ? ink : mutedInk,
+              onTap: onSelect == null || b.plays == 0 ? null : () => onSelect!(b),
             ),
         ],
       ),
@@ -145,41 +150,33 @@ class WrappedCircadianClock extends StatelessWidget {
   });
 
   final WrappedCircadian circadian;
-  final Color ink;
-  final Color mutedInk;
+  final Color ink, mutedInk;
   final double size;
 
   @override
-  Widget build(BuildContext context) {
-    final familyByDaypart = {
-      for (final w in circadian.windows) w.id: w.topFamily,
-    };
-    return SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(
-        painter: _CircadianClockPainter(
-          hourlyMs: circadian.hourlyMs,
-          peakHour: circadian.peakHour,
-          familyByDaypart: familyByDaypart,
-          ink: ink,
-          mutedInk: mutedInk,
-        ),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('PEAK', style: WrappedType.kicker(mutedInk)),
-              Text(
-                formatWrappedHour(circadian.peakHour),
-                style: WrappedType.poster(size * 0.17, color: ink),
-              ),
-            ],
+  Widget build(BuildContext context) => SizedBox(
+        width: size,
+        height: size,
+        child: CustomPaint(
+          painter: _CircadianClockPainter(
+            hourlyMs: circadian.hourlyMs,
+            peakHour: circadian.peakHour,
+            familyByDaypart: {for (final w in circadian.windows) w.id: w.topFamily},
+            ink: ink,
+            mutedInk: mutedInk,
+          ),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('PEAK', style: WrappedType.kicker(mutedInk)),
+                Text(formatWrappedHour(circadian.peakHour),
+                    style: WrappedType.poster(size * 0.17, color: ink)),
+              ],
+            ),
           ),
         ),
-      ),
-    );
-  }
+      );
 }
 
 class _CircadianClockPainter extends CustomPainter {
@@ -194,8 +191,7 @@ class _CircadianClockPainter extends CustomPainter {
   final List<int> hourlyMs;
   final int peakHour;
   final Map<String, String?> familyByDaypart;
-  final Color ink;
-  final Color mutedInk;
+  final Color ink, mutedInk;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -203,17 +199,16 @@ class _CircadianClockPainter extends CustomPainter {
     final outerR = size.shortestSide / 2 - 14;
     final innerR = outerR * 0.48;
     final maxMs = hourlyMs.fold<int>(1, math.max);
-
     final ringPaint = Paint()
       ..color = mutedInk.withValues(alpha: 0.18)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1;
-    canvas.drawCircle(center, innerR, ringPaint);
-    canvas.drawCircle(center, outerR, ringPaint);
+    canvas
+      ..drawCircle(center, innerR, ringPaint)
+      ..drawCircle(center, outerR, ringPaint);
 
     for (var h = 0; h < 24; h++) {
       final ms = h < hourlyMs.length ? hourlyMs[h] : 0;
-      final frac = (ms / maxMs).clamp(0.08, 1.0);
       final angle = -math.pi / 2 + (h / 24) * math.pi * 2;
       final daypart = switch (h) {
         >= 5 && <= 11 => 'morning',
@@ -222,41 +217,24 @@ class _CircadianClockPainter extends CustomPainter {
         _ => 'late_night',
       };
       final color = WrappedPalettes.genreColor(familyByDaypart[daypart]);
-      final barLen = innerR + (outerR - innerR) * frac;
-      final paint = Paint()
-        ..color = h == peakHour ? ink : color.withValues(alpha: ms > 0 ? 0.9 : 0.2)
-        ..strokeCap = StrokeCap.round
-        ..strokeWidth = h == peakHour ? 5.0 : 3.6;
+      final barLen = innerR + (outerR - innerR) * (ms / maxMs).clamp(0.08, 1.0);
       canvas.drawLine(
-        Offset(
-          center.dx + math.cos(angle) * (innerR + 3),
-          center.dy + math.sin(angle) * (innerR + 3),
-        ),
-        Offset(
-          center.dx + math.cos(angle) * barLen,
-          center.dy + math.sin(angle) * barLen,
-        ),
-        paint,
+        center + Offset.fromDirection(angle, innerR + 3),
+        center + Offset.fromDirection(angle, barLen),
+        Paint()
+          ..color = h == peakHour ? ink : color.withValues(alpha: ms > 0 ? 0.9 : 0.2)
+          ..strokeCap = StrokeCap.round
+          ..strokeWidth = h == peakHour ? 5.0 : 3.6,
       );
     }
 
-    const labels = [(0, '12A'), (6, '6A'), (12, '12P'), (18, '6P')];
-    for (final (hour, text) in labels) {
+    for (final (hour, text) in const [(0, '12A'), (6, '6A'), (12, '12P'), (18, '6P')]) {
       final angle = -math.pi / 2 + (hour / 24) * math.pi * 2;
       final tp = TextPainter(
-        text: TextSpan(
-          text: text,
-          style: WrappedType.heading(9.5, color: mutedInk),
-        ),
+        text: TextSpan(text: text, style: WrappedType.heading(9.5, color: mutedInk)),
         textDirection: TextDirection.ltr,
       )..layout();
-      tp.paint(
-        canvas,
-        Offset(
-          center.dx + math.cos(angle) * (outerR + 8) - tp.width / 2,
-          center.dy + math.sin(angle) * (outerR + 8) - tp.height / 2,
-        ),
-      );
+      tp.paint(canvas, center + Offset.fromDirection(angle, outerR + 8) - Offset(tp.width / 2, tp.height / 2));
     }
   }
 
@@ -273,13 +251,15 @@ class WrappedDecadeBars extends StatelessWidget {
     required this.ink,
     required this.mutedInk,
     this.height = 118,
+    this.selectedIndex,
+    this.onSelect,
   });
 
   final List<WrappedDecadeBucket> decades;
-  final Color accent;
-  final Color ink;
-  final Color mutedInk;
+  final Color accent, ink, mutedInk;
   final double height;
+  final int? selectedIndex;
+  final ValueChanged<int>? onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -291,42 +271,23 @@ class WrappedDecadeBars extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          for (final d in decades)
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    Text(
-                      '${(d.share * 100).round()}%',
-                      style: WrappedType.heading(10.5, color: ink),
-                    ),
-                    const SizedBox(height: 4),
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.bottomCenter,
-                        child: FractionallySizedBox(
-                          heightFactor: (d.share / maxShare).clamp(0.14, 1.0),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: d.share == maxShare
-                                  ? accent
-                                  : ink.withValues(alpha: 0.35),
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      d.label,
-                      style: WrappedType.heading(11, color: mutedInk),
-                    ),
-                  ],
-                ),
-              ),
+          for (var i = 0; i < decades.length; i++)
+            wrappedBarItem(
+              heightFactor: (decades[i].share / maxShare).clamp(0.14, 1.0),
+              topLabel: '${(decades[i].share * 100).round()}%',
+              topLabelColor: selectedIndex == i ? accent : ink,
+              barColor: (selectedIndex != null ? selectedIndex == i : decades[i].share == maxShare)
+                  ? accent
+                  : ink.withValues(alpha: selectedIndex != null ? 0.32 : 0.35),
+              bottomLabel: decades[i].label,
+              bottomLabelColor: selectedIndex == i ? ink : mutedInk,
+              labelSize: selectedIndex != null ? 11.5 : 11,
+              onTap: onSelect == null
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      onSelect!(i);
+                    },
             ),
         ],
       ),

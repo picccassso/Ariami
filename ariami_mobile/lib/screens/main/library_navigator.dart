@@ -6,8 +6,7 @@ import '../playlist/playlist_detail_screen.dart';
 import 'library_screen.dart';
 import 'nested_tab_navigator.dart';
 
-final GlobalKey<NavigatorState> libraryNavigatorKey =
-    GlobalKey<NavigatorState>();
+final libraryNavigatorKey = GlobalKey<NavigatorState>();
 
 class LibraryNavigator extends StatelessWidget {
   const LibraryNavigator({
@@ -29,32 +28,15 @@ class LibraryNavigator extends StatelessWidget {
       isActive: isActive,
       onCanPopChanged: onCanPopChanged,
       onGenerateRoute: (settings) {
-        Widget page;
-
-        switch (settings.name) {
-          case '/':
-            page = const LibraryScreen();
-            break;
-          case '/album':
-            final album = settings.arguments as AlbumModel;
-            page = AlbumDetailScreen(album: album);
-            break;
-          case '/playlist':
-            final playlistId = settings.arguments as String;
-            page = PlaylistDetailScreen(playlistId: playlistId);
-            break;
-          case '/artist':
-            final artistName = settings.arguments as String;
-            page = ArtistDetailScreen(artistName: artistName);
-            break;
-          default:
-            page = const LibraryScreen();
-        }
-
-        return MaterialPageRoute(
-          builder: (context) => page,
-          settings: settings,
-        );
+        final page = switch (settings.name) {
+          '/album' => AlbumDetailScreen(album: settings.arguments as AlbumModel),
+          '/playlist' =>
+            PlaylistDetailScreen(playlistId: settings.arguments as String),
+          '/artist' =>
+            ArtistDetailScreen(artistName: settings.arguments as String),
+          _ => const LibraryScreen(),
+        };
+        return MaterialPageRoute(builder: (_) => page, settings: settings);
       },
     );
   }

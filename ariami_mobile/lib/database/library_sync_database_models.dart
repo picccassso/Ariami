@@ -68,10 +68,7 @@ class LibraryAlbumGenreRow {
   final String albumId;
   final String genre;
 
-  const LibraryAlbumGenreRow({
-    required this.albumId,
-    required this.genre,
-  });
+  const LibraryAlbumGenreRow({required this.albumId, required this.genre});
 }
 
 class LibraryPlaylistRow {
@@ -105,29 +102,29 @@ class LibraryPlaylistSongRow {
 }
 
 class PlaylistMembershipBackfillIssue {
+  final String playlistId;
+  final String playlistName;
+  final int expectedSongCount;
+  final int activeSongCount;
+
   const PlaylistMembershipBackfillIssue({
     required this.playlistId,
     required this.playlistName,
     required this.expectedSongCount,
     required this.activeSongCount,
   });
-
-  final String playlistId;
-  final String playlistName;
-  final int expectedSongCount;
-  final int activeSongCount;
 }
 
 class AlbumSongCountIssue {
+  final String albumId;
+  final String albumTitle;
+  final int expectedSongCount;
+  final int activeSongCount;
+
   const AlbumSongCountIssue({
     required this.albumId,
     required this.albumTitle,
     required this.expectedSongCount,
     required this.activeSongCount,
   });
-
-  final String albumId;
-  final String albumTitle;
-  final int expectedSongCount;
-  final int activeSongCount;
 }

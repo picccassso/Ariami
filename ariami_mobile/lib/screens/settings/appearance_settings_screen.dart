@@ -1,16 +1,18 @@
-import '../../utils/responsive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
-import '../../../services/theme_service.dart';
-import '../../../services/playback_manager.dart';
-import '../../../services/color_extraction_service.dart';
-import '../../../services/api/connection_service.dart';
-import '../../../widgets/common/mini_player_aware_bottom_sheet.dart';
-import '../../../widgets/common/cached_artwork.dart';
-import '../../../widgets/settings/settings_section.dart';
-import '../../../widgets/settings/settings_tile.dart';
-import 'song_selection_screen.dart';
+
+import '../../services/color_extraction_service.dart';
+import '../../services/playback_manager.dart';
+import '../../services/theme_service.dart';
+import '../../utils/artwork_url.dart';
 import '../../utils/constants.dart';
+import '../../utils/responsive.dart';
+import '../../widgets/common/cached_artwork.dart';
+import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
+import '../../widgets/settings/settings_section.dart';
+import '../../widgets/settings/settings_tile.dart';
+import 'settings_ui_helpers.dart';
+import 'song_selection_screen.dart';
 
 class AppearanceSettingsScreen extends StatefulWidget {
   const AppearanceSettingsScreen({super.key});
@@ -21,107 +23,24 @@ class AppearanceSettingsScreen extends StatefulWidget {
 }
 
 class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
-  final ThemeService _themeService = ThemeService();
-  final PlaybackManager _playbackManager = PlaybackManager();
-
-  final List<Color> _presetColors = [
-    const Color(0xFFFFFFFF), // White
-    const Color(0xFFE53935), // Red
-    const Color(0xFF43A047), // Green
-    const Color(0xFF1E88E5), // Blue
-    const Color(0xFF8E24AA), // Purple
-    const Color(0xFFFDD835), // Yellow
-    const Color(0xFFF4511E), // Orange
-    const Color(0xFF00ACC1), // Cyan
+  static const _presetColors = [
+    Color(0xFFFFFFFF), Color(0xFFE53935), Color(0xFF43A047), Color(0xFF1E88E5),
+    Color(0xFF8E24AA), Color(0xFFFDD835), Color(0xFFF4511E), Color(0xFF00ACC1),
   ];
 
-  @override
-  void initState() {
-    super.initState();
-    _themeService.addListener(_onThemeChanged);
-  }
+  final _theme = ThemeService();
+  final _playback = PlaybackManager();
 
-  @override
-  void dispose() {
-    _themeService.removeListener(_onThemeChanged);
-    super.dispose();
-  }
-
-  void _onThemeChanged() {
-    if (mounted) {
-      setState(() {});
-    }
-  }
-
-  Widget _buildStaticSongPreview() {
-    final connectionService = ConnectionService();
-    final albumId = _themeService.staticSongAlbumId;
-    final songId = _themeService.staticSongId!;
-
-    final String cacheId;
-    final String? artworkUrl;
-    if (albumId != null) {
-      cacheId = albumId;
-      artworkUrl = connectionService.apiClient != null
-          ? '${connectionService.apiClient!.baseUrl}/artwork/$albumId'
-          : null;
-    } else {
-      cacheId = 'song_$songId';
-      artworkUrl = connectionService.apiClient != null
-          ? '${connectionService.apiClient!.baseUrl}/song-artwork/$songId'
-          : null;
-    }
-
-    return Row(
-      children: [
-        CachedArtwork(
-          albumId: cacheId,
-          artworkUrl: artworkUrl,
-          width: 56,
-          height: 56,
-          borderRadius: BorderRadius.circular(6),
-          fallbackIcon: Icons.music_note,
-          fallbackIconSize: 28,
-          sizeHint: ArtworkSizeHint.thumbnail,
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _themeService.staticSongTitle!,
-                style: Theme.of(context)
-                    .textTheme
-                    .bodyMedium
-                    ?.copyWith(fontWeight: FontWeight.w600),
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 2),
-              Text(
-                _themeService.staticSongArtist!,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .onSurface
-                          .withValues(alpha: 0.6),
-                    ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
+  Future<void> _applyStaticSong(String id, String title, String artist, String? albumId) async {
+    final color = await ColorExtractionService().getDominantColorForSong(id, albumId);
+    await _theme.setStaticSong(id, title, artist, albumId, color);
   }
 
   void _showColorPicker() {
-    Color pickerColor = _themeService.customColor;
-    final colorScheme = Theme.of(context).colorScheme;
-
+    var pickerColor = _theme.customColor;
     showAriamiSheet<void>(
       context: context,
-      backgroundColor: colorScheme.surface,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       header: const AriamiSheetSectionTitle('Pick a color'),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -131,9 +50,7 @@ class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: ColorPicker(
               pickerColor: pickerColor,
-              onColorChanged: (Color color) {
-                pickerColor = color;
-              },
+              onColorChanged: (c) => pickerColor = c,
               pickerAreaHeightPercent: 0.8,
               enableAlpha: false,
               displayThumbColor: true,
@@ -152,8 +69,8 @@ class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
                 const SizedBox(width: 8),
                 FilledButton(
                   onPressed: () {
-                    _themeService.setCustomColor(pickerColor);
-                    _themeService.setThemeSource(ThemeSource.custom);
+                    _theme.setCustomColor(pickerColor);
+                    _theme.setThemeSource(ThemeSource.custom);
                     Navigator.of(context).pop();
                   },
                   child: const Text('Save'),
@@ -166,269 +83,200 @@ class _AppearanceSettingsScreenState extends State<AppearanceSettingsScreen> {
     );
   }
 
+  Widget _themeRadio(ThemeSource value, String title, {String? subtitle, VoidCallback? onSelected}) =>
+      RadioListTile<ThemeSource>(
+        title: Text(title),
+        subtitle: subtitle != null ? Text(subtitle) : null,
+        value: value,
+        // ignore: deprecated_member_use
+        groupValue: _theme.themeSource,
+        // ignore: deprecated_member_use
+        onChanged: (selected) {
+          if (selected == null) return;
+          _theme.setThemeSource(selected);
+          onSelected?.call();
+        },
+        activeColor: Theme.of(context).colorScheme.primary,
+      );
+
+  Widget _swatch(Color color, {required Color borderColor, bool selected = false, VoidCallback? onTap}) {
+    final box = Container(
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        border: Border.all(color: borderColor, width: selected ? 3 : 1),
+      ),
+      child: selected
+          ? Icon(Icons.check, color: color.computeLuminance() > 0.5 ? Colors.black : Colors.white)
+          : null,
+    );
+    return onTap == null ? box : GestureDetector(onTap: onTap, child: box);
+  }
+
+  Widget _buildStaticSongPreview() {
+    final artwork = resolveSongArtwork(songId: _theme.staticSongId!, albumId: _theme.staticSongAlbumId);
+    final textTheme = Theme.of(context).textTheme;
+    return Row(
+      children: [
+        CachedArtwork(
+          albumId: artwork.cacheId,
+          artworkUrl: artwork.url,
+          width: 56,
+          height: 56,
+          borderRadius: BorderRadius.circular(6),
+          fallbackIcon: Icons.music_note,
+          fallbackIconSize: 28,
+          sizeHint: ArtworkSizeHint.thumbnail,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _theme.staticSongTitle!,
+                style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                _theme.staticSongArtist!,
+                style: textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final colorScheme = Theme.of(context).colorScheme;
+    final border = isDark ? Colors.white24 : Colors.black12;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Appearance'),
-      ),
+      appBar: AppBar(title: const Text('Appearance')),
       body: ContentWidthLimiter(
         child: ListenableBuilder(
-          listenable: Listenable.merge([_playbackManager, _themeService]),
-          builder: (context, _) {
-            return ListView(
-              padding: EdgeInsets.only(
-                bottom: getMiniPlayerScrollBottomPadding(context) + 16,
-              ),
-              children: [
-                SettingsSection(
-                  title: 'Theme source',
-                  tiles: [
-                    RadioListTile<ThemeSource>(
-                      title: const Text('System'),
-                      subtitle: const Text(
-                          'Neutral black/white based on device appearance'),
-                      value: ThemeSource.systemNeutral,
-                      groupValue: _themeService.themeSource,
-                      onChanged: (ThemeSource? value) {
-                        if (value != null) _themeService.setThemeSource(value);
-                      },
-                      activeColor: Theme.of(context).colorScheme.primary,
-                    ),
-                    RadioListTile<ThemeSource>(
-                      title: const Text('Light'),
-                      subtitle: const Text('Neutral white theme'),
-                      value: ThemeSource.lightNeutral,
-                      groupValue: _themeService.themeSource,
-                      onChanged: (ThemeSource? value) {
-                        if (value != null) _themeService.setThemeSource(value);
-                      },
-                      activeColor: Theme.of(context).colorScheme.primary,
-                    ),
-                    RadioListTile<ThemeSource>(
-                      title: const Text('Dark'),
-                      subtitle: const Text('Neutral black theme'),
-                      value: ThemeSource.darkNeutral,
-                      groupValue: _themeService.themeSource,
-                      onChanged: (ThemeSource? value) {
-                        if (value != null) _themeService.setThemeSource(value);
-                      },
-                      activeColor: Theme.of(context).colorScheme.primary,
-                    ),
-                    RadioListTile<ThemeSource>(
-                      title: const Text('Preset colors'),
-                      value: ThemeSource.preset,
-                      groupValue: _themeService.themeSource,
-                      onChanged: (ThemeSource? value) {
-                        if (value != null) _themeService.setThemeSource(value);
-                      },
-                      activeColor: Theme.of(context).colorScheme.primary,
-                    ),
-                    if (_themeService.themeSource == ThemeSource.preset)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16.0, vertical: 8.0),
-                        child: Wrap(
-                          spacing: 12,
-                          runSpacing: 12,
-                          children: _presetColors.map((color) {
-                            final isSelected =
-                                _themeService.presetColor.toARGB32() ==
-                                    color.toARGB32();
-                            return GestureDetector(
-                              onTap: () {
-                                _themeService.setPresetColor(color);
-                              },
-                              child: Container(
-                                width: 40,
-                                height: 40,
-                                decoration: BoxDecoration(
-                                  color: color,
-                                  borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-                                  border: Border.all(
-                                    color: isSelected
-                                        ? Theme.of(context).colorScheme.primary
-                                        : (isDark
-                                            ? Colors.white24
-                                            : Colors.black12),
-                                    width: isSelected ? 3 : 1,
-                                  ),
-                                ),
-                                child: isSelected
-                                    ? Icon(
-                                        Icons.check,
-                                        color: color.computeLuminance() > 0.5
-                                            ? Colors.black
-                                            : Colors.white,
-                                      )
-                                    : null,
-                              ),
-                            );
-                          }).toList(),
-                        ),
+          listenable: Listenable.merge([_playback, _theme]),
+          builder: (context, _) => ListView(
+            padding: EdgeInsets.only(bottom: getMiniPlayerScrollBottomPadding(context) + 16),
+            children: [
+              SettingsSection(
+                title: 'Theme source',
+                tiles: [
+                  _themeRadio(ThemeSource.systemNeutral, 'System',
+                      subtitle: 'Neutral black/white based on device appearance'),
+                  _themeRadio(ThemeSource.lightNeutral, 'Light', subtitle: 'Neutral white theme'),
+                  _themeRadio(ThemeSource.darkNeutral, 'Dark', subtitle: 'Neutral black theme'),
+                  _themeRadio(ThemeSource.preset, 'Preset colors'),
+                  if (_theme.themeSource == ThemeSource.preset)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      child: Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        children: [
+                          for (final c in _presetColors)
+                            _swatch(
+                              c,
+                              selected: _theme.presetColor.toARGB32() == c.toARGB32(),
+                              borderColor: _theme.presetColor.toARGB32() == c.toARGB32()
+                                  ? colorScheme.primary
+                                  : border,
+                              onTap: () => _theme.setPresetColor(c),
+                            ),
+                        ],
                       ),
-                    RadioListTile<ThemeSource>(
-                      title: const Text('Custom color'),
-                      value: ThemeSource.custom,
-                      groupValue: _themeService.themeSource,
-                      onChanged: (ThemeSource? value) {
-                        if (value != null) {
-                          _themeService.setThemeSource(value);
-                          if (_themeService.customColor ==
-                              const Color(0xFFFFFFFF)) {
-                            _showColorPicker();
-                          }
-                        }
-                      },
-                      activeColor: Theme.of(context).colorScheme.primary,
                     ),
-                    if (_themeService.themeSource == ThemeSource.custom)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16.0, vertical: 8.0),
+                  _themeRadio(
+                    ThemeSource.custom,
+                    'Custom color',
+                    onSelected: () {
+                      if (_theme.customColor == const Color(0xFFFFFFFF)) _showColorPicker();
+                    },
+                  ),
+                  if (_theme.themeSource == ThemeSource.custom)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      child: Row(
+                        children: [
+                          _swatch(_theme.customColor, borderColor: border),
+                          const SizedBox(width: 16),
+                          ElevatedButton(onPressed: _showColorPicker, child: const Text('Pick color')),
+                        ],
+                      ),
+                    ),
+                  _themeRadio(ThemeSource.dynamicCoverArt, 'Dynamic cover art',
+                      subtitle: 'Theme changes based on the currently playing song'),
+                  _themeRadio(ThemeSource.staticCoverArt, 'Static cover art',
+                      subtitle: 'Use the cover art of a specific song'),
+                  if (_theme.themeSource == ThemeSource.staticCoverArt)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
                         child: Row(
                           children: [
-                            Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: _themeService.customColor,
-                                borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-                                border: Border.all(
-                                  color:
-                                      isDark ? Colors.white24 : Colors.black12,
-                                  width: 1,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 16),
                             ElevatedButton(
-                              onPressed: _showColorPicker,
-                              child: const Text('Pick color'),
+                              onPressed: _playback.currentSong == null
+                                  ? null
+                                  : () {
+                                      final s = _playback.currentSong!;
+                                      _applyStaticSong(s.id, s.title, s.artist, s.albumId);
+                                    },
+                              child: const Text('Use current song'),
+                            ),
+                            const SizedBox(width: 12),
+                            ElevatedButton(
+                              onPressed: () async {
+                                final s = await Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => const SongSelectionScreen()),
+                                );
+                                if (s != null && mounted) {
+                                  await _applyStaticSong(s.id, s.title, s.artist, s.albumId);
+                                }
+                              },
+                              child: const Text('Use different song'),
                             ),
                           ],
                         ),
                       ),
-                    RadioListTile<ThemeSource>(
-                      title: const Text('Dynamic cover art'),
-                      subtitle: const Text(
-                          'Theme changes based on the currently playing song'),
-                      value: ThemeSource.dynamicCoverArt,
-                      groupValue: _themeService.themeSource,
-                      onChanged: (ThemeSource? value) {
-                        if (value != null) _themeService.setThemeSource(value);
-                      },
-                      activeColor: Theme.of(context).colorScheme.primary,
                     ),
-                    RadioListTile<ThemeSource>(
-                      title: const Text('Static cover art'),
-                      subtitle:
-                          const Text('Use the cover art of a specific song'),
-                      value: ThemeSource.staticCoverArt,
-                      groupValue: _themeService.themeSource,
-                      onChanged: (ThemeSource? value) {
-                        if (value != null) {
-                          _themeService.setThemeSource(value);
-                          if (_playbackManager.currentSong != null) {
-                          }
-                        }
-                      },
-                      activeColor: Theme.of(context).colorScheme.primary,
+                  if (_theme.staticSongTitle != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      child: _buildStaticSongPreview(),
                     ),
-                    if (_themeService.themeSource == ThemeSource.staticCoverArt)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 16.0, vertical: 8.0),
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: [
-                              ElevatedButton(
-                                onPressed: _playbackManager.currentSong != null
-                                    ? () async {
-                                        final song =
-                                            _playbackManager.currentSong!;
-                                        final color =
-                                            await ColorExtractionService()
-                                                .getDominantColorForSong(
-                                                    song.id, song.albumId);
-                                        await _themeService.setStaticSong(
-                                          song.id,
-                                          song.title,
-                                          song.artist,
-                                          song.albumId,
-                                          color,
-                                        );
-                                      }
-                                    : null,
-                                child: const Text('Use current song'),
-                              ),
-                              const SizedBox(width: 12),
-                              ElevatedButton(
-                                onPressed: () async {
-                                  final selectedSong = await Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (context) =>
-                                          const SongSelectionScreen(),
-                                    ),
-                                  );
-
-                                  if (selectedSong != null && mounted) {
-                                    final color = await ColorExtractionService()
-                                        .getDominantColorForSong(
-                                            selectedSong.id,
-                                            selectedSong.albumId);
-                                    await _themeService.setStaticSong(
-                                      selectedSong.id,
-                                      selectedSong.title,
-                                      selectedSong.artist,
-                                      selectedSong.albumId,
-                                      color,
-                                    );
-                                  }
-                                },
-                                child: const Text('Use different song'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    if (_themeService.staticSongTitle != null)
-                      Padding(
-                        padding: const EdgeInsets.only(
-                            left: 16.0, right: 16.0, top: 12.0),
-                        child: _buildStaticSongPreview(),
-                      ),
-                  ],
-                ),
-                SettingsSection(
-                  title: 'Background',
-                  tiles: [
-                    SettingsTile(
-                      icon: Icons.graphic_eq_rounded,
-                      title: 'Moving background',
-                      subtitle: 'Drifts behind the full player while music plays '
-                          'on this device, and pulses with the kick drum',
-                      onTap: () => _themeService
-                          .setMovingBackdrop(!_themeService.movingBackdrop),
-                      trailing: Switch(
-                        value: _themeService.movingBackdrop,
-                        activeThumbColor: colorScheme.onPrimary,
-                        activeTrackColor: colorScheme.primary,
-                        inactiveThumbColor: colorScheme.onSurfaceVariant,
-                        inactiveTrackColor: colorScheme.surfaceContainerHighest,
-                        onChanged: _themeService.setMovingBackdrop,
-                      ),
+                ],
+              ),
+              SettingsSection(
+                title: 'Background',
+                tiles: [
+                  SettingsTile(
+                    icon: Icons.graphic_eq_rounded,
+                    title: 'Moving background',
+                    subtitle: 'Drifts behind the full player while music plays '
+                        'on this device, and pulses with the kick drum',
+                    onTap: () => _theme.setMovingBackdrop(!_theme.movingBackdrop),
+                    trailing: settingsSwitch(
+                      colorScheme,
+                      value: _theme.movingBackdrop,
+                      onChanged: _theme.setMovingBackdrop,
                     ),
-                  ],
-                ),
-              ],
-            );
-          },
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

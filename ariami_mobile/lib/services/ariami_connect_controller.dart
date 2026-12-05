@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import 'package:ariami_core/services/connect/connect_client.dart';
-import 'package:ariami_core/services/connect/remote_playback.dart';
 import 'package:ariami_core/models/connect_models.dart';
 import 'package:ariami_core/models/websocket_models.dart';
+import 'package:ariami_core/services/connect/connect_client.dart';
+import 'package:ariami_core/services/connect/remote_playback.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/websocket_models.dart' as mobile_ws;
@@ -18,11 +18,14 @@ class AriamiConnectController extends ChangeNotifier {
   factory AriamiConnectController() => _instance;
   AriamiConnectController._internal();
 
+  static const _staleCheckInterval = Duration(seconds: 15);
+  static const _staleStateTimeout = Duration(seconds: 30);
+
   final ConnectionService _connection = ConnectionService();
   AriamiConnectClient? _client;
   PlaybackManager? _playback;
-  StreamSubscription<dynamic>? _serverSubscription;
-  StreamSubscription<bool>? _connectionStateSubscription;
+  StreamSubscription<dynamic>? _serverSub;
+  StreamSubscription<bool>? _connectionStateSub;
   Timer? _publishTimer;
   Timer? _staleStateTimer;
   String? _lastTrackId;
@@ -34,8 +37,7 @@ class AriamiConnectController extends ChangeNotifier {
   int _generation = 0;
   int _connectGeneration = 0;
 
-  List<AriamiConnectDevice> get devices =>
-      _client?.devices ?? const <AriamiConnectDevice>[];
+  List<AriamiConnectDevice> get devices => _client?.devices ?? const [];
   AriamiConnectDevice? get activeDevice => _client?.activeDevice;
   String? get activeDeviceId => _client?.activeDeviceId;
   AriamiConnectDevice? get thisDevice => _client?.thisDevice;
@@ -53,37 +55,21 @@ class AriamiConnectController extends ChangeNotifier {
       _generation++;
       playback.addListener(_onPlaybackChanged);
       playback.positionNotifier.addListener(_onPlaybackPositionTick);
-      _serverSubscription = _connection.serverInfoStream.listen((_) {
-        unawaited(_connectToCurrentEndpoint());
-      });
-      _connectionStateSubscription =
+      _serverSub = _connection.serverInfoStream
+          .listen((_) => unawaited(_connectToCurrentEndpoint()));
+      _connectionStateSub =
           _connection.connectionStateStream.listen((connected) {
         if (connected) {
-          unawaited(_onConnectionRestored());
+          unawaited(_refreshSession(notifyWhenMissing: false));
         } else {
           _syncRemoteMirror();
           notifyListeners();
         }
       });
-      _staleStateTimer = Timer.periodic(
-        _staleCheckInterval,
-        (_) => _repairStaleSocket(),
-      );
+      _staleStateTimer =
+          Timer.periodic(_staleCheckInterval, (_) => _repairStaleSocket());
     }
     await _connectToCurrentEndpoint();
-  }
-
-  Future<void> _onConnectionRestored() async {
-    final created = await _connectToCurrentEndpoint();
-    if (created) return;
-    final client = _client;
-    if (client == null) return;
-    if (_ownsAudibleSession(client)) {
-      client.probeConnection();
-    } else {
-      await client.refreshState();
-    }
-    notifyListeners();
   }
 
   Future<bool> _connectToCurrentEndpoint() async {
@@ -101,26 +87,20 @@ class AriamiConnectController extends ChangeNotifier {
         !existing.isReconnectSuppressed) {
       return false;
     }
+
     final connectGen = ++_connectGeneration;
     _client = null;
     _connectedBaseUrl = null;
     _connectedSessionToken = null;
     await existing?.dispose();
-    if (generation != _generation ||
-        connectGen != _connectGeneration ||
-        _playback == null) {
-      return false;
-    }
+    if (!_isCurrent(generation, connectGen)) return false;
+
     final deviceId = await _connection.getCurrentDeviceId();
     final deviceName = await _connection.getCurrentDeviceName();
-    if (generation != _generation ||
-        connectGen != _connectGeneration ||
-        _playback == null) {
-      return false;
-    }
+    if (!_isCurrent(generation, connectGen)) return false;
+
     if (kDebugMode) {
-      AriamiConnectClient.logger =
-          (message) => debugPrint('[Connect] $message');
+      AriamiConnectClient.logger = (msg) => debugPrint('[Connect] $msg');
     }
     final client = AriamiConnectClient(
       deviceId: deviceId,
@@ -128,29 +108,15 @@ class AriamiConnectController extends ChangeNotifier {
       clientType: 'mobile',
       snapshotProvider: () => playback.connectSnapshot,
       applySnapshot: playback.applyConnectSnapshot,
-      handleCommand: _handleCommand,
+      handleCommand: (cmd, args) async =>
+          _playback?.handleConnectCommand(cmd, args),
       pauseForTransfer: playback.pauseLocal,
       supportedCommands: PlaybackManager.connectSupportedCommands,
-      supportedFeatures: const <String>{
-        AriamiConnectFeature.preserveCastHandoff,
-      },
+      supportedFeatures: const {AriamiConnectFeature.preserveCastHandoff},
       onChanged: _onClientChanged,
       onAuthenticationRequired: () =>
           unawaited(_connection.handleSessionExpired()),
-      onServerNotification: (message) {
-        if (message.type == WsMessageType.listeningStatsUpdated) {
-          unawaited(AccountStatsService().refreshSummary());
-        } else if (message.type == WsMessageType.artistImagesChanged) {
-          unawaited(ArtistImageService().loadArtistImages());
-        }
-        _connection.forwardWebSocketMessage(
-          mobile_ws.WsMessage(
-            type: message.type,
-            data: message.data,
-            timestamp: message.timestamp,
-          ),
-        );
-      },
+      onServerNotification: _handleServerNotification,
     );
     _connectedBaseUrl = info.baseUrl;
     _connectedSessionToken = sessionToken;
@@ -159,10 +125,7 @@ class AriamiConnectController extends ChangeNotifier {
       _pendingLocalTakeover = false;
       client.requestLocalTakeover();
     }
-    await client.connect(
-      baseUrl: info.baseUrl,
-      sessionToken: sessionToken,
-    );
+    await client.connect(baseUrl: info.baseUrl, sessionToken: sessionToken);
     if (generation != _generation || connectGen != _connectGeneration) {
       await client.dispose();
       return false;
@@ -171,35 +134,48 @@ class AriamiConnectController extends ChangeNotifier {
     return true;
   }
 
+  bool _isCurrent(int generation, int connectGen) =>
+      generation == _generation &&
+      connectGen == _connectGeneration &&
+      _playback != null;
+
+  void _handleServerNotification(WsMessage message) {
+    if (message.type == WsMessageType.listeningStatsUpdated) {
+      unawaited(AccountStatsService().refreshSummary());
+    } else if (message.type == WsMessageType.artistImagesChanged) {
+      unawaited(ArtistImageService().loadArtistImages());
+    }
+    _connection.forwardWebSocketMessage(
+      mobile_ws.WsMessage(
+        type: message.type,
+        data: message.data,
+        timestamp: message.timestamp,
+      ),
+    );
+  }
+
   void _onPlaybackChanged() {
     final playback = _playback;
     final client = _client;
-    if (playback == null || (client?.isApplyingRemoteState ?? false)) {
-      return;
-    }
+    if (playback == null || (client?.isApplyingRemoteState ?? false)) return;
     _publishTimer?.cancel();
     _publishTimer = null;
-    // While mirroring another device there is no local playback worth
-    // publishing; the mirror's own notifications must not look like takeovers.
     if (playback.isConnectRemoteActive) return;
+
     final trackId = playback.localCurrentSong?.id;
     final playing = playback.localIsPlaying;
-    // Starting music locally is a takeover; a mere track change while paused
-    // (e.g. queueing into an empty queue) is not.
     final activate = playback.isLocalPlaybackAllowed &&
-        ((playing && trackId != null && trackId != _lastTrackId) ||
-            (playing &&
-                !_lastPlaying &&
-                !(client?.isThisDeviceActive ?? false)));
+        playing &&
+        ((trackId != null && trackId != _lastTrackId) ||
+            (!_lastPlaying && !(client?.isThisDeviceActive ?? false)));
     _lastTrackId = trackId;
     _lastPlaying = playing;
+
     if (!playing || trackId == null || !playback.isLocalPlaybackAllowed) {
       _pendingLocalTakeover = false;
       client?.cancelLocalTakeover();
     }
     if (activate) {
-      // Publish takeovers immediately so the hub pauses the old device and
-      // confirms this one as active before stale remote state can flash back.
       if (client == null) {
         _pendingLocalTakeover = true;
       } else {
@@ -226,22 +202,16 @@ class AriamiConnectController extends ChangeNotifier {
     });
   }
 
-  Future<void> _handleCommand(
-      String command, Map<String, dynamic> arguments) async {
-    await _playback?.handleConnectCommand(command, arguments);
-  }
-
-  /// Renames this phone across the account: the server persists the name and
-  /// pushes the updated device list to every Ariami Connect client.
   void renameThisDevice(String name) => _client?.renameThisDevice(name);
+  void transferTo(String deviceId) => _client?.transferTo(deviceId);
+  void sendCommand(String command, [Map<String, dynamic>? arguments]) =>
+      _client?.sendCommand(command, arguments);
 
   void _onClientChanged() {
     _syncRemoteMirror();
     notifyListeners();
   }
 
-  /// Feeds the playback manager a mirror of the active device's playback
-  /// whenever another device owns the session, and clears it otherwise.
   void _syncRemoteMirror() {
     final playback = _playback;
     if (playback == null) return;
@@ -280,20 +250,6 @@ class AriamiConnectController extends ChangeNotifier {
     );
   }
 
-  void transferTo(String deviceId) => _client?.transferTo(deviceId);
-  void sendCommand(String command, [Map<String, dynamic>? arguments]) =>
-      _client?.sendCommand(command, arguments);
-
-  /// How often a mirroring device checks that remote state is still arriving,
-  /// and how long a silence has to last before the socket counts as dead. The
-  /// active device republishes on every change and at least once per ping
-  /// (20s), so a playing remote that has gone quiet this long is unreachable.
-  static const _staleCheckInterval = Duration(seconds: 15);
-  static const _staleStateTimeout = Duration(seconds: 30);
-
-  /// Repairs a missing, suppressed, disconnected, or OS-suspended socket.
-  /// Android can freeze a backgrounded process's connection with no close
-  /// event, leaving the client "connected" while every state push is lost.
   void _repairStaleSocket() {
     if (!_connection.isConnected) return;
     final client = _client;
@@ -305,49 +261,39 @@ class AriamiConnectController extends ChangeNotifier {
       client.probeConnection();
       return;
     }
-    if (client.isThisDeviceActive) return;
-    // Only a playing remote guarantees a steady stream of updates to miss.
-    if (!(client.remoteSnapshot?.isPlaying ?? false)) return;
-    final receivedAt = client.remoteSnapshotAt;
-    if (receivedAt == null ||
-        DateTime.now().difference(receivedAt) < _staleStateTimeout) {
+    if (client.isThisDeviceActive ||
+        !(client.remoteSnapshot?.isPlaying ?? false)) {
       return;
     }
-    client.probeConnection();
+    final receivedAt = client.remoteSnapshotAt;
+    if (receivedAt != null &&
+        DateTime.now().difference(receivedAt) >= _staleStateTimeout) {
+      client.probeConnection();
+    }
   }
 
-  /// Reloads the authoritative Connect session after a foreground resume or
-  /// manual refresh. This also repairs sockets left half-open while the mobile
-  /// process was suspended in the background.
-  Future<void> refresh() async {
-    final created = await _connectToCurrentEndpoint();
-    if (created) return;
+  Future<void> refresh() => _refreshSession(notifyWhenMissing: true);
+
+  Future<void> _refreshSession({required bool notifyWhenMissing}) async {
+    if (await _connectToCurrentEndpoint()) return;
     final client = _client;
-    if (client != null) {
-      if (_ownsAudibleSession(client)) {
-        client.probeConnection();
-      } else {
-        await client.refreshState();
-      }
+    if (client == null) {
+      if (notifyWhenMissing) notifyListeners();
+      return;
+    }
+    if (_ownsAudibleSession(client)) {
+      client.probeConnection();
+    } else {
+      await client.refreshState();
     }
     notifyListeners();
   }
 
-  /// Whether this phone is the audible owner of the Connect session.
-  ///
-  /// [AriamiConnectClient.refreshState] repairs a suspended socket by closing
-  /// and reopening it, which the hub cannot tell apart from the owner dying:
-  /// it fails the playing session over immediately and then pauses this device
-  /// as the former owner the moment it reconnects. An owner that is still
-  /// audible therefore leaves its socket alone and lets the ping/liveness
-  /// timers reconnect if the socket really is dead.
   bool _ownsAudibleSession(AriamiConnectClient client) =>
       client.isConnected &&
       client.isThisDeviceActive &&
       (_playback?.localIsPlaying ?? false);
 
-  /// Silences this phone and leaves Connect without publishing a final paused
-  /// snapshot, allowing the hub to continue a playing session elsewhere.
   Future<void> leave() => stop(stopLocalPlayback: true);
 
   Future<void> stop({bool stopLocalPlayback = false}) async {
@@ -357,6 +303,7 @@ class AriamiConnectController extends ChangeNotifier {
     _publishTimer = null;
     _staleStateTimer?.cancel();
     _staleStateTimer = null;
+
     final playback = _playback;
     final localWasPlaying = playback != null &&
         !playback.isConnectRemoteActive &&
@@ -365,29 +312,26 @@ class AriamiConnectController extends ChangeNotifier {
     playback?.positionNotifier.removeListener(_onPlaybackPositionTick);
     playback?.setConnectRemoteMirror(null);
     _playback = null;
-    final serverSubscription = _serverSubscription;
-    _serverSubscription = null;
-    final connectionStateSubscription = _connectionStateSubscription;
-    _connectionStateSubscription = null;
+
+    final serverSub = _serverSub;
+    _serverSub = null;
+    final connectionStateSub = _connectionStateSub;
+    _connectionStateSub = null;
     final client = _client;
     _client = null;
     _connectedBaseUrl = null;
     _connectedSessionToken = null;
     _started = false;
     _pendingLocalTakeover = false;
-    final serverStop = serverSubscription?.cancel();
-    final connectionStateStop = connectionStateSubscription?.cancel();
-    Future<void>? clientStop;
-    if (stopLocalPlayback && localWasPlaying) {
-      clientStop = client == null
-          ? playback.pauseLocal()
-          : client.relinquishPlayback(playback.pauseLocal);
-    } else {
-      clientStop = client?.dispose();
-    }
-    await Future.wait(<Future<void>>[
-      if (serverStop != null) serverStop,
-      if (connectionStateStop != null) connectionStateStop,
+
+    final clientStop = stopLocalPlayback && localWasPlaying
+        ? (client == null
+            ? playback.pauseLocal()
+            : client.relinquishPlayback(playback.pauseLocal))
+        : client?.dispose();
+    await Future.wait([
+      if (serverSub != null) serverSub.cancel(),
+      if (connectionStateSub != null) connectionStateSub.cancel(),
       if (clientStop != null) clientStop,
     ]);
     notifyListeners();

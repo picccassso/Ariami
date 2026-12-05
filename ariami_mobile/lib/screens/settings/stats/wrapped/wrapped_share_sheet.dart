@@ -1,36 +1,25 @@
-import 'dart:async';
-import 'dart:io';
-import 'dart:ui' as ui;
-
 import 'package:ariami_core/models/wrapped_models.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../../../../widgets/common/mini_player_aware_bottom_sheet.dart';
+import '../widgets/share_image_exporter.dart';
 import 'wrapped_palettes.dart';
 import 'wrapped_share_cards.dart';
+import 'wrapped_ui.dart';
 
 Future<void> showWrappedShareSheet({
   required BuildContext context,
   required WrappedReport report,
   WrappedShareCardKind initialKind = WrappedShareCardKind.topPicks,
-}) {
-  return showAriamiSheet<void>(
-    context: context,
-    child: _WrappedShareSheetBody(report: report, initialKind: initialKind),
-  );
-}
+}) =>
+    showAriamiSheet<void>(
+      context: context,
+      child: _WrappedShareSheetBody(report: report, initialKind: initialKind),
+    );
 
 class _WrappedShareSheetBody extends StatefulWidget {
-  const _WrappedShareSheetBody({
-    required this.report,
-    required this.initialKind,
-  });
+  const _WrappedShareSheetBody({required this.report, required this.initialKind});
 
   final WrappedReport report;
   final WrappedShareCardKind initialKind;
@@ -40,12 +29,7 @@ class _WrappedShareSheetBody extends StatefulWidget {
 }
 
 class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
-  static const MethodChannel _filePickerChannel = MethodChannel(
-    'miguelruivo.flutter.plugins.filepicker',
-    StandardMethodCodec(),
-  );
-
-  final GlobalKey _boundaryKey = GlobalKey();
+  final _boundaryKey = GlobalKey();
   late WrappedShareCardKind _kind;
   late WrappedPalette _palette;
   bool _storyFormat = true;
@@ -53,10 +37,8 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
 
   List<WrappedShareCardKind> get _kinds => [
         WrappedShareCardKind.topPicks,
-        if (widget.report.obsessions.topArtists.isNotEmpty)
-          WrappedShareCardKind.festival,
-        if (widget.report.obsessions.topSongs.isNotEmpty)
-          WrappedShareCardKind.receipt,
+        if (widget.report.obsessions.topArtists.isNotEmpty) WrappedShareCardKind.festival,
+        if (widget.report.obsessions.topSongs.isNotEmpty) WrappedShareCardKind.receipt,
         WrappedShareCardKind.archetype,
         if (widget.report.genreDna != null) WrappedShareCardKind.genreDna,
         if (widget.report.seasons != null) WrappedShareCardKind.seasons,
@@ -71,84 +53,19 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
     _palette = WrappedPalettes.byId(widget.report.archetype.paletteId);
   }
 
-  String _filename() {
-    final token = widget.report.periodLabel
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '_');
-    final suffix = _storyFormat ? '_story' : '';
-    return 'ariami_wrapped_${token}_${_kind.name}$suffix.png';
-  }
-
-  Future<Uint8List?> _capturePng() async {
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return null;
-    final boundary = _boundaryKey.currentContext?.findRenderObject()
-        as RenderRepaintBoundary?;
-    if (boundary == null || !boundary.hasSize) return null;
-    final image = await boundary.toImage(pixelRatio: 3.0);
-    try {
-      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      return bytes?.buffer.asUint8List();
-    } finally {
-      image.dispose();
-    }
-  }
-
-  Future<void> _saveImage() async {
+  Future<void> _export({required bool save}) async {
     if (_busy) return;
     setState(() => _busy = true);
+    final token = widget.report.periodLabel.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_');
     try {
-      final bytes = await _capturePng();
-      if (bytes == null) return;
-      final savedPath = await _filePickerChannel.invokeMethod<String>('save', {
-        'fileName': _filename(),
-        'fileType': FileType.custom.name,
-        'initialDirectory': null,
-        'allowedExtensions': ['png'],
-        'bytes': bytes,
-      });
-      if (!mounted) return;
-      if (savedPath != null) {
-        final messenger = ScaffoldMessenger.maybeOf(context);
-        Navigator.of(context).pop();
-        messenger?.showSnackBar(
-          const SnackBar(content: Text('Saved Wrapped poster')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.maybeOf(context)
-            ?.showSnackBar(SnackBar(content: Text('Save failed: $e')));
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _shareImage() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      final bytes = await _capturePng();
-      if (bytes == null) return;
-      final tempDir = await getTemporaryDirectory();
-      final file = File('${tempDir.path}/${_filename()}');
-      await file.writeAsBytes(bytes, flush: true);
-      if (!mounted) return;
-      final box = context.findRenderObject() as RenderBox?;
-      final origin =
-          box != null ? box.localToGlobal(Offset.zero) & box.size : null;
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(file.path, mimeType: 'image/png')],
-          sharePositionOrigin: origin,
-        ),
+      await exportBoundaryPng(
+        context: context,
+        boundaryKey: _boundaryKey,
+        fileName: 'ariami_wrapped_${token}_${_kind.name}${_storyFormat ? '_story' : ''}.png',
+        save: save,
+        savedMessage: 'Saved Wrapped poster',
+        failurePrefix: save ? 'Save failed' : 'Share failed',
       );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.maybeOf(context)
-            ?.showSnackBar(SnackBar(content: Text('Share failed: $e')));
-      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -187,27 +104,12 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             children: [
-              for (final p in WrappedPalettes.all)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: GestureDetector(
-                    onTap: () => setState(() => _palette = p),
-                    child: Container(
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        gradient: p.gradient,
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: _palette.id == p.id
-                              ? cs.onSurface
-                              : cs.outlineVariant,
-                          width: _palette.id == p.id ? 2.5 : 1,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+              wrappedPaletteDots(
+                selected: _palette,
+                onSelect: (p) => setState(() => _palette = p),
+                selectedBorder: cs.onSurface,
+                unselectedBorder: cs.outlineVariant,
+              ),
               const Spacer(),
               ChoiceChip(
                 label: Text(_storyFormat ? 'Story 9:16' : 'Poster'),
@@ -245,7 +147,7 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _saveImage,
+                  onPressed: _busy ? null : () => _export(save: true),
                   icon: const Icon(LucideIcons.download, size: 16),
                   label: const Text('Save PNG'),
                 ),
@@ -253,7 +155,7 @@ class _WrappedShareSheetBodyState extends State<_WrappedShareSheetBody> {
               const SizedBox(width: 10),
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: _busy ? null : _shareImage,
+                  onPressed: _busy ? null : () => _export(save: false),
                   icon: const Icon(LucideIcons.share2, size: 16),
                   label: const Text('Share'),
                 ),

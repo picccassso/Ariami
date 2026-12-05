@@ -1,42 +1,26 @@
 import 'package:flutter/foundation.dart';
-
 import '../../utils/shared_preferences_cache.dart';
 
-/// Defines how the search bar behaves when opening the Search tab.
-enum SearchMode {
-  /// Keyboard does not open automatically; user must tap search manually.
-  standard,
-
-  /// Keyboard opens automatically when entering search, mimicking Spotify.
-  spotify,
-}
+enum SearchMode { standard, spotify }
 
 extension SearchModeDetails on SearchMode {
-  String get label {
-    switch (this) {
-      case SearchMode.standard:
-        return 'Standard';
-      case SearchMode.spotify:
-        return 'Spotify Mode';
-    }
-  }
+  String get label => switch (this) {
+        SearchMode.standard => 'Standard',
+        SearchMode.spotify => 'Spotify Mode',
+      };
 
-  String get description {
-    switch (this) {
-      case SearchMode.standard:
-        return 'Manual — keyboard will not appear until the search bar is tapped';
-      case SearchMode.spotify:
-        return 'Automatic — keyboard opens immediately when entering search';
-    }
-  }
+  String get description => switch (this) {
+        SearchMode.standard =>
+          'Manual — keyboard will not appear until the search bar is tapped',
+        SearchMode.spotify =>
+          'Automatic — keyboard opens immediately when entering search',
+      };
 }
 
 class SearchSettingsService extends ChangeNotifier {
   static final SearchSettingsService _instance =
       SearchSettingsService._internal();
-
   factory SearchSettingsService() => _instance;
-
   SearchSettingsService._internal();
 
   static const preferenceKey = 'search_mode';
@@ -53,48 +37,28 @@ class SearchSettingsService extends ChangeNotifier {
   bool _isCustomRecentLimit = false;
   int _customRecentLimit = standardRecentSearchesLimit;
 
-  /// Current search mode. Defaults to [SearchMode.spotify].
   SearchMode get mode => _mode;
-
   bool get isSpotifyMode => _mode == SearchMode.spotify;
-
   bool get isCustomRecentLimit => _isCustomRecentLimit;
-
-  /// The custom limit value configured by the user (clamped to [minRecentSearchesLimit]..[maxRecentSearchesLimit]).
   int get customRecentLimit => _customRecentLimit;
-
-  /// Effective limit for recent searches (30 for standard, or custom number).
   int get recentSearchesLimit =>
       _isCustomRecentLimit ? _customRecentLimit : standardRecentSearchesLimit;
+  String get recentSearchesLimitLabel => _isCustomRecentLimit
+      ? 'Custom ($_customRecentLimit)'
+      : 'Standard ($standardRecentSearchesLimit)';
 
-  String get recentSearchesLimitLabel =>
-      _isCustomRecentLimit
-          ? 'Custom ($_customRecentLimit)'
-          : 'Standard ($standardRecentSearchesLimit)';
-
-  /// Initializes the service from pre-loaded [sharedPrefs].
-  /// Safe to call multiple times (guarded by [_initialized]).
   void initialize() {
     if (_initialized) return;
     try {
-      final raw = sharedPrefs.getString(preferenceKey);
-      if (raw == 'standard') {
-        _mode = SearchMode.standard;
-      } else {
-        _mode = SearchMode.spotify;
-      }
-
+      _mode = sharedPrefs.getString(preferenceKey) == 'standard'
+          ? SearchMode.standard
+          : SearchMode.spotify;
       _isCustomRecentLimit =
           sharedPrefs.getBool(recentSearchesIsCustomKey) ?? false;
       final savedLimit = sharedPrefs.getInt(recentSearchesLimitKey);
-      if (savedLimit != null) {
-        _customRecentLimit = savedLimit.clamp(
-          minRecentSearchesLimit,
-          maxRecentSearchesLimit,
-        );
-      } else {
-        _customRecentLimit = standardRecentSearchesLimit;
-      }
+      _customRecentLimit = savedLimit != null
+          ? savedLimit.clamp(minRecentSearchesLimit, maxRecentSearchesLimit)
+          : standardRecentSearchesLimit;
       _initialized = true;
     } catch (_) {
       _mode = SearchMode.spotify;
@@ -106,7 +70,6 @@ class SearchSettingsService extends ChangeNotifier {
   Future<void> setMode(SearchMode mode) async {
     initialize();
     if (_mode == mode) return;
-
     _mode = mode;
     notifyListeners();
     await sharedPrefs.setString(
@@ -115,11 +78,6 @@ class SearchSettingsService extends ChangeNotifier {
     );
   }
 
-  /// Updates the recent searches limit preference, notifying listeners
-  /// and persisting the value to [sharedPrefs].
-  ///
-  /// If the effective limit is reduced below the existing count of recent
-  /// searches, immediately trims the stored list in [sharedPrefs].
   Future<void> setRecentSearchesLimit({
     required bool isCustom,
     int? customLimit,
@@ -136,22 +94,22 @@ class SearchSettingsService extends ChangeNotifier {
     _customRecentLimit = clampedCustom;
 
     try {
-      await sharedPrefs.setBool(recentSearchesIsCustomKey, _isCustomRecentLimit);
+      await sharedPrefs.setBool(
+        recentSearchesIsCustomKey,
+        _isCustomRecentLimit,
+      );
       await sharedPrefs.setInt(recentSearchesLimitKey, _customRecentLimit);
 
-      final effectiveLimit = recentSearchesLimit;
       final jsonList = sharedPrefs.getStringList(recentSongsKey);
-      if (jsonList != null && jsonList.length > effectiveLimit) {
+      if (jsonList != null && jsonList.length > recentSearchesLimit) {
         await sharedPrefs.setStringList(
           recentSongsKey,
-          jsonList.sublist(0, effectiveLimit),
+          jsonList.sublist(0, recentSearchesLimit),
         );
       }
     } catch (_) {}
 
-    if (changed) {
-      notifyListeners();
-    }
+    if (changed) notifyListeners();
   }
 
   @visibleForTesting

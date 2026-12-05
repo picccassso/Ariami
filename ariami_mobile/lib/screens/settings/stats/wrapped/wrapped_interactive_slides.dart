@@ -6,127 +6,18 @@ import 'package:flutter/services.dart';
 
 import 'wrapped_charts.dart';
 import 'wrapped_palettes.dart';
-import 'wrapped_share_cards.dart';
+import 'wrapped_ui.dart';
 
 typedef WrappedPreviewCallback = void Function(WrappedTrackRef track);
 
-class WrappedStageBackdrop extends StatefulWidget {
-  const WrappedStageBackdrop({
-    super.key,
-    required this.palette,
-    required this.child,
-  });
+class WrappedStageBackdrop extends StatelessWidget {
+  const WrappedStageBackdrop({super.key, required this.palette, required this.child});
 
   final WrappedPalette palette;
   final Widget child;
 
   @override
-  State<WrappedStageBackdrop> createState() => _WrappedStageBackdropState();
-}
-
-class _WrappedStageBackdropState extends State<WrappedStageBackdrop>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 14),
-    );
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    if (reduced) {
-      _ctrl.stop();
-    } else if (!_ctrl.isAnimating) {
-      _ctrl.repeat();
-    }
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 450),
-      curve: Curves.easeOutCubic,
-      decoration: BoxDecoration(gradient: widget.palette.gradient),
-      child: AnimatedBuilder(
-        animation: _ctrl,
-        builder: (context, child) => CustomPaint(
-          painter: _MobileStagePainter(palette: widget.palette, t: _ctrl.value),
-          child: child,
-        ),
-        child: widget.child,
-      ),
-    );
-  }
-}
-
-class _MobileStagePainter extends CustomPainter {
-  _MobileStagePainter({required this.palette, required this.t});
-
-  final WrappedPalette palette;
-  final double t;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final phase = t * math.pi * 2;
-    final orb1 = Offset(
-      size.width * (0.84 + 0.08 * math.cos(phase)),
-      size.height * (0.16 + 0.07 * math.sin(phase)),
-    );
-    canvas.drawCircle(
-      orb1,
-      size.shortestSide * 0.52,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [palette.accent.withValues(alpha: 0.14), Colors.transparent],
-        ).createShader(
-          Rect.fromCircle(center: orb1, radius: size.shortestSide * 0.52),
-        ),
-    );
-
-    final orb2 = Offset(
-      size.width * (0.14 + 0.07 * math.sin(phase)),
-      size.height * (0.84 + 0.06 * math.cos(phase)),
-    );
-    canvas.drawCircle(
-      orb2,
-      size.shortestSide * 0.48,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            palette.secondary.withValues(alpha: 0.14),
-            Colors.transparent,
-          ],
-        ).createShader(
-          Rect.fromCircle(center: orb2, radius: size.shortestSide * 0.48),
-        ),
-    );
-
-    final groove = Paint()
-      ..color = palette.ink.withValues(alpha: 0.045)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1;
-    final center = Offset(size.width * 0.94, size.height * 0.1);
-    for (var r = 64.0; r <= 280.0; r += 30.0) {
-      canvas.drawCircle(center, r, groove);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _MobileStagePainter old) =>
-      old.t != t || old.palette.id != palette.id;
+  Widget build(BuildContext context) => WrappedAmbientBackdrop(palette: palette, child: child);
 }
 
 class WrappedCountUp extends StatelessWidget {
@@ -142,16 +33,15 @@ class WrappedCountUp extends StatelessWidget {
   final Duration duration;
 
   @override
-  Widget build(BuildContext context) {
-    final reduced = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
-    if (reduced) return builder(target);
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: target.toDouble()),
-      duration: duration,
-      curve: Curves.easeOutCubic,
-      builder: (_, val, __) => builder(val.round()),
-    );
-  }
+  Widget build(BuildContext context) =>
+      (MediaQuery.maybeOf(context)?.disableAnimations ?? false)
+          ? builder(target)
+          : TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: target.toDouble()),
+              duration: duration,
+              curve: Curves.easeOutCubic,
+              builder: (_, val, __) => builder(val.round()),
+            );
 }
 
 class WrappedEqBars extends StatefulWidget {
@@ -164,18 +54,9 @@ class WrappedEqBars extends StatefulWidget {
   State<WrappedEqBars> createState() => _WrappedEqBarsState();
 }
 
-class _WrappedEqBarsState extends State<WrappedEqBars>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 700),
-    )..repeat();
-  }
+class _WrappedEqBarsState extends State<WrappedEqBars> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 700))..repeat();
 
   @override
   void dispose() {
@@ -184,39 +65,30 @@ class _WrappedEqBarsState extends State<WrappedEqBars>
   }
 
   @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: widget.size,
-      height: widget.size,
-      child: AnimatedBuilder(
-        animation: _ctrl,
-        builder: (_, __) {
-          final t = _ctrl.value * math.pi * 2;
-          final h1 = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(t));
-          final h2 = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(t + 2.1));
-          final h3 = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(t + 4.2));
-          return Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              for (final h in [h1, h2, h3])
-                Container(
-                  width: widget.size * 0.24,
-                  height: widget.size * h,
-                  decoration: BoxDecoration(
-                    color: widget.color,
-                    borderRadius: BorderRadius.circular(2),
+  Widget build(BuildContext context) => SizedBox(
+        width: widget.size,
+        height: widget.size,
+        child: AnimatedBuilder(
+          animation: _ctrl,
+          builder: (_, __) {
+            final t = _ctrl.value * math.pi * 2;
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (final phase in const [0.0, 2.1, 4.2])
+                  Container(
+                    width: widget.size * 0.24,
+                    height: widget.size * (0.35 + 0.65 * (0.5 + 0.5 * math.sin(t + phase))),
+                    decoration: BoxDecoration(color: widget.color, borderRadius: BorderRadius.circular(2)),
                   ),
-                ),
-            ],
-          );
-        },
-      ),
-    );
-  }
+              ],
+            );
+          },
+        ),
+      );
 }
 
-// SLIDE 1: UNWRAP CURTAIN
 class WrappedUnwrapCurtain extends StatefulWidget {
   const WrappedUnwrapCurtain({
     super.key,
@@ -235,16 +107,8 @@ class WrappedUnwrapCurtain extends StatefulWidget {
 
 class _WrappedUnwrapCurtainState extends State<WrappedUnwrapCurtain>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulse = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1800),
-    )..repeat();
-  }
+  late final AnimationController _pulse =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1800))..repeat();
 
   @override
   void dispose() {
@@ -261,24 +125,16 @@ class _WrappedUnwrapCurtainState extends State<WrappedUnwrapCurtain>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
+          wrappedBox(
+            color: p.cardSurface,
+            fullWidth: false,
+            radius: 999,
             padding: const EdgeInsets.fromLTRB(5, 4, 11, 4),
-            decoration: BoxDecoration(
-              color: p.cardSurface,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: p.ink.withValues(alpha: 0.18)),
-            ),
+            borderColor: p.ink.withValues(alpha: 0.18),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(5),
-                  child: Image.asset(
-                    'assets/Ariami_icon.png',
-                    width: 20,
-                    height: 20,
-                  ),
-                ),
+                wrappedAppIcon(size: 20, radius: 5),
                 const SizedBox(width: 7),
                 Text('Ariami Wrapped', style: WrappedType.heading(12.5, color: p.ink)),
               ],
@@ -287,11 +143,8 @@ class _WrappedUnwrapCurtainState extends State<WrappedUnwrapCurtain>
           const SizedBox(height: 16),
           Text('$year', style: WrappedType.poster(112, color: p.accent)),
           const SizedBox(height: 6),
-          Text(
-            'Your year in obsessions, plot twists & sound.',
-            textAlign: TextAlign.center,
-            style: WrappedType.heading(19, color: p.ink),
-          ),
+          Text('Your year in obsessions, plot twists & sound.',
+              textAlign: TextAlign.center, style: WrappedType.heading(19, color: p.ink)),
           const SizedBox(height: 8),
           Text(
             '${formatWrappedNumber(widget.report.pulse.totalPlays)} plays across ${widget.report.pulse.uniqueArtists} artists.',
@@ -306,48 +159,39 @@ class _WrappedUnwrapCurtainState extends State<WrappedUnwrapCurtain>
             },
             child: AnimatedBuilder(
               animation: _pulse,
-              builder: (_, child) {
-                final ringScale = 1.0 + _pulse.value * 0.4;
-                final ringOpacity = (1.0 - _pulse.value).clamp(0.0, 1.0) * 0.45;
-                return Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    Transform.scale(
-                      scale: ringScale,
-                      child: Container(
-                        width: 196,
-                        height: 54,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: p.accent.withValues(alpha: ringOpacity),
-                            width: 2,
-                          ),
+              builder: (_, child) => Stack(
+                alignment: Alignment.center,
+                children: [
+                  Transform.scale(
+                    scale: 1.0 + _pulse.value * 0.4,
+                    child: Container(
+                      width: 196,
+                      height: 54,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: p.accent.withValues(alpha: (1.0 - _pulse.value).clamp(0.0, 1.0) * 0.45),
+                          width: 2,
                         ),
                       ),
                     ),
-                    child!,
-                  ],
-                );
-              },
+                  ),
+                  child!,
+                ],
+              ),
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15),
                 decoration: BoxDecoration(
                   color: p.accent,
                   borderRadius: BorderRadius.circular(999),
                   boxShadow: [
-                    BoxShadow(
-                      color: p.accent.withValues(alpha: 0.35),
-                      blurRadius: 22,
-                      offset: const Offset(0, 8),
-                    ),
+                    BoxShadow(color: p.accent.withValues(alpha: 0.35), blurRadius: 22, offset: const Offset(0, 8)),
                   ],
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text('UNWRAP $year',
-                        style: WrappedType.heading(15.5, color: p.onAccent)),
+                    Text('UNWRAP $year', style: WrappedType.heading(15.5, color: p.onAccent)),
                     const SizedBox(width: 7),
                     Icon(Icons.play_arrow_rounded, size: 19, color: p.onAccent),
                   ],
@@ -361,249 +205,154 @@ class _WrappedUnwrapCurtainState extends State<WrappedUnwrapCurtain>
   }
 }
 
-// SLIDE 2: PULSE + PERSPECTIVE SWITCHER + WEEKDAY RHYTHM
-class WrappedPulseSlide extends StatefulWidget {
-  const WrappedPulseSlide({
-    super.key,
-    required this.report,
-    required this.palette,
-  });
+class WrappedPulseSlide extends StatelessWidget {
+  const WrappedPulseSlide({super.key, required this.report, required this.palette});
+
+  static const _dayNames = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  static const _fullDays = ['Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'];
 
   final WrappedReport report;
   final WrappedPalette palette;
 
   @override
-  State<WrappedPulseSlide> createState() => _WrappedPulseSlideState();
-}
-
-class _WrappedPulseSlideState extends State<WrappedPulseSlide> {
-  int _perspective = 0;
-
-  @override
   Widget build(BuildContext context) {
-    final p = widget.palette;
-    final pulse = widget.report.pulse;
+    final p = palette;
+    final pulse = report.pulse;
     final hours = pulse.totalListenedMs / 3600000.0;
     final minutes = (pulse.totalListenedMs / 60000).round();
 
     final perspectives = [
-      ('Full days', '${(hours / 24).toStringAsFixed(1)} days',
-          'of non-stop music, zero sleep, zero pauses.'),
-      ('Flights', '${math.max(1, (hours / 7.5).round())} flights',
-          'across the Atlantic with headphones glued on.'),
-      ('Movies', '${math.max(1, (hours / 2.0).round())} movies',
-          'worth of runtime spent choosing music instead.'),
-      ('Albums', '${math.max(1, (minutes / 42).round())} albums',
-          'played front to back without skipping.'),
-    ];
-    final current = perspectives[_perspective];
-
-    const dayNames = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-    const fullDayNames = [
-      'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays',
-      'Fridays', 'Saturdays', 'Sundays',
+      ('Full days', '${(hours / 24).toStringAsFixed(1)} days', 'of non-stop music, zero sleep, zero pauses.'),
+      ('Flights', '${math.max(1, (hours / 7.5).round())} flights', 'across the Atlantic with headphones glued on.'),
+      ('Movies', '${math.max(1, (hours / 2.0).round())} movies', 'worth of runtime spent choosing music instead.'),
+      ('Albums', '${math.max(1, (minutes / 42).round())} albums', 'played front to back without skipping.'),
     ];
     final wd = pulse.weekdayMs;
-    var peakDayIdx = 0;
-    var peakDayMs = 0;
+    var peakIdx = 0;
+    var peakMs = 0;
     for (var i = 0; i < wd.length && i < 7; i++) {
-      if (wd[i] > peakDayMs) {
-        peakDayMs = wd[i];
-        peakDayIdx = i;
+      if (wd[i] > peakMs) {
+        peakMs = wd[i];
+        peakIdx = i;
       }
     }
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('You really showed up.',
-                style: WrappedType.heading(15, color: p.accent)),
-            const SizedBox(height: 5),
-            WrappedCountUp(
-              target: hours >= 1 ? hours.round() : minutes,
-              builder: (val) => Text(
-                hours >= 1
-                    ? '${formatWrappedNumber(val)} HOURS'
-                    : '${formatWrappedNumber(val)} MIN',
-                style: WrappedType.poster(70, color: p.ink),
-              ),
+    return WrappedLocalState<int>(
+      initial: 0,
+      builder: (_, perspective, setPerspective) {
+        final current = perspectives[perspective];
+        return wrappedSlide(wrappedCol([
+          Text('You really showed up.', style: WrappedType.heading(15, color: p.accent)),
+          const SizedBox(height: 5),
+          WrappedCountUp(
+            target: hours >= 1 ? hours.round() : minutes,
+            builder: (val) => Text(
+              hours >= 1 ? '${formatWrappedNumber(val)} HOURS' : '${formatWrappedNumber(val)} MIN',
+              style: WrappedType.poster(70, color: p.ink),
             ),
-            Text(
-              '${formatWrappedNumber(pulse.totalPlays)} plays across ${pulse.activeDays} active days.',
-              style: WrappedType.body(13.5, color: p.mutedInk),
-            ),
-            const SizedBox(height: 14),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(13),
-              decoration: BoxDecoration(
-                color: p.cardSurface,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: p.ink.withValues(alpha: 0.14)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          ),
+          Text('${formatWrappedNumber(pulse.totalPlays)} plays across ${pulse.activeDays} active days.',
+              style: WrappedType.body(13.5, color: p.mutedInk)),
+          const SizedBox(height: 14),
+          wrappedBox(
+            color: p.cardSurface,
+            padding: const EdgeInsets.all(13),
+            radius: 12,
+            borderColor: p.ink.withValues(alpha: 0.14),
+            child: wrappedCol([
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
                 children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
+                  for (var i = 0; i < perspectives.length; i++)
+                    wrappedChoicePill(
+                      label: perspectives[i].$1,
+                      selected: perspective == i,
+                      p: p,
+                      fontSize: 11.5,
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                      unselectedColor: p.ink.withValues(alpha: 0.1),
+                      onTap: () => setPerspective(i),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                child: Align(
+                  key: ValueKey(perspective),
+                  alignment: Alignment.centerLeft,
+                  child: RichText(
+                    text: TextSpan(
+                      style: WrappedType.body(13, color: p.mutedInk),
+                      children: [
+                        TextSpan(text: 'That\'s ${current.$2} ', style: WrappedType.heading(16, color: p.accent)),
+                        TextSpan(text: current.$3),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ]),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              for (final (idx, val, label) in [
+                (0, '${pulse.uniqueSongs}', 'Songs'),
+                (1, '${pulse.uniqueArtists}', 'Artists'),
+                (2, '${pulse.longestStreakDays}d', 'Streak'),
+              ]) ...[
+                if (idx > 0) const SizedBox(width: 8),
+                Expanded(
+                  child: wrappedBox(
+                    color: p.cardSurface,
+                    fullWidth: false,
+                    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                    child: wrappedCol([
+                      Text(val, style: WrappedType.poster(25, color: p.ink)),
+                      Text(label, style: WrappedType.body(11, color: p.mutedInk)),
+                    ]),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (wd.length == 7 && peakMs > 0) ...[
+            const SizedBox(height: 12),
+            wrappedBox(
+              color: p.cardSurface,
+              radius: 12,
+              child: wrappedCol([
+                Text('${_fullDays[peakIdx]} hit hardest', style: WrappedType.heading(13.5, color: p.ink)),
+                const SizedBox(height: 9),
+                SizedBox(
+                  height: 48,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      for (var i = 0; i < perspectives.length; i++)
-                        GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            setState(() => _perspective = i);
-                          },
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _perspective == i
-                                  ? p.accent
-                                  : p.ink.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              perspectives[i].$1,
-                              style: WrappedType.heading(
-                                11.5,
-                                color: _perspective == i ? p.onAccent : p.ink,
-                              ),
-                            ),
-                          ),
+                      for (var i = 0; i < 7; i++)
+                        wrappedBarItem(
+                          heightFactor: (wd[i] / peakMs).clamp(0.14, 1.0),
+                          barColor: i == peakIdx ? p.accent : p.ink.withValues(alpha: 0.35),
+                          bottomLabel: _dayNames[i],
+                          bottomLabelColor: i == peakIdx ? p.accent : p.mutedInk,
+                          radius: 3,
+                          labelSize: 10.5,
+                          bottomGap: 3,
                         ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
-                    child: Align(
-                      key: ValueKey(_perspective),
-                      alignment: Alignment.centerLeft,
-                      child: RichText(
-                        text: TextSpan(
-                          style: WrappedType.body(13, color: p.mutedInk),
-                          children: [
-                            TextSpan(
-                              text: 'That\'s ${current.$2} ',
-                              style: WrappedType.heading(16, color: p.accent),
-                            ),
-                            TextSpan(text: current.$3),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(child: _miniStat(p, '${pulse.uniqueSongs}', 'Songs')),
-                const SizedBox(width: 8),
-                Expanded(child: _miniStat(p, '${pulse.uniqueArtists}', 'Artists')),
-                const SizedBox(width: 8),
-                Expanded(
-                    child: _miniStat(p, '${pulse.longestStreakDays}d', 'Streak')),
-              ],
-            ),
-            if (wd.length == 7 && peakDayMs > 0) ...[
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
-                  borderRadius: BorderRadius.circular(12),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('${fullDayNames[peakDayIdx]} hit hardest',
-                        style: WrappedType.heading(13.5, color: p.ink)),
-                    const SizedBox(height: 9),
-                    SizedBox(
-                      height: 48,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          for (var i = 0; i < 7; i++)
-                            Expanded(
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 3),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: [
-                                    Expanded(
-                                      child: Align(
-                                        alignment: Alignment.bottomCenter,
-                                        child: FractionallySizedBox(
-                                          heightFactor: (wd[i] / peakDayMs)
-                                              .clamp(0.14, 1.0),
-                                          child: Container(
-                                            decoration: BoxDecoration(
-                                              color: i == peakDayIdx
-                                                  ? p.accent
-                                                  : p.ink.withValues(alpha: 0.35),
-                                              borderRadius:
-                                                  BorderRadius.circular(3),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      dayNames[i],
-                                      style: WrappedType.heading(
-                                        10.5,
-                                        color: i == peakDayIdx
-                                            ? p.accent
-                                            : p.mutedInk,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+              ]),
+            ),
           ],
-        ),
-      ),
+        ]));
+      },
     );
   }
-
-  Widget _miniStat(WrappedPalette p, String val, String label) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-        decoration: BoxDecoration(
-          color: p.cardSurface,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(val, style: WrappedType.poster(25, color: p.ink)),
-            Text(label, style: WrappedType.body(11, color: p.mutedInk)),
-          ],
-        ),
-      );
 }
 
-// SLIDE 3: MINI-GAME #1 — GUESS YOUR #1 SONG
 class WrappedSongQuizSlide extends StatefulWidget {
   const WrappedSongQuizSlide({
     super.key,
@@ -632,12 +381,8 @@ class _WrappedSongQuizSlideState extends State<WrappedSongQuizSlide> {
     super.initState();
     final songs = widget.report.obsessions.topSongs;
     _winner = songs.first;
-    final pool = songs.take(4).toList();
-    final rng = math.Random(
-      widget.report.pulse.totalPlays + _winner.title.hashCode,
-    );
-    pool.shuffle(rng);
-    _choices = pool;
+    _choices = songs.take(4).toList()
+      ..shuffle(math.Random(widget.report.pulse.totalPlays + _winner.title.hashCode));
   }
 
   void _pick(WrappedTrackRef track) {
@@ -651,136 +396,86 @@ class _WrappedSongQuizSlideState extends State<WrappedSongQuizSlide> {
   @override
   Widget build(BuildContext context) {
     final p = widget.palette;
-    final answered = _pickedId != null;
-    final correct = _pickedId == _winner.songId;
-
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 340),
-          child: !answered
-              ? Column(
-                  key: const ValueKey('quiz'),
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Quick — guess your #1 song.',
-                        style: WrappedType.poster(40, color: p.ink)),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Tap the track you played more than anything else.',
-                      style: WrappedType.body(13, color: p.mutedInk),
-                    ),
-                    const SizedBox(height: 16),
-                    for (final track in _choices)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 9),
-                        child: GestureDetector(
-                          onTap: () => _pick(track),
-                          child: Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: p.cardSurface,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: p.ink.withValues(alpha: 0.2),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                wrappedTrackArtwork(track, size: 44, radius: 6),
-                                const SizedBox(width: 11),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        track.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: WrappedType.heading(15, color: p.ink),
-                                      ),
-                                      Text(
-                                        track.artist,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: WrappedType.body(12, color: p.mutedInk),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Icon(Icons.touch_app_rounded,
-                                    size: 18, color: p.accent),
-                              ],
-                            ),
+    return wrappedSlide(
+      AnimatedSwitcher(
+        duration: const Duration(milliseconds: 340),
+        child: _pickedId == null
+            ? KeyedSubtree(
+                key: const ValueKey('quiz'),
+                child: wrappedCol([
+                  Text('Quick — guess your #1 song.', style: WrappedType.poster(40, color: p.ink)),
+                  const SizedBox(height: 4),
+                  Text('Tap the track you played more than anything else.',
+                      style: WrappedType.body(13, color: p.mutedInk)),
+                  const SizedBox(height: 16),
+                  for (final track in _choices)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 9),
+                      child: GestureDetector(
+                        onTap: () => _pick(track),
+                        child: wrappedBox(
+                          color: p.cardSurface,
+                          padding: const EdgeInsets.all(10),
+                          radius: 12,
+                          borderColor: p.ink.withValues(alpha: 0.2),
+                          child: wrappedTrackRow(
+                            track,
+                            titleColor: p.ink,
+                            subtitleColor: p.mutedInk,
+                            artSize: 44,
+                            artRadius: 6,
+                            titleSize: 15,
+                            subtitleSize: 12,
+                            gap: 11,
+                            trailing: Icon(Icons.touch_app_rounded, size: 18, color: p.accent),
                           ),
                         ),
                       ),
-                  ],
-                )
-              : Column(
-                  key: const ValueKey('reveal'),
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: p.accent,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        correct
-                            ? 'NAILED IT — YOU KNOW YOURSELF'
-                            : 'PLOT TWIST — YOUR REAL #1 WAS',
-                        style: WrappedType.heading(11, color: p.onAccent),
-                      ),
                     ),
-                    const SizedBox(height: 14),
-                    Center(
-                      child: wrappedTrackArtwork(_winner, size: 146, radius: 14),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(_winner.title,
-                        style: WrappedType.poster(38, color: p.ink)),
-                    Text(_winner.artist,
-                        style: WrappedType.heading(16.5, color: p.mutedInk)),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _pill(p, '${formatWrappedNumber(_winner.plays)} plays',
-                            accent: true),
-                        _pill(p, formatWrappedDuration(_winner.listenedMs)),
-                        if (_winner.peakMonth != null)
-                          _pill(p, 'Peak: ${formatWrappedMonth(_winner.peakMonth)}'),
-                      ],
-                    ),
-                  ],
-                ),
-        ),
+                ]),
+              )
+            : KeyedSubtree(
+                key: const ValueKey('reveal'),
+                child: wrappedCol([
+                  wrappedPill(
+                    _pickedId == _winner.songId
+                        ? 'NAILED IT — YOU KNOW YOURSELF'
+                        : 'PLOT TWIST — YOUR REAL #1 WAS',
+                    bg: p.accent,
+                    fg: p.onAccent,
+                  ),
+                  const SizedBox(height: 14),
+                  Center(child: wrappedTrackArtwork(_winner, size: 146, radius: 14)),
+                  const SizedBox(height: 16),
+                  Text(_winner.title, style: WrappedType.poster(38, color: p.ink)),
+                  Text(_winner.artist, style: WrappedType.heading(16.5, color: p.mutedInk)),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final (text, accent) in [
+                        ('${formatWrappedNumber(_winner.plays)} plays', true),
+                        (formatWrappedDuration(_winner.listenedMs), false),
+                        if (_winner.peakMonth != null) ('Peak: ${formatWrappedMonth(_winner.peakMonth)}', false),
+                      ])
+                        wrappedBox(
+                          color: p.cardSurface,
+                          fullWidth: false,
+                          radius: 9,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          child: Text(text,
+                              style: WrappedType.heading(14.5, color: accent ? p.accent : p.ink)),
+                        ),
+                    ],
+                  ),
+                ]),
+              ),
       ),
     );
   }
-
-  Widget _pill(WrappedPalette p, String text, {bool accent = false}) =>
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: p.cardSurface,
-          borderRadius: BorderRadius.circular(9),
-        ),
-        child: Text(
-          text,
-          style: WrappedType.heading(14.5, color: accent ? p.accent : p.ink),
-        ),
-      );
 }
 
-// SLIDE 4: TOP 5 SONGS (TAP ANY TO PREVIEW LIVE)
 class WrappedTopFiveSongsSlide extends StatelessWidget {
   const WrappedTopFiveSongsSlide({
     super.key,
@@ -801,112 +496,65 @@ class WrappedTopFiveSongsSlide extends StatelessWidget {
     final songs = report.obsessions.topSongs.take(5).toList();
     final maxPlays = songs.isEmpty ? 1 : math.max(1, songs.first.plays);
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Your Top 5 on repeat.',
-                style: WrappedType.poster(42, color: p.ink)),
-            const SizedBox(height: 3),
-            Text('Tap any track to preview it right here.',
-                style: WrappedType.body(12.5, color: p.mutedInk)),
-            const SizedBox(height: 14),
-            for (var i = 0; i < songs.length; i++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: GestureDetector(
-                  onTap: songs[i].isPlayable
-                      ? () {
-                          HapticFeedback.selectionClick();
-                          onPreviewTrack(songs[i]);
-                        }
-                      : null,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.all(9),
-                    decoration: BoxDecoration(
-                      color: activeSongId == songs[i].songId
-                          ? p.accent.withValues(alpha: 0.2)
-                          : p.cardSurface,
-                      borderRadius: BorderRadius.circular(11),
-                      border: Border.all(
-                        color: activeSongId == songs[i].songId
-                            ? p.accent
-                            : p.ink.withValues(alpha: 0.12),
-                      ),
-                    ),
-                    child: Column(
-                      children: [
-                        Row(
-                          children: [
-                            SizedBox(
-                              width: 24,
-                              child: Text(
-                                '#${i + 1}',
-                                style: WrappedType.poster(
-                                  20,
-                                  color: i == 0 ? p.accent : p.mutedInk,
-                                ),
-                              ),
-                            ),
-                            wrappedTrackArtwork(songs[i], size: 38, radius: 5),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    songs[i].title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: WrappedType.heading(14, color: p.ink),
-                                  ),
-                                  Text(
-                                    songs[i].artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: WrappedType.body(11.5, color: p.mutedInk),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            if (activeSongId == songs[i].songId)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 7),
-                                child: WrappedEqBars(color: p.accent, size: 13),
-                              ),
-                            Text('${songs[i].plays}×',
-                                style: WrappedType.heading(13.5, color: p.accent)),
-                          ],
+    return wrappedSlide(wrappedCol([
+      Text('Your Top 5 on repeat.', style: WrappedType.poster(42, color: p.ink)),
+      const SizedBox(height: 3),
+      Text('Tap any track to preview it right here.', style: WrappedType.body(12.5, color: p.mutedInk)),
+      const SizedBox(height: 14),
+      for (var i = 0; i < songs.length; i++)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: wrappedSelectableCard(
+            selected: activeSongId == songs[i].songId,
+            p: p,
+            padding: const EdgeInsets.all(9),
+            radius: 11,
+            onTap: songs[i].isPlayable
+                ? () {
+                    HapticFeedback.selectionClick();
+                    onPreviewTrack(songs[i]);
+                  }
+                : null,
+            child: Column(
+              children: [
+                wrappedTrackRow(
+                  songs[i],
+                  titleColor: p.ink,
+                  subtitleColor: p.mutedInk,
+                  artSize: 38,
+                  gap: 9,
+                  leading: SizedBox(
+                    width: 24,
+                    child: Text('#${i + 1}',
+                        style: WrappedType.poster(20, color: i == 0 ? p.accent : p.mutedInk)),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(width: 6),
+                      if (activeSongId == songs[i].songId)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 7),
+                          child: WrappedEqBars(color: p.accent, size: 13),
                         ),
-                        const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(99),
-                          child: LinearProgressIndicator(
-                            minHeight: 3,
-                            value: (songs[i].plays / maxPlays).clamp(0.08, 1.0),
-                            backgroundColor: p.ink.withValues(alpha: 0.1),
-                            valueColor: AlwaysStoppedAnimation(
-                              i == 0 ? p.accent : p.ink.withValues(alpha: 0.55),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                      Text('${songs[i].plays}×', style: WrappedType.heading(13.5, color: p.accent)),
+                    ],
                   ),
                 ),
-              ),
-          ],
+                const SizedBox(height: 6),
+                wrappedProgressBar(
+                  (songs[i].plays / maxPlays).clamp(0.08, 1.0),
+                  fill: i == 0 ? p.accent : p.ink.withValues(alpha: 0.55),
+                  track: p.ink.withValues(alpha: 0.1),
+                ),
+              ],
+            ),
+          ),
         ),
-      ),
-    );
+    ]));
   }
 }
 
-// SLIDE 5: SCRATCH TO REVEAL #1 ARTIST + TOP 5
 class WrappedArtistScratchSlide extends StatefulWidget {
   const WrappedArtistScratchSlide({
     super.key,
@@ -920,8 +568,7 @@ class WrappedArtistScratchSlide extends StatefulWidget {
   final VoidCallback onResolved;
 
   @override
-  State<WrappedArtistScratchSlide> createState() =>
-      _WrappedArtistScratchSlideState();
+  State<WrappedArtistScratchSlide> createState() => _WrappedArtistScratchSlideState();
 }
 
 class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
@@ -930,16 +577,12 @@ class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
   bool _revealed = false;
   int _selected = 0;
 
-  double get _progress => (_cells.length / 9).clamp(0.0, 1.0);
-
   void _scratch(Offset local, Size boxSize) {
     if (_revealed) return;
     _points.add(local);
     final gx = ((local.dx / boxSize.width) * 8).floor().clamp(0, 7);
     final gy = ((local.dy / boxSize.height) * 5).floor().clamp(0, 4);
-    if (_cells.add(gy * 8 + gx)) {
-      HapticFeedback.selectionClick();
-    }
+    if (_cells.add(gy * 8 + gx)) HapticFeedback.selectionClick();
     if (_cells.length >= 9) {
       _revealNow();
     } else {
@@ -948,9 +591,7 @@ class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
   }
 
   void _endStroke() {
-    if (!_revealed && _points.isNotEmpty) {
-      _points.add(null);
-    }
+    if (!_revealed && _points.isNotEmpty) _points.add(null);
   }
 
   void _revealNow() {
@@ -967,219 +608,146 @@ class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
     if (artists.isEmpty) return const SizedBox.shrink();
     final active = artists[_selected.clamp(0, artists.length - 1)];
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _revealed
-                  ? 'Your #1 Artist of ${widget.report.year ?? DateTime.now().year}.'
-                  : 'Scratch to reveal your #1 artist.',
-              style: WrappedType.heading(15, color: p.accent),
-            ),
-            const SizedBox(height: 12),
-            if (!_revealed) ...[
-              LayoutBuilder(
-                builder: (_, c) {
-                  final boxSize = Size(c.maxWidth, 200);
-                  return GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onHorizontalDragStart: (_) {},
-                    onHorizontalDragUpdate: (_) {},
-                    onVerticalDragStart: (_) {},
-                    onVerticalDragUpdate: (_) {},
-                    child: Listener(
-                      behavior: HitTestBehavior.opaque,
-                      onPointerDown: (e) => _scratch(e.localPosition, boxSize),
-                      onPointerMove: (e) => _scratch(e.localPosition, boxSize),
-                      onPointerUp: (_) => _endStroke(),
-                      onPointerCancel: (_) => _endStroke(),
-                      child: Container(
-                      width: boxSize.width,
-                      height: boxSize.height,
-                      decoration: BoxDecoration(
-                        color: p.bgStart,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: p.accent.withValues(alpha: 0.7),
-                          width: 1.5,
+    return wrappedSlide(wrappedCol([
+      Text(
+        _revealed
+            ? 'Your #1 Artist of ${widget.report.year ?? DateTime.now().year}.'
+            : 'Scratch to reveal your #1 artist.',
+        style: WrappedType.heading(15, color: p.accent),
+      ),
+      const SizedBox(height: 12),
+      if (!_revealed) ...[
+        LayoutBuilder(
+          builder: (_, c) {
+            final boxSize = Size(c.maxWidth, 200);
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragStart: (_) {},
+              onHorizontalDragUpdate: (_) {},
+              onVerticalDragStart: (_) {},
+              onVerticalDragUpdate: (_) {},
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (e) => _scratch(e.localPosition, boxSize),
+                onPointerMove: (e) => _scratch(e.localPosition, boxSize),
+                onPointerUp: (_) => _endStroke(),
+                onPointerCancel: (_) => _endStroke(),
+                child: Container(
+                  width: boxSize.width,
+                  height: boxSize.height,
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: p.bgStart,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: p.accent.withValues(alpha: 0.7), width: 1.5),
+                  ),
+                  child: Stack(
+                    children: [
+                      Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(18),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(artists.first.name.toUpperCase(),
+                                  textAlign: TextAlign.center,
+                                  style: WrappedType.poster(48, color: p.accent)),
+                              Text(formatWrappedDuration(artists.first.listenedMs),
+                                  style: WrappedType.heading(17, color: p.ink)),
+                            ],
+                          ),
                         ),
                       ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Stack(
-                        children: [
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(18),
-                              child: Column(
+                      Positioned.fill(
+                        child: CustomPaint(painter: _MobileScratchFoilPainter(points: _points, palette: p)),
+                      ),
+                      if (_points.isEmpty)
+                        Center(
+                          child: IgnorePointer(
+                            child: wrappedBox(
+                              color: const Color(0xDD111111),
+                              fullWidth: false,
+                              radius: 999,
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                              child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(
-                                    artists.first.name.toUpperCase(),
-                                    textAlign: TextAlign.center,
-                                    style: WrappedType.poster(48, color: p.accent),
-                                  ),
-                                  Text(
-                                    formatWrappedDuration(artists.first.listenedMs),
-                                    style: WrappedType.heading(17, color: p.ink),
-                                  ),
+                                  Icon(Icons.auto_awesome_rounded, size: 15, color: p.accent),
+                                  const SizedBox(width: 6),
+                                  Text('RUB HERE TO SCRATCH', style: WrappedType.heading(12, color: p.accent)),
                                 ],
                               ),
                             ),
                           ),
-                          Positioned.fill(
-                            child: CustomPaint(
-                              painter: _MobileScratchFoilPainter(
-                                points: _points,
-                                palette: p,
-                              ),
-                            ),
-                          ),
-                          if (_points.isEmpty)
-                            Center(
-                              child: IgnorePointer(
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xDD111111),
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.auto_awesome_rounded,
-                                        size: 15,
-                                        color: p.accent,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'RUB HERE TO SCRATCH',
-                                        style: WrappedType.heading(
-                                          12,
-                                          color: p.accent,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(99),
-                      child: LinearProgressIndicator(
-                        minHeight: 5,
-                        value: _progress,
-                        backgroundColor: p.ink.withValues(alpha: 0.16),
-                        valueColor: AlwaysStoppedAnimation(p.accent),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  TextButton(
-                    onPressed: _revealNow,
-                    style: TextButton.styleFrom(
-                      foregroundColor: p.accent,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
-                    child: const Text('Reveal now'),
-                  ),
-                ],
-              ),
-            ] else ...[
-              Text(artists.first.name.toUpperCase(),
-                  style: WrappedType.poster(54, color: p.ink)),
-              const SizedBox(height: 4),
-              Text(
-                '${formatWrappedDuration(artists.first.listenedMs)} listened — ${(artists.first.share * 100).round()}% of your year.',
-                style: WrappedType.body(13.5, color: p.mutedInk),
-              ),
-              const SizedBox(height: 14),
-              for (var i = 0; i < artists.length; i++)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 7),
-                  child: GestureDetector(
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      setState(() => _selected = i);
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _selected == i
-                            ? p.accent.withValues(alpha: 0.22)
-                            : p.cardSurface,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: _selected == i
-                              ? p.accent
-                              : p.ink.withValues(alpha: 0.12),
                         ),
-                      ),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 26,
-                            child: Text(
-                              '#${i + 1}',
-                              style: WrappedType.poster(
-                                20,
-                                color: i == 0 ? p.accent : p.mutedInk,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              artists[i].name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: WrappedType.heading(14.5, color: p.ink),
-                            ),
-                          ),
-                          Text(formatWrappedDuration(artists[i].listenedMs),
-                              style: WrappedType.heading(13, color: p.accent)),
-                        ],
-                      ),
-                    ),
+                    ],
                   ),
                 ),
-              if (active.topTrackTitle != null || active.peakMonth != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  [
-                    if (active.topTrackTitle != null)
-                      'Top track: "${active.topTrackTitle}"',
-                    if (active.peakMonth != null)
-                      'Peak: ${formatWrappedMonth(active.peakMonth)}',
-                  ].join('  •  '),
-                  style: WrappedType.body(12, color: p.mutedInk),
-                ),
-              ],
-            ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: wrappedProgressBar((_cells.length / 9).clamp(0.0, 1.0),
+                  fill: p.accent, track: p.ink.withValues(alpha: 0.16), height: 5),
+            ),
+            const SizedBox(width: 10),
+            TextButton(
+              onPressed: _revealNow,
+              style: TextButton.styleFrom(
+                  foregroundColor: p.accent, padding: const EdgeInsets.symmetric(horizontal: 8)),
+              child: const Text('Reveal now'),
+            ),
           ],
         ),
-      ),
-    );
+      ] else ...[
+        Text(artists.first.name.toUpperCase(), style: WrappedType.poster(54, color: p.ink)),
+        const SizedBox(height: 4),
+        Text(
+          '${formatWrappedDuration(artists.first.listenedMs)} listened — ${(artists.first.share * 100).round()}% of your year.',
+          style: WrappedType.body(13.5, color: p.mutedInk),
+        ),
+        const SizedBox(height: 14),
+        for (var i = 0; i < artists.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 7),
+            child: wrappedSelectableCard(
+              selected: _selected == i,
+              p: p,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _selected = i);
+              },
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 26,
+                    child: Text('#${i + 1}',
+                        style: WrappedType.poster(20, color: i == 0 ? p.accent : p.mutedInk)),
+                  ),
+                  Expanded(
+                      child: wrappedEllipsis(artists[i].name, WrappedType.heading(14.5, color: p.ink))),
+                  Text(formatWrappedDuration(artists[i].listenedMs),
+                      style: WrappedType.heading(13, color: p.accent)),
+                ],
+              ),
+            ),
+          ),
+        if (active.topTrackTitle != null || active.peakMonth != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            [
+              if (active.topTrackTitle != null) 'Top track: "${active.topTrackTitle}"',
+              if (active.peakMonth != null) 'Peak: ${formatWrappedMonth(active.peakMonth)}',
+            ].join('  •  '),
+            style: WrappedType.body(12, color: p.mutedInk),
+          ),
+        ],
+      ],
+    ]));
   }
 }
 
@@ -1192,19 +760,18 @@ class _MobileScratchFoilPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
-    canvas.saveLayer(rect, Paint());
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [palette.accent, palette.secondary, palette.bgEnd],
-        ).createShader(rect),
-    );
-    final stripe = Paint()
-      ..color = Colors.white.withValues(alpha: 0.16)
-      ..strokeWidth = 9;
+    canvas
+      ..saveLayer(rect, Paint())
+      ..drawRect(
+        rect,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [palette.accent, palette.secondary, palette.bgEnd],
+          ).createShader(rect),
+      );
+    final stripe = Paint()..color = Colors.white.withValues(alpha: 0.16)..strokeWidth = 9;
     for (var x = -size.height; x < size.width + size.height; x += 26) {
       canvas.drawLine(Offset(x, 0), Offset(x + size.height, size.height), stripe);
     }
@@ -1214,9 +781,7 @@ class _MobileScratchFoilPainter extends CustomPainter {
       ..strokeWidth = 54
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
-    final dotEraser = Paint()
-      ..blendMode = BlendMode.clear
-      ..style = PaintingStyle.fill;
+    final dotEraser = Paint()..blendMode = BlendMode.clear;
 
     for (var i = 0; i < points.length; i++) {
       final curr = points[i];
@@ -1232,26 +797,16 @@ class _MobileScratchFoilPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _MobileScratchFoilPainter old) =>
-      old.points.length != points.length;
+  bool shouldRepaint(covariant _MobileScratchFoilPainter old) => old.points.length != points.length;
 }
 
-// SLIDE 6: CONFESSIONS FLIP DECK
-class _MobileConfession {
-  const _MobileConfession({
-    required this.badge,
-    required this.headline,
-    required this.detail,
-    this.track,
-    this.compareTrack,
-  });
-
-  final String badge;
-  final String headline;
-  final String detail;
-  final WrappedTrackRef? track;
-  final WrappedTrackRef? compareTrack;
-}
+typedef _Confession = ({
+  String badge,
+  String headline,
+  String detail,
+  WrappedTrackRef? track,
+  WrappedTrackRef? compareTrack,
+});
 
 class WrappedConfessionsSlide extends StatefulWidget {
   const WrappedConfessionsSlide({
@@ -1266,90 +821,94 @@ class WrappedConfessionsSlide extends StatefulWidget {
   final WrappedPreviewCallback onPreviewTrack;
 
   @override
-  State<WrappedConfessionsSlide> createState() =>
-      _WrappedConfessionsSlideState();
+  State<WrappedConfessionsSlide> createState() => _WrappedConfessionsSlideState();
 }
 
 class _WrappedConfessionsSlideState extends State<WrappedConfessionsSlide> {
-  late final List<_MobileConfession> _cards;
+  late final List<_Confession> _cards;
   int _idx = 0;
 
   @override
   void initState() {
     super.initState();
-    final r = widget.report;
-    final items = <_MobileConfession>[];
-
-    if (r.obsessions.repeatAnthem != null &&
-        r.obsessions.repeatAnthemPeakDayPlays >= 3) {
-      final dayStr = r.obsessions.repeatAnthemDay != null
-          ? 'On ${formatWrappedShortDate(r.obsessions.repeatAnthemDay!)}, you'
-          : 'In one day, you';
-      items.add(_MobileConfession(
-        badge: 'Binge Alert',
-        headline: '${r.obsessions.repeatAnthemPeakDayPlays}× IN ONE DAY',
-        detail:
-            '$dayStr put "${r.obsessions.repeatAnthem!.title}" on loop. Everything okay?',
-        track: r.obsessions.repeatAnthem,
-      ));
-    }
-
-    if (r.obsessions.lateNightTrack != null &&
-        r.obsessions.lateNightTrackPlays >= 2) {
-      items.add(_MobileConfession(
-        badge: 'After Midnight',
-        headline: '${r.obsessions.lateNightTrackPlays} LATE-NIGHT PLAYS',
-        detail:
-            'Between midnight and 5 AM, you kept reaching for "${r.obsessions.lateNightTrack!.title}".',
-        track: r.obsessions.lateNightTrack,
-      ));
-    }
-
-    if (r.pulse.firstTrack != null && r.obsessions.topSongs.isNotEmpty) {
-      final firstDate = r.pulse.firstTrackDay != null
-          ? formatWrappedShortDate(r.pulse.firstTrackDay!)
-          : 'Day 1';
-      items.add(_MobileConfession(
-        badge: 'How It Started vs. Ended',
-        headline: 'FIRST PLAY ON $firstDate'.toUpperCase(),
-        detail:
-            'You started with "${r.pulse.firstTrack!.title}" — and crowned "${r.obsessions.topSongs.first.title}".',
-        track: r.pulse.firstTrack,
-        compareTrack: r.obsessions.topSongs.first,
-      ));
-    }
-
-    if (r.pulse.biggestDay != null) {
-      final bd = r.pulse.biggestDay!;
-      items.add(_MobileConfession(
-        badge: 'Biggest Marathon',
-        headline: formatWrappedDuration(bd.listenedMs).toUpperCase(),
-        detail:
-            '${formatWrappedDate(bd.localDay)} — ${bd.plays} plays in 24 hours${bd.topArtist != null ? ', led by ${bd.topArtist}' : ''}.',
-        track: bd.topTrack,
-      ));
-    }
-
-    if (r.pulse.longestSessionMs >= 30 * 60 * 1000) {
-      items.add(_MobileConfession(
-        badge: 'Unbroken Session',
-        headline: formatWrappedDuration(r.pulse.longestSessionMs).toUpperCase(),
-        detail:
-            '${r.pulse.longestSessionTracks} tracks straight without stopping${r.pulse.longestSessionDay != null ? ' on ${formatWrappedShortDate(r.pulse.longestSessionDay!)}' : ''}.',
-      ));
-    }
-
-    _cards = items;
+    final obs = widget.report.obsessions;
+    final pulse = widget.report.pulse;
+    _Confession item(String badge, String headline, String detail,
+            {WrappedTrackRef? track, WrappedTrackRef? compare}) =>
+        (badge: badge, headline: headline, detail: detail, track: track, compareTrack: compare);
+    _cards = [
+      if (obs.repeatAnthem != null && obs.repeatAnthemPeakDayPlays >= 3)
+        item(
+          'Binge Alert',
+          '${obs.repeatAnthemPeakDayPlays}× IN ONE DAY',
+          '${obs.repeatAnthemDay != null ? 'On ${formatWrappedShortDate(obs.repeatAnthemDay!)}, you' : 'In one day, you'} put "${obs.repeatAnthem!.title}" on loop. Everything okay?',
+          track: obs.repeatAnthem,
+        ),
+      if (obs.lateNightTrack != null && obs.lateNightTrackPlays >= 2)
+        item(
+          'After Midnight',
+          '${obs.lateNightTrackPlays} LATE-NIGHT PLAYS',
+          'Between midnight and 5 AM, you kept reaching for "${obs.lateNightTrack!.title}".',
+          track: obs.lateNightTrack,
+        ),
+      if (pulse.firstTrack != null && obs.topSongs.isNotEmpty)
+        item(
+          'How It Started vs. Ended',
+          'FIRST PLAY ON ${pulse.firstTrackDay != null ? formatWrappedShortDate(pulse.firstTrackDay!) : 'Day 1'}'
+              .toUpperCase(),
+          'You started with "${pulse.firstTrack!.title}" — and crowned "${obs.topSongs.first.title}".',
+          track: pulse.firstTrack,
+          compare: obs.topSongs.first,
+        ),
+      if (pulse.biggestDay != null)
+        item(
+          'Biggest Marathon',
+          formatWrappedDuration(pulse.biggestDay!.listenedMs).toUpperCase(),
+          '${formatWrappedDate(pulse.biggestDay!.localDay)} — ${pulse.biggestDay!.plays} plays in 24 hours${pulse.biggestDay!.topArtist != null ? ', led by ${pulse.biggestDay!.topArtist}' : ''}.',
+          track: pulse.biggestDay!.topTrack,
+        ),
+      if (pulse.longestSessionMs >= 30 * 60 * 1000)
+        item(
+          'Unbroken Session',
+          formatWrappedDuration(pulse.longestSessionMs).toUpperCase(),
+          '${pulse.longestSessionTracks} tracks straight without stopping${pulse.longestSessionDay != null ? ' on ${formatWrappedShortDate(pulse.longestSessionDay!)}' : ''}.',
+        ),
+    ];
   }
 
   void _selectCard(int next) {
     HapticFeedback.selectionClick();
     setState(() => _idx = next % _cards.length);
     final track = _cards[_idx].track;
-    if (track != null && track.isPlayable) {
-      widget.onPreviewTrack(track);
-    }
+    if (track != null && track.isPlayable) widget.onPreviewTrack(track);
   }
+
+  Widget _trackPill(WrappedPalette p, WrappedTrackRef track, String? tag) => GestureDetector(
+        onTap: track.isPlayable
+            ? () {
+                HapticFeedback.selectionClick();
+                widget.onPreviewTrack(track);
+              }
+            : null,
+        child: wrappedBox(
+          color: Colors.black.withValues(alpha: 0.22),
+          padding: const EdgeInsets.all(8),
+          child: wrappedTrackRow(
+            track,
+            titleColor: p.ink,
+            subtitleColor: p.mutedInk,
+            artSize: 38,
+            titleSize: 13.5,
+            subtitleSize: 11,
+            gap: 9,
+            tag: tag,
+            tagColor: p.accent,
+            trailing: track.isPlayable
+                ? Icon(Icons.play_circle_outline_rounded, color: p.accent, size: 20)
+                : null,
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -1357,160 +916,72 @@ class _WrappedConfessionsSlideState extends State<WrappedConfessionsSlide> {
     final p = widget.palette;
     final card = _cards[_idx];
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Let\'s talk about your habits.',
-                style: WrappedType.poster(38, color: p.ink)),
-            const SizedBox(height: 3),
-            Text(
-              'Tap the card to flip (${_idx + 1}/${_cards.length}).',
-              style: WrappedType.body(12.5, color: p.mutedInk),
-            ),
-            const SizedBox(height: 16),
-            GestureDetector(
-              onTap: () => _selectCard(_idx + 1),
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 260),
-                child: Container(
-                  key: ValueKey(_idx),
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(18),
-                  decoration: BoxDecoration(
-                    color: p.cardSurface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: p.accent.withValues(alpha: 0.45),
-                      width: 1.2,
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: p.accent,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              card.badge,
-                              style: WrappedType.heading(11, color: p.onAccent),
-                            ),
-                          ),
-                          const Spacer(),
-                          Text('Tap to flip →',
-                              style: WrappedType.heading(11.5, color: p.mutedInk)),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      Text(card.headline,
-                          style: WrappedType.poster(42, color: p.ink)),
-                      const SizedBox(height: 6),
-                      Text(card.detail,
-                          style: WrappedType.body(13.5, color: p.mutedInk)),
-                      if (card.track != null) ...[
-                        const SizedBox(height: 14),
-                        _trackPill(
-                          p,
-                          card.track!,
-                          card.compareTrack != null ? 'First play' : null,
-                        ),
-                      ],
-                      if (card.compareTrack != null) ...[
-                        const SizedBox(height: 7),
-                        _trackPill(p, card.compareTrack!, '#1 Anthem'),
-                      ],
-                    ],
-                  ),
-                ),
+    return wrappedSlide(wrappedCol([
+      Text('Let\'s talk about your habits.', style: WrappedType.poster(38, color: p.ink)),
+      const SizedBox(height: 3),
+      Text('Tap the card to flip (${_idx + 1}/${_cards.length}).',
+          style: WrappedType.body(12.5, color: p.mutedInk)),
+      const SizedBox(height: 16),
+      GestureDetector(
+        onTap: () => _selectCard(_idx + 1),
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 260),
+          child: wrappedBox(
+            key: ValueKey(_idx),
+            color: p.cardSurface,
+            padding: const EdgeInsets.all(18),
+            radius: 16,
+            borderColor: p.accent.withValues(alpha: 0.45),
+            borderWidth: 1.2,
+            child: wrappedCol([
+              Row(
+                children: [
+                  wrappedPill(card.badge,
+                      bg: p.accent, fg: p.onAccent, padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4)),
+                  const Spacer(),
+                  Text('Tap to flip →', style: WrappedType.heading(11.5, color: p.mutedInk)),
+                ],
               ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                for (var i = 0; i < _cards.length; i++)
-                  GestureDetector(
-                    onTap: () => _selectCard(i),
-                    child: Container(
-                      width: _idx == i ? 22 : 7,
-                      height: 7,
-                      margin: const EdgeInsets.symmetric(horizontal: 3),
-                      decoration: BoxDecoration(
-                        color: _idx == i
-                            ? p.accent
-                            : p.ink.withValues(alpha: 0.25),
-                        borderRadius: BorderRadius.circular(99),
-                      ),
-                    ),
-                  ),
+              const SizedBox(height: 14),
+              Text(card.headline, style: WrappedType.poster(42, color: p.ink)),
+              const SizedBox(height: 6),
+              Text(card.detail, style: WrappedType.body(13.5, color: p.mutedInk)),
+              if (card.track != null) ...[
+                const SizedBox(height: 14),
+                _trackPill(p, card.track!, card.compareTrack != null ? 'First play' : null),
               ],
-            ),
-          ],
+              if (card.compareTrack != null) ...[
+                const SizedBox(height: 7),
+                _trackPill(p, card.compareTrack!, '#1 Anthem'),
+              ],
+            ]),
+          ),
         ),
       ),
-    );
-  }
-
-  Widget _trackPill(WrappedPalette p, WrappedTrackRef track, String? tag) =>
-      GestureDetector(
-        onTap: track.isPlayable
-            ? () {
-                HapticFeedback.selectionClick();
-                widget.onPreviewTrack(track);
-              }
-            : null,
-        child: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.22),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(
-            children: [
-              wrappedTrackArtwork(track, size: 38, radius: 5),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (tag != null)
-                      Text(tag, style: WrappedType.heading(10, color: p.accent)),
-                    Text(
-                      track.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: WrappedType.heading(13.5, color: p.ink),
-                    ),
-                    Text(
-                      track.artist,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: WrappedType.body(11, color: p.mutedInk),
-                    ),
-                  ],
+      const SizedBox(height: 12),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          for (var i = 0; i < _cards.length; i++)
+            GestureDetector(
+              onTap: () => _selectCard(i),
+              child: Container(
+                width: _idx == i ? 22 : 7,
+                height: 7,
+                margin: const EdgeInsets.symmetric(horizontal: 3),
+                decoration: BoxDecoration(
+                  color: _idx == i ? p.accent : p.ink.withValues(alpha: 0.25),
+                  borderRadius: BorderRadius.circular(99),
                 ),
               ),
-              if (track.isPlayable)
-                Icon(Icons.play_circle_outline_rounded,
-                    color: p.accent, size: 20),
-            ],
-          ),
-        ),
-      );
+            ),
+        ],
+      ),
+    ]));
+  }
 }
 
-// SLIDE 7: INTERACTIVE GENRE DNA
-class WrappedInteractiveGenreSlide extends StatefulWidget {
+class WrappedInteractiveGenreSlide extends StatelessWidget {
   const WrappedInteractiveGenreSlide({
     super.key,
     required this.dna,
@@ -1523,160 +994,80 @@ class WrappedInteractiveGenreSlide extends StatefulWidget {
   final WrappedPreviewCallback onPreviewTrack;
 
   @override
-  State<WrappedInteractiveGenreSlide> createState() =>
-      _WrappedInteractiveGenreSlideState();
-}
-
-class _WrappedInteractiveGenreSlideState
-    extends State<WrappedInteractiveGenreSlide> {
-  int _selected = 0;
-
-  @override
   Widget build(BuildContext context) {
-    final p = widget.palette;
-    final dna = widget.dna;
+    final p = palette;
     final subs = dna.topSubGenres.take(6).toList();
-    final active = subs.isNotEmpty
-        ? subs[_selected.clamp(0, subs.length - 1)]
-        : null;
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Your Genre DNA',
-                          style: WrappedType.heading(14, color: p.accent)),
-                      Text(dna.families.first.name.toUpperCase(),
-                          style: WrappedType.poster(52, color: p.ink)),
-                    ],
-                  ),
+    return WrappedLocalState<int>(
+      initial: 0,
+      builder: (_, selected, setSelected) {
+        final active = subs.isNotEmpty ? subs[selected.clamp(0, subs.length - 1)] : null;
+        return wrappedSlide(wrappedCol([
+          wrappedGenreRangeHeader(
+            dna,
+            p,
+            label: 'Your Genre DNA',
+            labelSize: 14,
+            titleSize: 52,
+            scoreSize: 26,
+            rangeLabelSize: 9.5,
+            titleGap: 0,
+          ),
+          Text('${dna.diversityTier} — ${dna.uniqueGenreCount} sub-genres. Tap any genre to hear it.',
+              style: WrappedType.body(13, color: p.mutedInk)),
+          const SizedBox(height: 14),
+          WrappedGenreDnaBar(families: dna.families, height: 18),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: [
+              for (var i = 0; i < subs.length; i++)
+                wrappedChoicePill(
+                  label: '${subs[i].name} ${(subs[i].share * 100).round()}%',
+                  selected: selected == i,
+                  p: p,
+                  fontSize: 12.5,
+                  onTap: () {
+                    setSelected(i);
+                    final t = subs[i].featuredTrack;
+                    if (t != null && t.isPlayable) onPreviewTrack(t);
+                  },
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: p.cardSurface,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    children: [
-                      Text('${dna.diversityScore}',
-                          style: WrappedType.poster(26, color: p.accent)),
-                      Text('RANGE',
-                          style: WrappedType.heading(9.5, color: p.mutedInk)),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            Text(
-              '${dna.diversityTier} — ${dna.uniqueGenreCount} sub-genres. Tap any genre to hear it.',
-              style: WrappedType.body(13, color: p.mutedInk),
-            ),
-            const SizedBox(height: 14),
-            WrappedGenreDnaBar(families: dna.families, height: 18),
+            ],
+          ),
+          if (active != null) ...[
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 7,
-              runSpacing: 7,
-              children: [
-                for (var i = 0; i < subs.length; i++)
-                  GestureDetector(
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      setState(() => _selected = i);
-                      final t = subs[i].featuredTrack;
-                      if (t != null && t.isPlayable) widget.onPreviewTrack(t);
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _selected == i ? p.accent : p.cardSurface,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        '${subs[i].name} ${(subs[i].share * 100).round()}%',
-                        style: WrappedType.heading(
-                          12.5,
-                          color: _selected == i ? p.onAccent : p.ink,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+            wrappedBox(
+              color: p.cardSurface,
+              child: wrappedCol([
+                Text('${active.name} · ${formatWrappedDuration(active.listenedMs)}',
+                    style: WrappedType.heading(14, color: p.accent)),
+                if (active.topArtist != null)
+                  Text('Led by ${active.topArtist}', style: WrappedType.body(12.5, color: p.ink)),
+              ]),
             ),
-            if (active != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${active.name} · ${formatWrappedDuration(active.listenedMs)}',
-                      style: WrappedType.heading(14, color: p.accent),
-                    ),
-                    if (active.topArtist != null)
-                      Text(
-                        'Led by ${active.topArtist}',
-                        style: WrappedType.body(12.5, color: p.ink),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-            if (dna.crossovers.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: p.cardSurface,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Wildest session crossover',
-                        style: WrappedType.heading(11.5, color: p.accent)),
-                    Text(
-                      '${dna.crossovers.first.fromGenre} ↔ ${dna.crossovers.first.toGenre}',
-                      style: WrappedType.heading(17, color: p.ink),
-                    ),
-                    Text(
-                      '${dna.crossovers.first.transitions} back-to-back switches.',
-                      style: WrappedType.body(12, color: p.mutedInk),
-                    ),
-                  ],
-                ),
-              ),
-            ],
           ],
-        ),
-      ),
+          if (dna.crossovers.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            wrappedBox(
+              color: p.cardSurface,
+              child: wrappedCol([
+                Text('Wildest session crossover', style: WrappedType.heading(11.5, color: p.accent)),
+                Text('${dna.crossovers.first.fromGenre} ↔ ${dna.crossovers.first.toGenre}',
+                    style: WrappedType.heading(17, color: p.ink)),
+                Text('${dna.crossovers.first.transitions} back-to-back switches.',
+                    style: WrappedType.body(12, color: p.mutedInk)),
+              ]),
+            ),
+          ],
+        ]));
+      },
     );
   }
 }
 
-// SLIDE 8: INTERACTIVE SEASONS
-class WrappedInteractiveSeasonsSlide extends StatefulWidget {
+class WrappedInteractiveSeasonsSlide extends StatelessWidget {
   const WrappedInteractiveSeasonsSlide({
     super.key,
     required this.seasons,
@@ -1689,110 +1080,69 @@ class WrappedInteractiveSeasonsSlide extends StatefulWidget {
   final WrappedPreviewCallback onPreviewTrack;
 
   @override
-  State<WrappedInteractiveSeasonsSlide> createState() =>
-      _WrappedInteractiveSeasonsSlideState();
-}
-
-class _WrappedInteractiveSeasonsSlideState
-    extends State<WrappedInteractiveSeasonsSlide> {
-  String? _selectedKey;
-
-  @override
-  void initState() {
-    super.initState();
-    final peak = widget.seasons.buckets.fold<WrappedSeasonBucket>(
-      widget.seasons.buckets.first,
-      (best, b) => b.listenedMs > best.listenedMs ? b : best,
-    );
-    _selectedKey = peak.key;
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final p = widget.palette;
-    final seasons = widget.seasons;
-    final selected = seasons.buckets.firstWhere(
-      (b) => b.key == _selectedKey,
-      orElse: () => seasons.buckets.first,
-    );
+    final p = palette;
+    final peakKey = seasons.buckets
+        .fold<WrappedSeasonBucket>(
+            seasons.buckets.first, (best, b) => b.listenedMs > best.listenedMs ? b : best)
+        .key;
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Your musical seasons.',
-                style: WrappedType.heading(14, color: p.accent)),
-            const SizedBox(height: 4),
-            Text(seasons.headline ?? 'How your sound shifted all year',
-                style: WrappedType.heading(20, color: p.ink)),
-            const SizedBox(height: 3),
-            Text('Tap any month bar to hear what defined it.',
-                style: WrappedType.body(12, color: p.mutedInk)),
-            const SizedBox(height: 16),
-            WrappedSeasonsRibbon(
-              buckets: seasons.buckets,
-              ink: p.ink,
-              mutedInk: p.mutedInk,
-              height: 138,
-              selectedKey: _selectedKey,
-              onSelect: (bucket) {
-                HapticFeedback.selectionClick();
-                setState(() => _selectedKey = bucket.key);
-                final track = bucket.signatureTrack;
-                if (track != null && track.isPlayable) {
-                  widget.onPreviewTrack(track);
-                }
-              },
-            ),
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: p.cardSurface,
-                borderRadius: BorderRadius.circular(11),
-                border: Border.all(color: p.accent.withValues(alpha: 0.35)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+    return WrappedLocalState<String>(
+      initial: peakKey,
+      builder: (_, selectedKey, setSelectedKey) {
+        final selected = seasons.buckets
+            .firstWhere((b) => b.key == selectedKey, orElse: () => seasons.buckets.first);
+        return wrappedSlide(wrappedCol([
+          Text('Your musical seasons.', style: WrappedType.heading(14, color: p.accent)),
+          const SizedBox(height: 4),
+          Text(seasons.headline ?? 'How your sound shifted all year',
+              style: WrappedType.heading(20, color: p.ink)),
+          const SizedBox(height: 3),
+          Text('Tap any month bar to hear what defined it.',
+              style: WrappedType.body(12, color: p.mutedInk)),
+          const SizedBox(height: 16),
+          WrappedSeasonsRibbon(
+            buckets: seasons.buckets,
+            ink: p.ink,
+            mutedInk: p.mutedInk,
+            height: 138,
+            selectedKey: selectedKey,
+            onSelect: (bucket) {
+              HapticFeedback.selectionClick();
+              setSelectedKey(bucket.key);
+              final track = bucket.signatureTrack;
+              if (track != null && track.isPlayable) onPreviewTrack(track);
+            },
+          ),
+          const SizedBox(height: 12),
+          wrappedBox(
+            color: p.cardSurface,
+            radius: 11,
+            borderColor: p.accent.withValues(alpha: 0.35),
+            child: wrappedCol([
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      Text('${selected.label} Spotlight',
-                          style: WrappedType.heading(13.5, color: p.accent)),
-                      const Spacer(),
-                      Text(
-                        '${formatWrappedDuration(selected.listenedMs)} • ${selected.plays} plays',
-                        style: WrappedType.body(11.5, color: p.mutedInk),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    selected.topSubGenre ?? selected.topArtist ?? 'Active month',
-                    style: WrappedType.heading(16.5, color: p.ink),
-                  ),
-                  if (selected.signatureTrack != null)
-                    Text(
-                      'Anthem: ${selected.signatureTrack!.title}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: WrappedType.body(12, color: p.mutedInk),
-                    ),
+                  Text('${selected.label} Spotlight', style: WrappedType.heading(13.5, color: p.accent)),
+                  const Spacer(),
+                  Text('${formatWrappedDuration(selected.listenedMs)} • ${selected.plays} plays',
+                      style: WrappedType.body(11.5, color: p.mutedInk)),
                 ],
               ),
-            ),
-          ],
-        ),
-      ),
+              const SizedBox(height: 3),
+              Text(selected.topSubGenre ?? selected.topArtist ?? 'Active month',
+                  style: WrappedType.heading(16.5, color: p.ink)),
+              if (selected.signatureTrack != null)
+                wrappedEllipsis('Anthem: ${selected.signatureTrack!.title}',
+                    WrappedType.body(12, color: p.mutedInk)),
+            ]),
+          ),
+        ]));
+      },
     );
   }
 }
 
-// SLIDE 9: INTERACTIVE 24-HOUR CLOCK
-class WrappedInteractiveCircadianSlide extends StatefulWidget {
+class WrappedInteractiveCircadianSlide extends StatelessWidget {
   const WrappedInteractiveCircadianSlide({
     super.key,
     required this.circadian,
@@ -1805,263 +1155,111 @@ class WrappedInteractiveCircadianSlide extends StatefulWidget {
   final WrappedPreviewCallback onPreviewTrack;
 
   @override
-  State<WrappedInteractiveCircadianSlide> createState() =>
-      _WrappedInteractiveCircadianSlideState();
-}
-
-class _WrappedInteractiveCircadianSlideState
-    extends State<WrappedInteractiveCircadianSlide> {
-  int _selected = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    var best = 0;
-    for (var i = 1; i < widget.circadian.windows.length; i++) {
-      if (widget.circadian.windows[i].listenedMs >
-          widget.circadian.windows[best].listenedMs) {
-        best = i;
-      }
-    }
-    _selected = best;
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final p = widget.palette;
-    final circ = widget.circadian;
+    final p = palette;
+    var best = 0;
+    for (var i = 1; i < circadian.windows.length; i++) {
+      if (circadian.windows[i].listenedMs > circadian.windows[best].listenedMs) best = i;
+    }
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Your 24-hour soundtrack.',
-                style: WrappedType.heading(14, color: p.accent)),
-            const SizedBox(height: 8),
-            Center(
-              child: WrappedCircadianClock(
-                circadian: circ,
-                ink: p.ink,
-                mutedInk: p.mutedInk,
-                size: 168,
-              ),
-            ),
-            const SizedBox(height: 12),
-            for (var i = 0; i < circ.windows.length; i++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: GestureDetector(
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    setState(() => _selected = i);
-                    final t = circ.windows[i].signatureTrack;
-                    if (t != null && t.isPlayable) widget.onPreviewTrack(t);
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _selected == i
-                          ? p.accent.withValues(alpha: 0.2)
-                          : p.cardSurface,
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(
-                        color: _selected == i
-                            ? p.accent
-                            : p.ink.withValues(alpha: 0.12),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 78,
-                          child: Text(
-                            circ.windows[i].label,
-                            style: WrappedType.heading(
-                              12.5,
-                              color: _selected == i ? p.accent : p.mutedInk,
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: Text(
-                            circ.windows[i].topGenre ??
-                                circ.windows[i].topArtist ??
-                                '—',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: WrappedType.heading(14, color: p.ink),
-                          ),
-                        ),
-                        Text('${(circ.windows[i].share * 100).round()}%',
-                            style: WrappedType.heading(13, color: p.accent)),
-                      ],
+    return WrappedLocalState<int>(
+      initial: best,
+      builder: (_, selected, setSelected) => wrappedSlide(wrappedCol([
+        Text('Your 24-hour soundtrack.', style: WrappedType.heading(14, color: p.accent)),
+        const SizedBox(height: 8),
+        Center(child: WrappedCircadianClock(circadian: circadian, ink: p.ink, mutedInk: p.mutedInk, size: 168)),
+        const SizedBox(height: 12),
+        for (var i = 0; i < circadian.windows.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: wrappedSelectableCard(
+              selected: selected == i,
+              p: p,
+              radius: 9,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setSelected(i);
+                final t = circadian.windows[i].signatureTrack;
+                if (t != null && t.isPlayable) onPreviewTrack(t);
+              },
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 78,
+                    child: Text(circadian.windows[i].label,
+                        style: WrappedType.heading(12.5, color: selected == i ? p.accent : p.mutedInk)),
+                  ),
+                  Expanded(
+                    child: wrappedEllipsis(
+                      circadian.windows[i].topGenre ?? circadian.windows[i].topArtist ?? '—',
+                      WrappedType.heading(14, color: p.ink),
                     ),
                   ),
-                ),
+                  Text('${(circadian.windows[i].share * 100).round()}%',
+                      style: WrappedType.heading(13, color: p.accent)),
+                ],
               ),
-          ],
-        ),
-      ),
+            ),
+          ),
+      ])),
     );
   }
 }
 
-// SLIDE 10: INTERACTIVE ERA TIME MACHINE
-class WrappedInteractiveEraSlide extends StatefulWidget {
-  const WrappedInteractiveEraSlide({
-    super.key,
-    required this.timeMachine,
-    required this.palette,
-  });
+class WrappedInteractiveEraSlide extends StatelessWidget {
+  const WrappedInteractiveEraSlide({super.key, required this.timeMachine, required this.palette});
 
   final WrappedTimeMachine timeMachine;
   final WrappedPalette palette;
 
   @override
-  State<WrappedInteractiveEraSlide> createState() =>
-      _WrappedInteractiveEraSlideState();
-}
-
-class _WrappedInteractiveEraSlideState
-    extends State<WrappedInteractiveEraSlide> {
-  int _selected = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    var best = 0;
-    for (var i = 1; i < widget.timeMachine.decades.length; i++) {
-      if (widget.timeMachine.decades[i].share >
-          widget.timeMachine.decades[best].share) {
-        best = i;
-      }
-    }
-    _selected = best;
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final p = widget.palette;
-    final tm = widget.timeMachine;
-    final selected = tm.decades.isNotEmpty
-        ? tm.decades[_selected.clamp(0, tm.decades.length - 1)]
-        : null;
+    final p = palette;
+    var best = 0;
+    for (var i = 1; i < timeMachine.decades.length; i++) {
+      if (timeMachine.decades[i].share > timeMachine.decades[best].share) best = i;
+    }
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Your musical soul lives in',
-                style: WrappedType.heading(15, color: p.mutedInk)),
-            WrappedCountUp(
-              target: tm.medianYear,
-              builder: (v) =>
-                  Text('$v', style: WrappedType.poster(84, color: p.accent)),
+    return WrappedLocalState<int>(
+      initial: best,
+      builder: (_, selectedIdx, setSelectedIdx) {
+        final selected = timeMachine.decades.isNotEmpty
+            ? timeMachine.decades[selectedIdx.clamp(0, timeMachine.decades.length - 1)]
+            : null;
+        return wrappedSlide(wrappedCol([
+          Text('Your musical soul lives in', style: WrappedType.heading(15, color: p.mutedInk)),
+          WrappedCountUp(
+            target: timeMachine.medianYear,
+            builder: (v) => Text('$v', style: WrappedType.poster(84, color: p.accent)),
+          ),
+          Text(timeMachine.eraLabel.toUpperCase(), style: WrappedType.heading(20, color: p.ink)),
+          const SizedBox(height: 14),
+          if (timeMachine.decades.isNotEmpty) ...[
+            WrappedDecadeBars(
+              decades: timeMachine.decades,
+              accent: p.accent,
+              ink: p.ink,
+              mutedInk: p.mutedInk,
+              height: 122,
+              selectedIndex: selectedIdx,
+              onSelect: setSelectedIdx,
             ),
-            Text(tm.eraLabel.toUpperCase(),
-                style: WrappedType.heading(20, color: p.ink)),
-            const SizedBox(height: 14),
-            if (tm.decades.isNotEmpty) ...[
-              SizedBox(
-                height: 122,
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    for (var i = 0; i < tm.decades.length; i++)
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            setState(() => _selected = i);
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 3),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                Text(
-                                  '${(tm.decades[i].share * 100).round()}%',
-                                  style: WrappedType.heading(
-                                    10.5,
-                                    color: _selected == i ? p.accent : p.ink,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Expanded(
-                                  child: Align(
-                                    alignment: Alignment.bottomCenter,
-                                    child: FractionallySizedBox(
-                                      heightFactor: (tm.decades[i].share /
-                                              tm.decades.fold<double>(
-                                                0.01,
-                                                (m, d) => math.max(m, d.share),
-                                              ))
-                                          .clamp(0.14, 1.0),
-                                      child: AnimatedContainer(
-                                        duration:
-                                            const Duration(milliseconds: 200),
-                                        decoration: BoxDecoration(
-                                          color: _selected == i
-                                              ? p.accent
-                                              : p.ink.withValues(alpha: 0.32),
-                                          borderRadius: BorderRadius.circular(4),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 5),
-                                Text(
-                                  tm.decades[i].label,
-                                  style: WrappedType.heading(
-                                    11.5,
-                                    color: _selected == i ? p.ink : p.mutedInk,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+            if (selected?.definingAlbum != null) ...[
+              const SizedBox(height: 12),
+              wrappedBox(
+                color: p.cardSurface,
+                child: wrappedCol([
+                  Text('Defining ${selected!.label} album', style: WrappedType.heading(11.5, color: p.accent)),
+                  wrappedEllipsis(
+                    '${selected.definingAlbum!.title} — ${selected.definingAlbum!.artist}',
+                    WrappedType.heading(15, color: p.ink),
+                  ),
+                ]),
               ),
-              if (selected?.definingAlbum != null) ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: p.cardSurface,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Defining ${selected!.label} album',
-                          style: WrappedType.heading(11.5, color: p.accent)),
-                      Text(
-                        '${selected.definingAlbum!.title} — ${selected.definingAlbum!.artist}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: WrappedType.heading(15, color: p.ink),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
             ],
           ],
-        ),
-      ),
+        ]));
+      },
     );
   }
 }

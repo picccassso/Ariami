@@ -8,31 +8,27 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ariami_core/models/lyrics_models.dart';
-import '../../models/api_models.dart';
 import '../../database/download_database.dart';
+import '../../models/api_models.dart';
 import '../../models/download_task.dart';
 import '../../models/quality_settings.dart';
 import '../api/api_client.dart';
 import '../api/connection_service.dart';
 import '../cache/cache_manager.dart';
-import '../quality/quality_settings_service.dart';
-import 'download_queue.dart';
-import 'local_artwork_extractor.dart';
-import 'download_helpers.dart';
-import 'native_download_service.dart';
 import '../library/album_metadata_resolver.dart';
 import '../library/library_repository.dart';
+import '../quality/quality_settings_service.dart';
+import 'download_helpers.dart';
+import 'download_queue.dart';
+import 'local_artwork_extractor.dart';
+import 'native_download_service.dart';
 
 part 'download_manager_initialization_impl.dart';
 part 'download_manager_operations_impl.dart';
 part 'download_manager_transfer_impl.dart';
 part 'download_manager_maintenance_impl.dart';
 
-/// Active-slot ceiling while cooler downloads mode is enabled.
 const int coolerModeMaxConcurrentDownloads = 2;
-
-/// Duty-cycle rest inserted after each completed transfer while cooler
-/// downloads mode is enabled.
 const Duration coolerModeSlotRefillRest = Duration(milliseconds: 1500);
 
 class DownloadManager {
@@ -43,30 +39,18 @@ class DownloadManager {
   late DownloadDatabase _database;
   late Dio _dio;
 
-  final DownloadQueue _queue = DownloadQueue();
+  final _queue = DownloadQueue();
   final Map<String, CancelToken> _activeDownloads = {};
-  final Map<String, double> _activeProgress =
-      {}; // Track progress separately to avoid queue updates
-
-  /// IDs of the tasks currently occupying a concurrency slot.
-  ///
-  /// Keyed by task rather than counted, so acquiring and releasing are both
-  /// idempotent: a transfer that unwinds through more than one path (an error
-  /// thrown after the success path already released, a native poll that both
-  /// falls through and throws) can no longer double-release and let the queue
-  /// run above its limit, and a path that forgets to release leaks one slot
-  /// for that task instead of corrupting the count for every later download.
   final Set<String> _slotHolders = <String>{};
-
-  /// Song IDs with a downloaded lyrics file, so badges can check synchronously.
   final Set<String> _downloadedLyricsIds = <String>{};
-  int _maxConcurrentDownloads = 10; // Max concurrent downloads allowed
-  final StreamController<DownloadProgress> _progressController =
-      StreamController<DownloadProgress>.broadcast();
-  final StreamController<List<DownloadTask>> _queueController =
-      StreamController<List<DownloadTask>>.broadcast();
-  final math.Random _retryRandom = math.Random();
+  final _progressController = StreamController<DownloadProgress>.broadcast();
+  final _queueController = StreamController<List<DownloadTask>>.broadcast();
+  final _retryRandom = math.Random();
   final Map<String, String> _persistedTaskSignatures = {};
+  final _qualityService = QualitySettingsService();
+  final _nativeDownloadService = NativeDownloadService();
+
+  int _maxConcurrentDownloads = 10;
   List<DownloadTask>? _pendingPersistenceSnapshot;
   bool _persistenceInFlight = false;
   Completer<void>? _persistenceIdleCompleter;
@@ -78,58 +62,35 @@ class DownloadManager {
   bool _initialized = false;
   Future<void>? _initFuture;
   String? _downloadPath;
-  String? _lastKnownServerId;
-  String? _lastKnownUserId;
   bool _isAppInForeground = true;
   bool _coolerDownloadsEnabled = false;
-
-  /// Tail of the serialized artwork-caching worker; artwork jobs chain onto it
-  /// so bulk downloads do not start unbounded tag parses or image requests.
   Future<void> _artworkWorkTail = Future.value();
-
-  /// Tail of the serialized lyrics sync, so overlapping passes never write the
-  /// same lyrics file concurrently.
   Future<void> _lyricsSyncTail = Future.value();
-
-  /// Fire-and-forget maintenance kicked off by [initialize].
   Future<void>? _startupWork;
-  final QualitySettingsService _qualityService = QualitySettingsService();
-  final NativeDownloadService _nativeDownloadService = NativeDownloadService();
+
+  final Set<String> sessionTaskIds = <String>{};
+  int? sessionExpectedTaskCount;
 
   String get _preferredDownloadFormat =>
       Platform.isIOS || Platform.isMacOS ? 'm4a' : 'opus';
 
   Stream<DownloadProgress> get progressStream => _progressController.stream;
-
   Stream<List<DownloadTask>> get queueStream => _queueController.stream;
-
   List<DownloadTask> get queue => _getScopedQueue();
-
-  /// Re-compute and re-broadcast the scoped queue on [queueStream].
-  ///
-  /// The scoped queue depends on the current connection scope (server + user),
-  /// which the queue itself does not emit on when it changes. A background
-  /// reconnect attempt transiently sets the API client (and therefore the
-  /// scope) before it fails, so the one-shot startup queue broadcast can be
-  /// computed under the wrong scope and leave downloads looking unavailable
-  /// until the next queue change or an app restart. Call this when the scope
-  /// settles (connect/disconnect) so consumers refresh against the final scope.
-  void refreshScopedQueueBroadcast() => _refreshScopedQueueBroadcastImpl();
-
-  /// Authoritative count of downloads currently occupying a concurrency slot.
   int get activeDownloadCount => _slotHolders.length;
+  bool get isInitialized => _initialized;
 
-  /// Tasks observed in pending/downloading/paused state during this app
-  /// session. Used by the downloads screen to anchor "X / Y" totals so old
-  /// library downloads don't inflate the denominator and the count stays
-  /// stable when the screen is closed and reopened mid-batch.
-  final Set<String> sessionTaskIds = <String>{};
+  bool get hasActiveOrPendingDownloads =>
+      _initialized &&
+      _getScopedQueue().any((t) =>
+          t.status == DownloadStatus.downloading ||
+          t.status == DownloadStatus.pending);
 
-  /// Fixed size of the current server-resolved batch.
-  ///
-  /// Download-job items arrive in pages, so deriving the denominator from the
-  /// queue makes "X of Y" grow while pagination runs.
-  int? sessionExpectedTaskCount;
+  void refreshScopedQueueBroadcast() {
+    if (!_initialized) return;
+    _invalidateScopedQueueCache();
+    _queueController.add(_getScopedQueue());
+  }
 
   void beginDownloadSession({required int expectedTaskCount}) {
     sessionTaskIds.clear();
@@ -147,39 +108,130 @@ class DownloadManager {
     sessionExpectedTaskCount = sessionTaskIds.length;
   }
 
-  bool get isInitialized => _initialized;
-
-  /// Initialize the download manager.
-  ///
-  /// Idempotent: concurrent or repeat callers (the startup warm-up and the
-  /// library's lazy `_ensureInitialized`) share a single initialization so the
-  /// database and queue are never loaded more than once.
   Future<void> initialize() => _initFuture ??= _initializeImpl();
 
-  void setMaxConcurrentDownloads(int maxConcurrent) =>
-      _setMaxConcurrentDownloadsImpl(maxConcurrent);
+  void setMaxConcurrentDownloads(int maxConcurrent) {
+    final clamped = math.max(1, maxConcurrent);
+    if (_maxConcurrentDownloads == clamped) return;
+    _maxConcurrentDownloads = clamped;
+    if (_initialized) _fillDownloadSlots();
+  }
 
-  /// Update app foreground state so Android can choose the fastest safe backend.
-  void setAppInForeground(bool isForeground) =>
-      _setAppInForegroundImpl(isForeground);
+  void setAppInForeground(bool isForeground) {
+    if (_isAppInForeground == isForeground) return;
+    _isAppInForeground = isForeground;
+    if (isForeground && _initialized) _fillDownloadSlots();
+  }
 
-  /// Create a server-managed download job and enqueue its items page-by-page.
-  ///
-  /// Used by "Download All" flows to avoid client-side enqueue storms.
   Future<int> enqueueDownloadJob({
     List<String> songIds = const <String>[],
     List<String> albumIds = const <String>[],
     List<String> playlistIds = const <String>[],
     StreamingQuality? downloadQuality,
     bool? downloadOriginal,
-  }) =>
-      _enqueueDownloadJobImpl(
-        songIds: songIds,
-        albumIds: albumIds,
-        playlistIds: playlistIds,
-        downloadQuality: downloadQuality,
-        downloadOriginal: downloadOriginal,
+  }) async {
+    final ctx = await _prepareDownload(downloadQuality, downloadOriginal);
+    if (ctx == null) return 0;
+
+    final normSongs = _normalizeIds(songIds);
+    final normAlbums = _normalizeIds(albumIds);
+    final normPlaylists = _normalizeIds(playlistIds);
+    if (normSongs.isEmpty && normAlbums.isEmpty && normPlaylists.isEmpty) {
+      return 0;
+    }
+
+    var localSongsById = const <String, SongModel>{};
+    try {
+      localSongsById = {
+        for (final s in await ConnectionService().libraryReadFacade.getSongs())
+          s.id: s,
+      };
+    } catch (_) {}
+
+    final createResponse = await ctx.apiClient.createV2DownloadJob(
+      DownloadJobCreateRequest(
+        songIds: normSongs,
+        albumIds: normAlbums,
+        playlistIds: normPlaylists,
+        quality:
+            (ctx.original ? StreamingQuality.high : ctx.quality).toApiParam(),
+        downloadOriginal: ctx.original,
+      ),
+    );
+    beginDownloadSession(expectedTaskCount: createResponse.itemCount);
+
+    final jobQuality = StreamingQuality.fromString(createResponse.quality);
+    String? cursor;
+    var hasMore = true;
+    var queuedCount = 0;
+
+    while (hasMore) {
+      final page = await ctx.apiClient.getV2DownloadJobItems(
+        createResponse.jobId,
+        cursor: cursor,
+        limit: 100,
       );
+      final batch = <DownloadTask>[];
+      final existingTasks = <DownloadTask>[];
+
+      for (final item in page.items) {
+        if (item.status.toLowerCase() != 'pending') continue;
+        final taskId = 'song_${item.songId}';
+        sessionTaskIds.add(taskId);
+        var existing = _getScopedTask(taskId);
+        if (existing != null) {
+          final genre = localSongsById[item.songId]?.genre;
+          if (genre != null && genre != existing.genre) {
+            final replacement = _copyTask(existing, genre: genre);
+            if (_queue.replaceTask(existing.id, replacement)) {
+              existing = replacement;
+            }
+          }
+          existingTasks.add(existing);
+          continue;
+        }
+        batch.add(_createPendingTask(
+          apiClient: ctx.apiClient,
+          songId: item.songId,
+          title: _resolveDownloadTitle(item),
+          artist: _resolveDownloadArtist(item),
+          genre: localSongsById[item.songId]?.genre,
+          albumId: item.albumId,
+          albumName: item.albumName,
+          albumArtist: item.albumArtist,
+          albumArt: item.albumId != null
+              ? '${ctx.apiClient.baseUrl}/artwork/${item.albumId}'
+              : '',
+          downloadQuality: jobQuality,
+          downloadOriginal: createResponse.downloadOriginal,
+          duration: item.durationSeconds,
+          trackNumber: item.trackNumber,
+          totalBytes: item.fileSizeBytes ?? 0,
+        ));
+      }
+
+      final requeued = await _requeueExistingTasksForDownload(existingTasks);
+      if (batch.isNotEmpty) {
+        sessionTaskIds.addAll(batch.map((t) => t.id));
+        _queue.enqueueBatch(batch);
+      }
+      queuedCount += batch.length + requeued;
+      if (batch.isNotEmpty || requeued > 0) _fillDownloadSlots();
+
+      hasMore = page.pageInfo.hasMore;
+      cursor = page.pageInfo.nextCursor;
+      if (hasMore && (cursor == null || cursor.isEmpty)) break;
+    }
+
+    sessionExpectedTaskCount = sessionTaskIds.length;
+    _fillDownloadSlots();
+    try {
+      await ctx.apiClient.cancelV2DownloadJob(createResponse.jobId);
+    } catch (e) {
+      debugPrint('[DownloadManager] Failed to cancel download job: $e');
+    }
+    return queuedCount;
+  }
 
   Future<void> downloadSong({
     required String songId,
@@ -195,22 +247,57 @@ class DownloadManager {
     int duration = 0,
     int? trackNumber,
     required int totalBytes,
-  }) =>
-      _downloadSongImpl(
-        songId: songId,
-        title: title,
-        artist: artist,
-        genre: genre,
-        albumId: albumId,
-        albumName: albumName,
-        albumArtist: albumArtist,
-        albumArt: albumArt,
-        downloadQuality: downloadQuality,
-        downloadOriginal: downloadOriginal,
-        duration: duration,
-        trackNumber: trackNumber,
-        totalBytes: totalBytes,
-      );
+  }) async {
+    final ctx = await _prepareDownload(downloadQuality, downloadOriginal);
+    if (ctx == null) return;
+
+    final resolvedAlbum = await AlbumMetadataResolver().resolve(albumId);
+    if (albumName?.trim().isEmpty ?? true) albumName = resolvedAlbum?.title;
+    if (albumArtist?.trim().isEmpty ?? true) {
+      albumArtist = resolvedAlbum?.artist;
+    }
+
+    var existing = _getScopedTask('song_$songId');
+    if (existing != null) {
+      final albumMissing = resolvedAlbum != null &&
+          ((existing.albumName?.trim().isEmpty ?? true) ||
+              (existing.albumArtist?.trim().isEmpty ?? true));
+      if (albumMissing || (genre != null && genre != existing.genre)) {
+        final replacement = _copyTask(
+          existing,
+          albumName: resolvedAlbum?.title,
+          albumArtist: resolvedAlbum?.artist,
+          albumArt: resolvedAlbum?.coverArt,
+          genre: genre,
+        );
+        if (_queue.replaceTask(existing.id, replacement)) existing = replacement;
+      }
+      if (await _requeueExistingTasksForDownload([existing]) > 0) {
+        _fillDownloadSlots();
+      }
+      return;
+    }
+
+    final task = _createPendingTask(
+      apiClient: ctx.apiClient,
+      songId: songId,
+      title: title,
+      artist: artist,
+      genre: genre,
+      albumId: albumId,
+      albumName: albumName,
+      albumArtist: albumArtist,
+      albumArt: albumArt,
+      downloadQuality: ctx.quality,
+      downloadOriginal: ctx.original,
+      duration: duration,
+      trackNumber: trackNumber,
+      totalBytes: totalBytes,
+    );
+    sessionTaskIds.add(task.id);
+    _queue.enqueue(task);
+    _fillDownloadSlots();
+  }
 
   Future<void> downloadAlbum({
     required List<Map<String, dynamic>> songs,
@@ -219,115 +306,173 @@ class DownloadManager {
     String? albumArtist,
     StreamingQuality? downloadQuality,
     bool? downloadOriginal,
-  }) =>
-      _downloadAlbumImpl(
-        songs: songs,
-        albumId: albumId,
-        albumName: albumName,
-        albumArtist: albumArtist,
-        downloadQuality: downloadQuality,
-        downloadOriginal: downloadOriginal,
-      );
+  }) async {
+    final ctx = await _prepareDownload(downloadQuality, downloadOriginal);
+    if (ctx == null) return;
+
+    final newTasks = <DownloadTask>[];
+    final existingTasks = <DownloadTask>[];
+    for (final song in songs) {
+      final songId = song['id'] as String;
+      final existing = _getScopedTask('song_$songId');
+      if (existing != null) {
+        existingTasks.add(existing);
+        continue;
+      }
+      newTasks.add(_createPendingTask(
+        apiClient: ctx.apiClient,
+        songId: songId,
+        title: song['title'] as String,
+        artist: song['artist'] as String,
+        genre: song['genre'] as String?,
+        albumId: albumId ?? song['albumId'] as String?,
+        albumName: albumName ?? song['albumName'] as String?,
+        albumArtist: albumArtist ?? song['albumArtist'] as String?,
+        albumArt: song['albumArt'] as String,
+        downloadQuality: ctx.quality,
+        downloadOriginal: ctx.original,
+        duration: song['duration'] as int? ?? 0,
+        trackNumber: song['trackNumber'] as int?,
+        totalBytes: song['fileSize'] as int,
+      ));
+    }
+
+    final requeued = await _requeueExistingTasksForDownload(existingTasks);
+    if (newTasks.isNotEmpty) {
+      sessionTaskIds.addAll(newTasks.map((t) => t.id));
+      _queue.enqueueBatch(newTasks);
+    }
+    if (newTasks.isNotEmpty || requeued > 0) _fillDownloadSlots();
+  }
 
   void pauseDownload(String taskId) => _pauseDownloadImpl(taskId);
-
   Future<void> resumeDownload(String taskId) => _resumeDownloadImpl(taskId);
+  Future<void> retryDownload(String taskId) => _retryDownloadImpl(taskId);
+  void cancelDownload(String taskId) => _cancelDownloadImpl(taskId);
 
-  Future<int> resumeInterruptedDownloads() => _resumeInterruptedDownloadsImpl();
+  Future<int> resumeInterruptedDownloads() async {
+    await _ensureInitialized();
+    return _resumeInterruptedDownloadsWhere(isInterruptedDownloadTask);
+  }
 
-  /// Resume downloads paused by a foreground lifecycle interruption.
-  Future<int> resumeLifecycleInterruptedDownloads() =>
-      _resumeLifecycleInterruptedDownloadsImpl();
+  Future<int> resumeLifecycleInterruptedDownloads() async {
+    await _ensureInitialized();
+    return _resumeInterruptedDownloadsWhere(
+      (t) =>
+          t.status == DownloadStatus.paused &&
+          t.errorMessage == lifecycleDownloadPauseMessage,
+    );
+  }
 
-  Future<int> cancelInterruptedDownloads() => _cancelInterruptedDownloadsImpl();
+  Future<int> cancelInterruptedDownloads() async {
+    await _ensureInitialized();
+    final tasks = _getScopedQueue().where(isInterruptedDownloadTask).toList();
+    await _cancelTasks(tasks);
+    return tasks.length;
+  }
 
-  int getInterruptedDownloadCount() => _getInterruptedDownloadCountImpl();
+  int getInterruptedDownloadCount() =>
+      _getScopedQueue().where(isInterruptedDownloadTask).length;
 
-  /// Hand active downloads to the native background backend (Android) so
-  /// they continue after the app leaves the foreground. Returns the number
-  /// of transfers handed off; 0 when native continuation is unavailable and
-  /// the caller should fall back to pausing.
   Future<int> continueDownloadsInBackground() =>
       _continueDownloadsInBackgroundImpl();
 
-  bool get hasActiveOrPendingDownloads {
-    if (!_initialized) return false;
-    return _getScopedQueue().any((task) =>
-        task.status == DownloadStatus.downloading ||
-        task.status == DownloadStatus.pending);
+  Future<void> pauseDownloadsForAppClosure() =>
+      _pauseAndFlushFor(appClosedDownloadPauseMessage);
+
+  Future<void> pauseDownloadsForLifecycleInterruption() =>
+      _pauseAndFlushFor(lifecycleDownloadPauseMessage);
+
+  Future<void> _pauseAndFlushFor(String reason) async {
+    if (!_initialized) return;
+    _pauseScopedDownloadsForInterruption(reasonMessage: reason);
+    await _waitForQueuePersistence();
   }
 
-  /// Pause active/pending downloads and flush queue state when app closes.
-  Future<void> pauseDownloadsForAppClosure() =>
-      _pauseDownloadsForAppClosureImpl();
+  Future<bool> isSongDownloaded(String songId) async {
+    await _ensureInitialized();
+    return _getScopedTask('song_$songId')?.status == DownloadStatus.completed;
+  }
 
-  /// Pause active/pending downloads for a temporary app lifecycle interruption.
-  Future<void> pauseDownloadsForLifecycleInterruption() =>
-      _pauseDownloadsForLifecycleInterruptionImpl();
+  String? getDownloadedSongPath(String songId) {
+    final task = _getScopedTask('song_$songId');
+    return task?.status == DownloadStatus.completed
+        ? _getSongFilePath(songId, fileExtension: task!.downloadFileExtension)
+        : null;
+  }
 
-  Future<void> retryDownload(String taskId) => _retryDownloadImpl(taskId);
+  String? getAnyDownloadedSongPathForAlbum(String albumId) {
+    final normalized = albumId.trim();
+    if (normalized.isEmpty) return null;
+    for (final task in _getScopedQueue()) {
+      if (task.status == DownloadStatus.completed &&
+          task.albumId == normalized) {
+        return _getSongFilePath(
+          task.songId,
+          fileExtension: task.downloadFileExtension,
+        );
+      }
+    }
+    return null;
+  }
 
-  void cancelDownload(String taskId) => _cancelDownloadImpl(taskId);
-
-  Future<bool> isSongDownloaded(String songId) => _isSongDownloadedImpl(songId);
-
-  String? getDownloadedSongPath(String songId) =>
-      _getDownloadedSongPathImpl(songId);
-
-  /// Get any downloaded local file path for a given album.
-  /// Returns null when the album has no completed downloads.
-  String? getAnyDownloadedSongPathForAlbum(String albumId) =>
-      _getAnyDownloadedSongPathForAlbumImpl(albumId);
-
-  /// Whether a durable `<songId>.lyrics.json` was saved with the download.
   bool hasDownloadedLyrics(String songId) =>
       _downloadedLyricsIds.contains(songId);
 
   Future<SongLyrics?> getDownloadedLyrics(String songId) =>
       _getDownloadedLyricsImpl(songId);
 
-  /// Fetch lyrics for downloaded songs the library now marks as having them.
-  ///
-  /// Lyrics are otherwise only fetched when a download completes, so lyrics
-  /// added on the server later never reached songs already on the device.
-  /// With [refreshAll], every downloaded song with lyrics is re-fetched so
-  /// edited lyrics are picked up too. Returns the number of lyrics saved.
   Future<int> syncDownloadedLyrics({bool refreshAll = false}) {
     final run = _lyricsSyncTail
         .then((_) => _syncDownloadedLyricsImpl(refreshAll: refreshAll))
         .catchError((Object e) {
-      print('[DownloadManager] Lyrics sync failed: $e');
+      debugPrint('[DownloadManager] Lyrics sync failed: $e');
       return 0;
     });
     _lyricsSyncTail = run;
     return run;
   }
 
-  double getTotalDownloadedSizeMB() => _getTotalDownloadedSizeMBImpl();
+  double getTotalDownloadedSizeMB() {
+    var totalBytes = 0;
+    for (final task in _getScopedQueue()) {
+      if (task.status == DownloadStatus.completed) {
+        totalBytes += task.bytesDownloaded;
+      }
+    }
+    return totalBytes / (1024 * 1024);
+  }
 
-  int getCompletedDownloadCount() => _getCompletedDownloadCountImpl();
+  int getCompletedDownloadCount() => _getScopedQueue()
+      .where((t) => t.status == DownloadStatus.completed)
+      .length;
 
-  QueueStats getQueueStats() => _getQueueStatsImpl();
+  QueueStats getQueueStats() => _buildQueueStats(_getScopedQueue());
 
-  /// Remove downloads that no longer exist in the current library
-  /// Returns the number of tasks removed.
-  Future<int> pruneOrphanedDownloads(Set<String> validSongIds) =>
-      _pruneOrphanedDownloadsImpl(validSongIds);
+  Future<int> pruneOrphanedDownloads(Set<String> validSongIds) async {
+    await _ensureInitialized();
+    final tasks = _getScopedQueue()
+        .where((t) => !validSongIds.contains(t.songId))
+        .toList();
+    await _cancelTasks(tasks);
+    return tasks.length;
+  }
 
-  /// Remove unfinished downloads that no longer exist in a complete library.
-  ///
-  /// A partial bootstrap is not proof that a song was deleted. Requiring the
-  /// caller to identify an authoritative snapshot keeps an incomplete sync
-  /// from cancelling valid queued downloads.
   Future<int> pruneOrphanedIncompleteDownloads(
     Set<String> validSongIds, {
     required bool isAuthoritativeLibrary,
-  }) {
-    if (!isAuthoritativeLibrary) return Future<int>.value(0);
-    return _pruneOrphanedIncompleteDownloadsImpl(validSongIds);
+  }) async {
+    if (!isAuthoritativeLibrary) return 0;
+    await _ensureInitialized();
+    final tasks = _getScopedQueue()
+        .where((t) =>
+            t.status != DownloadStatus.completed &&
+            !validSongIds.contains(t.songId))
+        .toList();
+    await _cancelTasks(tasks);
+    return tasks.length;
   }
 
-  /// Relink completed downloads after path-derived server song IDs change.
   Future<int> relinkOrphanedCompletedDownloads({
     required List<SongModel> librarySongs,
     required List<AlbumModel> libraryAlbums,
@@ -337,17 +482,6 @@ class DownloadManager {
         libraryAlbums: libraryAlbums,
       );
 
-  /// Re-point completed downloads at their current album ID when the album
-  /// identity changed but the song itself is unchanged.
-  ///
-  /// Album IDs are derived from album title+artist, so a server-side metadata
-  /// normalization (e.g. stripping NUL terminators from tags) re-hashes every
-  /// album ID. Song IDs (path-derived) are unaffected, so we match by song and
-  /// adopt the song's current album ID — otherwise the download would be flagged
-  /// as an orphaned "offline copy" even though it is still in the library.
-  ///
-  /// Returns the exact old -> new album ID pairs that were remapped, so callers
-  /// can migrate other album-keyed state (pins, recents) consistently.
   Future<Map<String, String>> migrateDownloadAlbumIds({
     required List<SongModel> librarySongs,
     required List<AlbumModel> libraryAlbums,
@@ -357,8 +491,6 @@ class DownloadManager {
         libraryAlbums: libraryAlbums,
       );
 
-  /// Refresh saved album and genre metadata from an authoritative library
-  /// snapshot so offline copies retain the server's labels.
   Future<int> refreshDownloadAlbumMetadata({
     required List<AlbumModel> libraryAlbums,
     List<SongModel> librarySongs = const <SongModel>[],
@@ -370,64 +502,43 @@ class DownloadManager {
 
   Future<void> clearAllDownloads() => _clearAllDownloadsImpl();
 
-  /// Delete all downloads for a specific album
-  /// Pass null albumId to delete all "Singles" (songs without an album)
-  Future<void> deleteAlbumDownloads(String? albumId) =>
-      _deleteAlbumDownloadsImpl(albumId);
+  Future<void> deleteAlbumDownloads(String? albumId) async {
+    await _ensureInitialized();
+    final tasks =
+        _getScopedQueue().where((t) => t.albumId == albumId).toList();
+    await _cancelTasks(tasks, deleteFiles: true);
+  }
 
-  /// Delete explicit downloads for the given songs.
-  Future<void> deleteSongDownloads(Iterable<String> songIds) =>
-      _deleteSongDownloadsImpl(songIds);
+  Future<void> deleteSongDownloads(Iterable<String> songIds) async {
+    await _ensureInitialized();
+    final ids = songIds.toSet();
+    final tasks =
+        _getScopedQueue().where((t) => ids.contains(t.songId)).toList();
+    await _cancelTasks(tasks, deleteFiles: true);
+  }
 
   bool getWifiOnly() => _database.getWifiOnly();
-
   bool getAutoDownloadFavorites() => _database.getAutoDownloadFavorites();
-
   int? getStorageLimit() => _database.getStorageLimit();
-
   bool getAutoResumeInterruptedOnLaunch() =>
       _database.getAutoResumeInterruptedOnLaunch();
+  bool getCoolerDownloads() => _coolerDownloadsEnabled;
 
   Future<void> setWifiOnly(bool wifiOnly) => _database.setWifiOnly(wifiOnly);
-
   Future<void> setAutoDownloadFavorites(bool auto) =>
       _database.setAutoDownloadFavorites(auto);
-
   Future<void> setStorageLimit(int? limitMB) =>
       _database.setStorageLimit(limitMB);
-
   Future<void> setAutoResumeInterruptedOnLaunch(bool enabled) =>
       _database.setAutoResumeInterruptedOnLaunch(enabled);
 
-  /// Whether cooler downloads mode (fewer slots + rests between files) is on.
-  bool getCoolerDownloads() => _coolerDownloadsEnabled;
-
-  /// Toggle cooler downloads mode. Applies immediately: enabling lets active
-  /// transfers finish and stops refilling slots above the cooler cap;
-  /// disabling refills up to the server's advertised limit.
   Future<void> setCoolerDownloads(bool enabled) async {
     if (_coolerDownloadsEnabled == enabled) return;
     _coolerDownloadsEnabled = enabled;
     await _database.setCoolerDownloads(enabled);
-    print('DownloadManager: Cooler downloads mode set to $enabled');
-    if (_initialized && !enabled) {
-      _fillDownloadSlots();
-    }
+    if (_initialized && !enabled) _fillDownloadSlots();
   }
 
-  /// Completes once the background work [initialize] starts — stale-file
-  /// cleanup, the artwork backfill, and any queued artwork extraction — has
-  /// settled.
-  ///
-  /// Production never waits on this; running it off the startup path is the
-  /// point. Tests do: a suite that deletes its temp directory while these
-  /// passes are still writing inside it fails on the directory vanishing
-  /// mid-write, and takes any database still open in there down with it.
-  ///
-  /// The artwork backfill reaches into [CacheManager], which starts warm-up
-  /// work of its own; a test tearing down a shared directory has to settle
-  /// that separately rather than have this class own another singleton's
-  /// lifecycle.
   @visibleForTesting
   Future<void> settleBackgroundWork() async {
     await _startupWork;
@@ -436,9 +547,8 @@ class DownloadManager {
   }
 
   @visibleForTesting
-  void enqueueTasksForTesting(List<DownloadTask> tasks) {
-    _queue.enqueueBatch(tasks);
-  }
+  void enqueueTasksForTesting(List<DownloadTask> tasks) =>
+      _queue.enqueueBatch(tasks);
 
   @visibleForTesting
   Future<int> cleanupStaleDownloadFiles() => _cleanupStaleDownloadFiles();
@@ -471,7 +581,7 @@ class DownloadManager {
 
 class DownloadProgress {
   final String taskId;
-  final double progress; // 0.0 to 1.0
+  final double progress;
   final int bytesDownloaded;
   final int totalBytes;
 

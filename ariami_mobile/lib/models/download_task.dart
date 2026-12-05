@@ -10,7 +10,7 @@ enum DownloadStatus {
   paused,
   completed,
   failed,
-  cancelled
+  cancelled,
 }
 
 class DownloadTask {
@@ -22,31 +22,24 @@ class DownloadTask {
   final String? genre;
   final String? albumId;
   final String? albumName;
-  final String?
-      albumArtist; // The album's artist (not song artist which may include featured artists)
+  final String? albumArtist;
   final String albumArt;
   final String downloadUrl;
   final StreamingQuality downloadQuality;
   final bool downloadOriginal;
   String downloadFileExtension;
   String? userId;
-  final int duration; // Duration in seconds
+  final int duration;
   final int? trackNumber;
 
   DownloadStatus status;
-  double progress; // 0.0 to 1.0
+  double progress;
   int bytesDownloaded;
-  int totalBytes; // Mutable - updated from HTTP response during download
+  int totalBytes;
   String? errorMessage;
   int retryCount;
   String? nativeBackend;
   String? nativeTaskId;
-
-  /// Validator the server served this file with, kept so a resumed transfer
-  /// can prove with `If-Range` that it is splicing onto the same bytes.
-  ///
-  /// Only present when the server sent one — it withholds the header for
-  /// per-request transcodes, which have no stable identity across runs.
   String? downloadEtag;
 
   static const int maxRetries = 3;
@@ -81,43 +74,43 @@ class DownloadTask {
   }) : downloadFileExtension =
             downloadFileExtension ?? _inferFileExtension(downloadUrl);
 
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'songId': songId,
-      'serverId': serverId,
-      'userId': userId,
-      'title': title,
-      'artist': artist,
-      'genre': genre,
-      'albumId': albumId,
-      'albumName': albumName,
-      'albumArtist': albumArtist,
-      'albumArt': albumArt,
-      'downloadUrl': downloadUrl,
-      'downloadQuality': downloadQuality.name,
-      'downloadOriginal': downloadOriginal,
-      'downloadFileExtension': downloadFileExtension,
-      'duration': duration,
-      'trackNumber': trackNumber,
-      'status': status.toString(),
-      'progress': progress,
-      'bytesDownloaded': bytesDownloaded,
-      'totalBytes': totalBytes,
-      'errorMessage': errorMessage,
-      'retryCount': retryCount,
-      'nativeBackend': nativeBackend,
-      'nativeTaskId': nativeTaskId,
-      'downloadEtag': downloadEtag,
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'songId': songId,
+        'serverId': serverId,
+        'userId': userId,
+        'title': title,
+        'artist': artist,
+        'genre': genre,
+        'albumId': albumId,
+        'albumName': albumName,
+        'albumArtist': albumArtist,
+        'albumArt': albumArt,
+        'downloadUrl': downloadUrl,
+        'downloadQuality': downloadQuality.name,
+        'downloadOriginal': downloadOriginal,
+        'downloadFileExtension': downloadFileExtension,
+        'duration': duration,
+        'trackNumber': trackNumber,
+        'status': status.toString(),
+        'progress': progress,
+        'bytesDownloaded': bytesDownloaded,
+        'totalBytes': totalBytes,
+        'errorMessage': errorMessage,
+        'retryCount': retryCount,
+        'nativeBackend': nativeBackend,
+        'nativeTaskId': nativeTaskId,
+        'downloadEtag': downloadEtag,
+      };
 
   factory DownloadTask.fromJson(Map<String, dynamic> json) {
     final downloadUrl = json['downloadUrl'] as String? ?? '';
     final qualityString = json['downloadQuality'] as String?;
-    final inferredQuality = qualityString != null
+    final quality = qualityString != null
         ? StreamingQuality.fromString(qualityString)
-        : _inferQualityFromUrl(downloadUrl);
+        : StreamingQuality.fromString(
+            Uri.tryParse(downloadUrl)?.queryParameters['quality'],
+          );
 
     return DownloadTask(
       id: json['id'] as String,
@@ -134,12 +127,15 @@ class DownloadTask {
       albumArtist: EncodingUtils.fixEncoding(json['albumArtist'] as String?),
       albumArt: json['albumArt'] as String,
       downloadUrl: downloadUrl,
-      downloadQuality: inferredQuality,
+      downloadQuality: quality,
       downloadOriginal: json['downloadOriginal'] as bool? ?? false,
       downloadFileExtension: json['downloadFileExtension'] as String?,
       duration: json['duration'] as int? ?? 0,
       trackNumber: json['trackNumber'] as int?,
-      status: _parseStatus(json['status'] as String),
+      status: DownloadStatus.values.firstWhere(
+        (s) => s.toString() == json['status'],
+        orElse: () => DownloadStatus.pending,
+      ),
       progress: (json['progress'] as num).toDouble(),
       bytesDownloaded: json['bytesDownloaded'] as int,
       totalBytes: json['totalBytes'] as int,
@@ -151,43 +147,20 @@ class DownloadTask {
     );
   }
 
-  static DownloadStatus _parseStatus(String statusString) {
-    return DownloadStatus.values.firstWhere(
-      (status) => status.toString() == statusString,
-      orElse: () => DownloadStatus.pending,
-    );
-  }
-
-  static StreamingQuality _inferQualityFromUrl(String? url) {
-    if (url == null || url.isEmpty) {
-      return StreamingQuality.high;
-    }
-    final uri = Uri.tryParse(url);
-    final qualityParam = uri?.queryParameters['quality'];
-    return StreamingQuality.fromString(qualityParam);
-  }
-
   static String _inferFileExtension(String url) {
     final format = Uri.tryParse(url)?.queryParameters['format'];
-    if (format == 'opus' || format == 'm4a' || format == 'aac') return format!;
-    // Legacy tasks used .mp3 for originals. The first new transfer replaces
-    // this from Content-Disposition before writing any bytes.
-    return 'mp3';
+    return (format == 'opus' || format == 'm4a' || format == 'aac')
+        ? format!
+        : 'mp3';
   }
 
   bool canRetry() => retryCount < maxRetries && status == DownloadStatus.failed;
 
   int getPercentage() => (progress * 100).toInt();
 
-  String getFormattedBytes() {
-    return formatBytes(bytesDownloaded);
-  }
+  String getFormattedBytes() => formatBytes(bytesDownloaded);
 
-  String getFormattedTotalBytes() {
-    // For completed downloads, use actual downloaded size
-    if (status == DownloadStatus.completed) {
-      return formatBytes(bytesDownloaded);
-    }
-    return formatBytes(totalBytes);
-  }
+  String getFormattedTotalBytes() => formatBytes(
+        status == DownloadStatus.completed ? bytesDownloaded : totalBytes,
+      );
 }

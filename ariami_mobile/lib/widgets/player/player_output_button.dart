@@ -1,84 +1,94 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_chrome_cast/flutter_chrome_cast.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../services/ariami_connect_controller.dart';
 import '../../services/cast/chrome_cast_service.dart';
 import '../../services/playback_manager.dart';
+import '../../utils/constants.dart';
 import '../common/mini_player_aware_bottom_sheet.dart';
 import 'ariami_connect_button.dart';
 
-enum _OutputPickerTarget { ariamiConnect, googleCast }
+enum _OutputTarget { ariamiConnect, googleCast }
 
-/// The device playback is routed to, or null while playing on this phone.
 String? connectedOutputDeviceName(PlaybackManager playbackManager) {
   final cast = ChromeCastService();
   if (cast.isConnected) return cast.connectedDeviceName ?? 'Google Cast';
-  if (playbackManager.isConnectRemoteActive) {
-    return playbackManager.connectRemoteDeviceName;
-  }
-  return null;
+  return playbackManager.isConnectRemoteActive ? playbackManager.connectRemoteDeviceName : null;
 }
 
-/// A quiet "Playing on …" line for layouts whose [PlayerOutputButton] is
-/// icon-only, so a remote device name never has to squeeze into a button row.
-class PlayerOutputCaption extends StatelessWidget {
-  final PlaybackManager playbackManager;
+class PlayerOutputPill extends StatelessWidget {
+  const PlayerOutputPill({
+    super.key,
+    required this.playbackManager,
+    this.iconSize = 18,
+    this.compact = false,
+    this.horizontalPadding = 0,
+  });
 
-  const PlayerOutputCaption({super.key, required this.playbackManager});
+  final PlaybackManager playbackManager;
+  final double iconSize, horizontalPadding;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        ChromeCastService(),
-        AriamiConnectController(),
-        playbackManager,
-      ]),
-      builder: (context, _) {
-        final deviceName = connectedOutputDeviceName(playbackManager);
-        return AnimatedSize(
-          duration: const Duration(milliseconds: 250),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.topCenter,
-          child: SizedBox(
-            width: double.infinity,
-            child: deviceName == null
-                ? null
-                : Text(
-                    'Playing on $deviceName',
-                    key: const ValueKey('player-output-caption'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.primary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                  ),
-          ),
-        );
-      },
+    final fg = context.colors.textPrimary;
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+      decoration: BoxDecoration(
+        color: fg.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: fg.withValues(alpha: 0.12)),
+      ),
+      child: PlayerOutputButton(
+        playbackManager: playbackManager,
+        fallbackLabel: 'Ariami Connect',
+        iconSize: iconSize,
+        compact: compact,
+      ),
     );
   }
 }
 
-/// A single entry point for Ariami Connect and Google Cast.
-///
-/// When playback is remote, the active client name is shown beside the icon so
-/// the player does not need a second connection-status row.
+class PlayerOutputCaption extends StatelessWidget {
+  final PlaybackManager playbackManager;
+  const PlayerOutputCaption({super.key, required this.playbackManager});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([ChromeCastService(), AriamiConnectController(), playbackManager]),
+        builder: (context, _) {
+          final name = connectedOutputDeviceName(playbackManager);
+          return AnimatedSize(
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: SizedBox(
+              width: double.infinity,
+              child: name == null
+                  ? null
+                  : Text(
+                      'Playing on $name',
+                      key: const ValueKey('player-output-caption'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context)
+                          .textTheme
+                          .labelMedium
+                          ?.copyWith(color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600),
+                    ),
+            ),
+          );
+        },
+      );
+}
+
 class PlayerOutputButton extends StatefulWidget {
   final PlaybackManager playbackManager;
-  final bool showDeviceName;
-
-  /// Label shown beside the icon while no device is connected (the connected
-  /// device name always wins). Lets the button double as a standing
-  /// "Ariami Connect" entry, e.g. in the tablet sidebar.
+  final bool showDeviceName, compact;
   final String? fallbackLabel;
-  final Color? connectedColor;
-  final Color? disconnectedColor;
+  final Color? connectedColor, disconnectedColor;
   final double iconSize;
-  final bool compact;
 
   const PlayerOutputButton({
     super.key,
@@ -96,262 +106,161 @@ class PlayerOutputButton extends StatefulWidget {
 }
 
 class _PlayerOutputButtonState extends State<PlayerOutputButton> {
-  final ChromeCastService _castService = ChromeCastService();
-  final AriamiConnectController _connect = AriamiConnectController();
+  final _cast = ChromeCastService();
+  final _connect = AriamiConnectController();
 
   @override
   void initState() {
     super.initState();
-    _castService.initialize();
+    _cast.initialize();
   }
 
-  String? get _connectedDeviceName =>
-      connectedOutputDeviceName(widget.playbackManager);
-
   @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        _castService,
-        _connect,
-        widget.playbackManager,
-      ]),
-      builder: (context, _) {
-        final deviceName = _connectedDeviceName;
-        final isConnected = deviceName != null;
-        final colorScheme = Theme.of(context).colorScheme;
-        final foregroundColor = isConnected
-            ? widget.connectedColor ?? colorScheme.primary
-            : widget.disconnectedColor ??
-                colorScheme.onSurface.withValues(alpha: 0.9);
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([_cast, _connect, widget.playbackManager]),
+        builder: (context, _) {
+          final name = connectedOutputDeviceName(widget.playbackManager);
+          final connected = name != null;
+          final scheme = Theme.of(context).colorScheme;
+          final fg = connected
+              ? widget.connectedColor ?? scheme.primary
+              : widget.disconnectedColor ?? scheme.onSurface.withValues(alpha: 0.9);
+          final label = name ?? widget.fallbackLabel;
 
-        return Semantics(
-          button: true,
-          label: deviceName == null
-              ? 'Choose playback device'
-              : 'Playing on $deviceName. Choose playback device',
-          child: TextButton(
-            key: const ValueKey('player-output-button'),
-            onPressed: _showOutputPicker,
-            style: TextButton.styleFrom(
-              foregroundColor: foregroundColor,
-              minimumSize:
-                  widget.compact ? const Size(36, 36) : const Size(48, 48),
-              padding: EdgeInsets.symmetric(horizontal: widget.compact ? 10 : 12),
-              tapTargetSize: widget.compact
-                  ? MaterialTapTargetSize.shrinkWrap
-                  : MaterialTapTargetSize.padded,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  isConnected ? Icons.devices_rounded : Icons.devices_outlined,
-                  size: widget.iconSize,
-                ),
-                if (widget.showDeviceName &&
-                    (deviceName ?? widget.fallbackLabel) != null) ...[
+          return Semantics(
+            button: true,
+            label: name == null ? 'Choose playback device' : 'Playing on $name. Choose playback device',
+            child: TextButton(
+              key: const ValueKey('player-output-button'),
+              onPressed: _showOutputPicker,
+              style: TextButton.styleFrom(
+                foregroundColor: fg,
+                minimumSize: widget.compact ? const Size(36, 36) : const Size(48, 48),
+                padding: EdgeInsets.symmetric(horizontal: widget.compact ? 10 : 12),
+                tapTargetSize: widget.compact ? MaterialTapTargetSize.shrinkWrap : MaterialTapTargetSize.padded,
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(connected ? Icons.devices_rounded : Icons.devices_outlined, size: widget.iconSize),
+                if (widget.showDeviceName && label != null) ...[
                   const SizedBox(width: 7),
                   Flexible(
                     child: Text(
-                      deviceName ?? widget.fallbackLabel!,
+                      label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: widget.compact ? 12 : 13,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: TextStyle(fontSize: widget.compact ? 12 : 13, fontWeight: FontWeight.w600),
                     ),
                   ),
                 ],
-              ],
+              ]),
             ),
-          ),
-        );
-      },
-    );
-  }
+          );
+        },
+      );
 
   Future<void> _showOutputPicker() async {
-    final target = await showAriamiSheet<_OutputPickerTarget>(
+    final target = await showAriamiSheet<_OutputTarget>(
       context: context,
-      header: const AriamiSheetHeader(
-        title: 'Play on a device',
-        subtitle: 'Choose how you want to listen',
-      ),
+      header: const AriamiSheetHeader(title: 'Play on a device', subtitle: 'Choose how you want to listen'),
       child: AnimatedBuilder(
-        animation: Listenable.merge([_castService, _connect]),
-        builder: (sheetContext, _) {
-          final castConnected = _castService.isConnected;
-          final castBusy = _castService.isConnecting ||
-              widget.playbackManager.isCastTransitionInProgress;
-          final canUseCast = _castService.canInteractWithCastButton(
-            isConnected: castConnected,
-            isBusy: castBusy,
-          );
-
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                key: const ValueKey('ariami-connect-option'),
-                leading: const Icon(Icons.devices_rounded),
-                title: const Text('Ariami Connect'),
-                subtitle: Text(
-                  widget.playbackManager.isConnectRemoteActive
-                      ? widget.playbackManager.connectRemoteDeviceName ??
-                          'Connected to an Ariami device'
-                      : 'Listen on your signed-in Ariami devices',
-                ),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => Navigator.of(sheetContext).pop(
-                  _OutputPickerTarget.ariamiConnect,
-                ),
-              ),
-              const Divider(height: 1, indent: 72, endIndent: 16),
-              ListTile(
-                key: const ValueKey('google-cast-option'),
-                enabled: canUseCast,
-                leading: Icon(
-                  castConnected
-                      ? Icons.cast_connected_rounded
-                      : LucideIcons.cast,
-                ),
-                title: const Text('Google Cast'),
-                subtitle: Text(_castSubtitle(castConnected, castBusy)),
-                trailing: castBusy
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.chevron_right_rounded),
-                onTap: canUseCast
-                    ? () => Navigator.of(sheetContext).pop(
-                          _OutputPickerTarget.googleCast,
-                        )
-                    : null,
-              ),
-            ],
-          );
+        animation: Listenable.merge([_cast, _connect]),
+        builder: (ctx, _) {
+          final pm = widget.playbackManager;
+          final castConnected = _cast.isConnected;
+          final castBusy = _cast.isConnecting || pm.isCastTransitionInProgress;
+          final canCast = _cast.canInteractWithCastButton(isConnected: castConnected, isBusy: castBusy);
+          return Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(
+              key: const ValueKey('ariami-connect-option'),
+              leading: const Icon(Icons.devices_rounded),
+              title: const Text('Ariami Connect'),
+              subtitle: Text(pm.isConnectRemoteActive
+                  ? pm.connectRemoteDeviceName ?? 'Connected to an Ariami device'
+                  : 'Listen on your signed-in Ariami devices'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.of(ctx).pop(_OutputTarget.ariamiConnect),
+            ),
+            const Divider(height: 1, indent: 72, endIndent: 16),
+            ListTile(
+              key: const ValueKey('google-cast-option'),
+              enabled: canCast,
+              leading: Icon(castConnected ? Icons.cast_connected_rounded : LucideIcons.cast),
+              title: const Text('Google Cast'),
+              subtitle: Text(castConnected
+                  ? (_cast.connectedDeviceName ?? 'Connected')
+                  : castBusy
+                      ? 'Connecting…'
+                      : !_cast.isSupportedPlatform
+                          ? 'Not available on this device'
+                          : _cast.isBlockedByOffline
+                              ? 'Unavailable while offline'
+                              : 'Cast to speakers and displays'),
+              trailing: castBusy
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.chevron_right_rounded),
+              onTap: canCast ? () => Navigator.of(ctx).pop(_OutputTarget.googleCast) : null,
+            ),
+          ]);
         },
       ),
     );
-
     if (!mounted || target == null) return;
-    switch (target) {
-      case _OutputPickerTarget.ariamiConnect:
-        await showAriamiConnectPicker(context);
-      case _OutputPickerTarget.googleCast:
-        await _onGoogleCastSelected();
+    if (target == _OutputTarget.ariamiConnect) {
+      await showAriamiConnectPicker(context);
+    } else if (_cast.isConnected) {
+      await showAriamiSheet<void>(
+        context: context,
+        header: AriamiSheetHeader(
+          title: _cast.connectedDeviceName ?? 'Google Cast',
+          subtitle: 'Audio is being cast from Ariami',
+          leading: Icon(Icons.cast_connected_rounded, color: Theme.of(context).colorScheme.primary),
+        ),
+        items: [
+          ListTile(
+            leading: const Icon(Icons.cast),
+            title: const Text('Disconnect'),
+            onTap: () async {
+              Navigator.of(context).pop();
+              await widget.playbackManager.stopCastingAndResumeLocal();
+            },
+          ),
+        ],
+      );
+    } else {
+      await _showCastDevicePicker();
     }
-  }
-
-  String _castSubtitle(bool isConnected, bool isBusy) {
-    if (isConnected) {
-      return _castService.connectedDeviceName ?? 'Connected';
-    }
-    if (isBusy) return 'Connecting…';
-    if (!_castService.isSupportedPlatform) {
-      return 'Not available on this device';
-    }
-    if (_castService.isBlockedByOffline) {
-      return 'Unavailable while offline';
-    }
-    return 'Cast to speakers and displays';
-  }
-
-  Future<void> _onGoogleCastSelected() async {
-    if (_castService.isConnected) {
-      await _showConnectedCastActions();
-      return;
-    }
-    await _showCastDevicePicker();
   }
 
   Future<void> _showCastDevicePicker() async {
-    await _castService.startDiscovery();
+    await _cast.startDiscovery();
     if (!mounted) return;
-
     await showAriamiSheet<void>(
       context: context,
-      header: const AriamiSheetHeader(
-        title: 'Google Cast',
-        subtitle: 'Pick a device on your network',
-      ),
+      header: const AriamiSheetHeader(title: 'Google Cast', subtitle: 'Pick a device on your network'),
       child: AnimatedBuilder(
-        animation: _castService,
-        builder: (context, _) {
-          final devices = _castService.devices;
-
-          if (devices.isEmpty) {
-            return const Padding(
-              padding: EdgeInsets.fromLTRB(20, 12, 20, 24),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2.5),
-                  ),
+        animation: _cast,
+        builder: (ctx, _) => _cast.devices.isEmpty
+            ? const Padding(
+                padding: EdgeInsets.fromLTRB(20, 12, 20, 24),
+                child: Row(children: [
+                  SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.5)),
                   SizedBox(width: 12),
                   Expanded(child: Text('Searching for Google Cast devices…')),
-                ],
-              ),
-            );
-          }
-
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final device in devices)
-                ListTile(
-                  leading: const Icon(LucideIcons.speaker),
-                  title: Text(device.friendlyName),
-                  onTap: () async {
-                    Navigator.of(context).pop();
-                    await _connectAndSync(device);
-                  },
-                ),
-            ],
-          );
-        },
+                ]),
+              )
+            : Column(mainAxisSize: MainAxisSize.min, children: [
+                for (final device in _cast.devices)
+                  ListTile(
+                    leading: const Icon(LucideIcons.speaker),
+                    title: Text(device.friendlyName),
+                    onTap: () async {
+                      Navigator.of(ctx).pop();
+                      try { await widget.playbackManager.startCastingToDevice(device); } catch (_) {}
+                    },
+                  ),
+              ]),
       ),
     );
-
-    await _castService.stopDiscovery();
-  }
-
-  Future<void> _connectAndSync(GoogleCastDevice device) async {
-    try {
-      await widget.playbackManager.startCastingToDevice(device);
-    } catch (_) {
-      // The picker can be reopened to retry a failed Cast connection.
-    }
-  }
-
-  Future<void> _showConnectedCastActions() async {
-    final deviceName = _castService.connectedDeviceName ?? 'Google Cast';
-    await showAriamiSheet<void>(
-      context: context,
-      header: AriamiSheetHeader(
-        title: deviceName,
-        subtitle: 'Audio is being cast from Ariami',
-        leading: Icon(
-          Icons.cast_connected_rounded,
-          color: Theme.of(context).colorScheme.primary,
-        ),
-      ),
-      items: [
-        ListTile(
-          leading: const Icon(Icons.cast),
-          title: const Text('Disconnect'),
-          onTap: () async {
-            Navigator.of(context).pop();
-            await widget.playbackManager.stopCastingAndResumeLocal();
-          },
-        ),
-      ],
-    );
+    await _cast.stopDiscovery();
   }
 }

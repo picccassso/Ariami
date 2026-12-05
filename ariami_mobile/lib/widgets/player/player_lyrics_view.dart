@@ -1,73 +1,58 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+
 import 'package:ariami_core/models/lyrics_models.dart';
+import 'package:flutter/material.dart';
+
 import '../../models/song.dart';
 import '../../services/lyrics/lyrics_service.dart';
 import '../../services/playback_manager.dart';
 
-/// Full-screen Apple Music-style lyrics viewing widget.
-///
-/// Supports synced lyrics with active line tracking, auto-scroll, seek on tap,
-/// and plain lyrics with smooth scrolling.
 class PlayerLyricsView extends StatefulWidget {
   final Song song;
-
-  const PlayerLyricsView({
-    super.key,
-    required this.song,
-  });
+  const PlayerLyricsView({super.key, required this.song});
 
   @override
   State<PlayerLyricsView> createState() => _PlayerLyricsViewState();
 }
 
 class _PlayerLyricsViewState extends State<PlayerLyricsView> {
-  final LyricsService _lyricsService = LyricsService();
-  final PlaybackManager _playbackManager = PlaybackManager();
-  final ScrollController _scrollController = ScrollController();
+  static const _backwardTolerance = Duration(seconds: 1);
+  static const _fadeMask = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Colors.transparent, Colors.white, Colors.white, Colors.transparent],
+    stops: [0.0, 0.08, 0.90, 1.0],
+  );
+
+  final _lyricsService = LyricsService();
+  final _playbackManager = PlaybackManager();
+  final _scrollController = ScrollController();
+  final List<GlobalKey> _lineKeys = [];
 
   SongLyrics? _lyrics;
-  bool _isLoading = true;
+  bool _isLoading = true, _userIsScrolling = false;
   int _activeLineIndex = -1;
-  bool _userIsScrolling = false;
-  Timer? _userScrollResumeTimer;
-
-  /// Polls the position between notifier updates: a Connect mirror only
-  /// publishes once a second, which would make line changes land late.
-  Timer? _positionPoller;
-
-  /// Backward position steps smaller than this keep the current line. Connect
-  /// broadcasts land slightly behind the locally extrapolated position, which
-  /// would otherwise flick the highlight back and forth across a boundary.
-  static const Duration _backwardTolerance = Duration(seconds: 1);
-
-  // GlobalKeys for each line item to ensure accurate auto-scrolling
-  final List<GlobalKey> _lineKeys = [];
+  Timer? _resumeTimer, _poller;
 
   @override
   void initState() {
     super.initState();
     _loadLyrics();
     _playbackManager.positionNotifier.addListener(_onPositionChanged);
-    _positionPoller = Timer.periodic(
-      const Duration(milliseconds: 200),
-      (_) => _onPositionChanged(),
-    );
+    _poller = Timer.periodic(const Duration(milliseconds: 200), (_) => _onPositionChanged());
   }
 
   @override
   void didUpdateWidget(covariant PlayerLyricsView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.song.id != widget.song.id) {
-      _loadLyrics();
-    }
+    if (oldWidget.song.id != widget.song.id) _loadLyrics();
   }
 
   @override
   void dispose() {
     _playbackManager.positionNotifier.removeListener(_onPositionChanged);
-    _userScrollResumeTimer?.cancel();
-    _positionPoller?.cancel();
+    _resumeTimer?.cancel();
+    _poller?.cancel();
     _scrollController.dispose();
     super.dispose();
   }
@@ -78,26 +63,18 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> {
       _activeLineIndex = -1;
       _lineKeys.clear();
     });
-
     final songId = widget.song.id;
     final lyrics = await _lyricsService.getLyrics(songId);
-    // Drop stale results when the song changed while loading.
     if (!mounted || songId != widget.song.id) return;
 
     if (lyrics != null && lyrics.isSynced) {
-      _lineKeys.addAll(
-        List.generate(lyrics.lines.length, (_) => GlobalKey()),
-      );
+      _lineKeys.addAll(List.generate(lyrics.lines.length, (_) => GlobalKey()));
     }
-
     setState(() {
       _lyrics = lyrics;
       _isLoading = false;
     });
-
     _onPositionChanged();
-    // Lines have no layout until the next frame, so the scroll above was a
-    // no-op; jump straight to the current line once they are built.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _scrollToActiveLine(_activeLineIndex, animate: false);
     });
@@ -105,193 +82,119 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> {
 
   void _onPositionChanged() {
     final lyrics = _lyrics;
-    if (lyrics == null || !lyrics.isSynced || lyrics.lines.isEmpty) {
-      return;
-    }
-
-    final position = _playbackManager.position;
-    final newIndex = lyrics.activeLineIndexAt(position);
-    final isSmallBackwardStep = newIndex < _activeLineIndex &&
-        lyrics.lines[_activeLineIndex].timestamp - position <
-            _backwardTolerance;
-
-    if (newIndex != _activeLineIndex && !isSmallBackwardStep) {
-      setState(() {
-        _activeLineIndex = newIndex;
-      });
-      if (!_userIsScrolling && newIndex >= 0) {
-        _scrollToActiveLine(newIndex);
-      }
+    if (lyrics == null || !lyrics.isSynced || lyrics.lines.isEmpty) return;
+    final pos = _playbackManager.position;
+    final next = lyrics.activeLineIndexAt(pos);
+    final smallBackward = next < _activeLineIndex &&
+        lyrics.lines[_activeLineIndex].timestamp - pos < _backwardTolerance;
+    if (next != _activeLineIndex && !smallBackward) {
+      setState(() => _activeLineIndex = next);
+      if (!_userIsScrolling && next >= 0) _scrollToActiveLine(next);
     }
   }
 
   void _scrollToActiveLine(int index, {bool animate = true}) {
     if (index < 0 || index >= _lineKeys.length) return;
-    final key = _lineKeys[index];
-    final lineContext = key.currentContext;
-    if (lineContext != null) {
-      Scrollable.ensureVisible(
-        lineContext,
-        duration: animate ? const Duration(milliseconds: 450) : Duration.zero,
-        curve: Curves.easeInOutCubic,
-        alignment: 0.35, // Align ~1/3 down from the top (Apple Music style)
-      );
-    }
-  }
-
-  void _onUserScrolled() {
-    _userIsScrolling = true;
-    _userScrollResumeTimer?.cancel();
-    _userScrollResumeTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) {
-        _userIsScrolling = false;
-        if (_activeLineIndex >= 0) {
-          _scrollToActiveLine(_activeLineIndex);
-        }
-      }
-    });
-  }
-
-  void _seekToLine(LyricsLine line) {
-    _playbackManager.seek(line.timestamp);
-    _userIsScrolling = false;
-    _userScrollResumeTimer?.cancel();
+    final ctx = _lineKeys[index].currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: animate ? const Duration(milliseconds: 450) : Duration.zero,
+      curve: Curves.easeInOutCubic,
+      alignment: 0.35,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    if (_isLoading) {
-      return const Center(
-        child: CircularProgressIndicator(),
-      );
-    }
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    if (_isLoading) return const Center(child: CircularProgressIndicator());
 
     final lyrics = _lyrics;
     if (lyrics == null || lyrics.lines.isEmpty) {
       return Center(
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32.0),
+          padding: const EdgeInsets.symmetric(horizontal: 32),
           child: Text(
             'Lyrics not available',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: colorScheme.onSurface.withValues(alpha: 0.4),
-            ),
             textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: onSurface.withValues(alpha: 0.4)),
           ),
         ),
       );
     }
 
     if (lyrics.isPlain) {
-      return _buildPlainLyrics(lyrics, colorScheme);
-    }
-
-    return _buildSyncedLyrics(lyrics, colorScheme);
-  }
-
-  Widget _buildPlainLyrics(SongLyrics lyrics, ColorScheme colorScheme) {
-    return SingleChildScrollView(
-      controller: _scrollController,
-      padding: const EdgeInsets.symmetric(horizontal: 28.0, vertical: 36.0),
-      physics: const BouncingScrollPhysics(),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: lyrics.lines.map((line) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8.0),
-            child: Text(
-              line.text.isEmpty ? ' ' : line.text,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.3,
-                height: 1.4,
-                color: colorScheme.onSurface.withValues(alpha: 0.9),
+      return SingleChildScrollView(
+        controller: _scrollController,
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
+        physics: const BouncingScrollPhysics(),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          for (final line in lyrics.lines)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                line.text.isEmpty ? ' ' : line.text,
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, letterSpacing: -0.3, height: 1.4, color: onSurface.withValues(alpha: 0.9)),
               ),
             ),
-          );
-        }).toList(),
-      ),
-    );
-  }
+        ]),
+      );
+    }
 
-  Widget _buildSyncedLyrics(SongLyrics lyrics, ColorScheme colorScheme) {
     return NotificationListener<ScrollNotification>(
-      onNotification: (notification) {
-        if (notification is UserScrollNotification) {
-          _onUserScrolled();
+      onNotification: (n) {
+        if (n is UserScrollNotification) {
+          _userIsScrolling = true;
+          _resumeTimer?.cancel();
+          _resumeTimer = Timer(const Duration(seconds: 4), () {
+            if (!mounted) return;
+            _userIsScrolling = false;
+            if (_activeLineIndex >= 0) _scrollToActiveLine(_activeLineIndex);
+          });
         }
         return false;
       },
       child: ShaderMask(
-        shaderCallback: (Rect bounds) {
-          return LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Colors.transparent,
-              Colors.white,
-              Colors.white,
-              Colors.transparent,
-            ],
-            stops: const [0.0, 0.08, 0.90, 1.0],
-          ).createShader(bounds);
-        },
+        shaderCallback: _fadeMask.createShader,
         blendMode: BlendMode.dstIn,
-        // Every line is laid out (lyrics are short) so auto-scroll can reach
-        // the active line even after a long seek.
         child: SingleChildScrollView(
           controller: _scrollController,
-          padding: const EdgeInsets.symmetric(horizontal: 28.0, vertical: 80.0),
+          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 80),
           physics: const BouncingScrollPhysics(),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: List.generate(lyrics.lines.length, (index) {
-              final line = lyrics.lines[index];
-              final isActive = index == _activeLineIndex;
-              final isPast = index < _activeLineIndex;
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            for (var i = 0; i < lyrics.lines.length; i++) _syncedLine(lyrics.lines[i], i, onSurface),
+          ]),
+        ),
+      ),
+    );
+  }
 
-              return GestureDetector(
-                key: _lineKeys.length > index ? _lineKeys[index] : null,
-                onTap: () => _seekToLine(line),
-                behavior: HitTestBehavior.opaque,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12.0),
-                  child: AnimatedDefaultTextStyle(
-                    duration: const Duration(milliseconds: 300),
-                    curve: Curves.easeOut,
-                    style: TextStyle(
-                      fontSize: isActive ? 26 : 22,
-                      fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
-                      letterSpacing: -0.4,
-                      height: 1.35,
-                      color: isActive
-                          ? colorScheme.onSurface
-                          : (isPast
-                              ? colorScheme.onSurface.withValues(alpha: 0.45)
-                              : colorScheme.onSurface.withValues(alpha: 0.28)),
-                      shadows: isActive
-                          ? [
-                              Shadow(
-                                color: colorScheme.onSurface
-                                    .withValues(alpha: 0.25),
-                                blurRadius: 16,
-                              ),
-                            ]
-                          : null,
-                    ),
-                    child: Text(
-                      line.text.isEmpty ? '♪' : line.text,
-                    ),
-                  ),
-                ),
-              );
-            }),
+  Widget _syncedLine(LyricsLine line, int index, Color onSurface) {
+    final active = index == _activeLineIndex;
+    final past = index < _activeLineIndex;
+    return GestureDetector(
+      key: _lineKeys.length > index ? _lineKeys[index] : null,
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        _playbackManager.seek(line.timestamp);
+        _userIsScrolling = false;
+        _resumeTimer?.cancel();
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: AnimatedDefaultTextStyle(
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+          style: TextStyle(
+            fontSize: active ? 26 : 22,
+            fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+            letterSpacing: -0.4,
+            height: 1.35,
+            color: active ? onSurface : onSurface.withValues(alpha: past ? 0.45 : 0.28),
+            shadows: active ? [Shadow(color: onSurface.withValues(alpha: 0.25), blurRadius: 16)] : null,
           ),
+          child: Text(line.text.isEmpty ? '♪' : line.text),
         ),
       ),
     );

@@ -1,13 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../database/stats_database.dart';
 import '../models/api_models.dart';
 import '../models/song_stats.dart';
-import '../database/stats_database.dart';
 import 'api/connection_service.dart';
 import 'library/library_pin_storage.dart';
 import 'library/library_repository.dart';
@@ -25,7 +27,7 @@ class ExportResult {
   final int playlistCount;
   final int statsCount;
 
-  ExportResult({
+  const ExportResult({
     required this.success,
     this.filePath,
     this.error,
@@ -40,7 +42,7 @@ class ImportResult {
   final int playlistsImported;
   final int statsImported;
 
-  ImportResult({
+  const ImportResult({
     required this.success,
     this.error,
     this.playlistsImported = 0,
@@ -53,22 +55,20 @@ class ImportExportService {
   factory ImportExportService() => _instance;
   ImportExportService._internal();
 
-  final PlaylistService _playlistService = PlaylistService();
-  final StreamingStatsService _statsService = StreamingStatsService();
-  final ConnectionService _connectionService = ConnectionService();
+  static const int _dataVersion = 4;
+  static const String _lastExportKey = 'import_export_last_export';
+  static const String _lastImportKey = 'import_export_last_import';
   static const MethodChannel _filePickerChannel = MethodChannel(
     'miguelruivo.flutter.plugins.filepicker',
     StandardMethodCodec(),
   );
+
+  final PlaylistService _playlistService = PlaylistService();
+  final StreamingStatsService _statsService = StreamingStatsService();
+  final ConnectionService _connectionService = ConnectionService();
+
   late StatsDatabase _statsDatabase;
   bool _initialized = false;
-
-  /// v4 moves pins to the authenticated account on the server.
-  static const int _dataVersion = 4;
-
-  static const String _lastExportKey = 'import_export_last_export';
-  static const String _lastImportKey = 'import_export_last_import';
-
   DateTime? _lastExportTime;
   DateTime? _lastImportTime;
 
@@ -78,146 +78,97 @@ class ImportExportService {
   Future<void> initialize() async {
     if (_initialized) return;
     _statsDatabase = await StatsDatabase.create();
-
     final prefs = await SharedPreferences.getInstance();
-    final exportTimeStr = prefs.getString(_lastExportKey);
-    final importTimeStr = prefs.getString(_lastImportKey);
-
-    if (exportTimeStr != null) {
-      _lastExportTime = DateTime.tryParse(exportTimeStr);
-    }
-    if (importTimeStr != null) {
-      _lastImportTime = DateTime.tryParse(importTimeStr);
-    }
-
+    final exportStr = prefs.getString(_lastExportKey);
+    final importStr = prefs.getString(_lastImportKey);
+    if (exportStr != null) _lastExportTime = DateTime.tryParse(exportStr);
+    if (importStr != null) _lastImportTime = DateTime.tryParse(importStr);
     _initialized = true;
   }
 
   Future<ExportResult> exportData() async {
     try {
       await initialize();
-
       await _playlistService.loadPlaylists();
-
       final exportData = await buildBackupData();
 
       final now = DateTime.now();
-      final timestamp =
-          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}-${now.minute.toString().padLeft(2, '0')}-${now.second.toString().padLeft(2, '0')}';
-      final filename = 'ariami_backup_$timestamp.json';
+      String pad(int n) => n.toString().padLeft(2, '0');
+      final filename =
+          'ariami_backup_${now.year}-${pad(now.month)}-${pad(now.day)}_${pad(now.hour)}-${pad(now.minute)}-${pad(now.second)}.json';
 
-      final jsonString = const JsonEncoder.withIndent('  ').convert(exportData);
-      final bytes = utf8.encode(jsonString);
-
+      final bytes =
+          utf8.encode(const JsonEncoder.withIndent('  ').convert(exportData));
       final savedPath = await _saveBackupFile(
         filename: filename,
         bytes: Uint8List.fromList(bytes),
       );
       if (savedPath == null) {
-        return ExportResult(
-          success: false,
-          error: 'Save cancelled',
-        );
+        return const ExportResult(success: false, error: 'Save cancelled');
       }
 
       _lastExportTime = DateTime.now();
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_lastExportKey, _lastExportTime!.toIso8601String());
 
-      final playlists = exportData['playlists'] as List<dynamic>;
-      final stats = exportData['stats'] as List<dynamic>;
-
       return ExportResult(
         success: true,
         filePath: savedPath,
-        playlistCount: playlists.length,
-        statsCount: stats.length,
+        playlistCount: (exportData['playlists'] as List).length,
+        statsCount: (exportData['stats'] as List).length,
       );
     } catch (e) {
-      print('[ImportExportService] Export error: $e');
-      return ExportResult(
-        success: false,
-        error: e.toString(),
-      );
+      debugPrint('[ImportExportService] Export error: $e');
+      return ExportResult(success: false, error: e.toString());
     }
   }
 
   Future<ImportResult> importData(ImportMode mode) async {
     try {
       await initialize();
-
       final result = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['json'],
-        // The backup JSON is tiny and path may be null for document-provider
-        // picks, so eager bytes are the reliable import signal here.
         // ignore: deprecated_member_use
         allowMultiple: false,
         // ignore: deprecated_member_use
         withData: true,
       );
-
       if (result == null || result.files.isEmpty) {
-        return ImportResult(
-          success: false,
-          error: 'No file selected',
-        );
+        return const ImportResult(success: false, error: 'No file selected');
       }
 
       final jsonString = await _readPickedBackup(result.files.single);
-
       final Map<String, dynamic> data;
       try {
         data = json.decode(jsonString) as Map<String, dynamic>;
-      } catch (e) {
-        return ImportResult(
-          success: false,
-          error: 'Invalid JSON format',
-        );
+      } catch (_) {
+        return const ImportResult(success: false, error: 'Invalid JSON format');
       }
-
       return importBackupData(data, mode);
     } catch (e) {
-      print('[ImportExportService] Import error: $e');
-      return ImportResult(
-        success: false,
-        error: e.toString(),
-      );
+      debugPrint('[ImportExportService] Import error: $e');
+      return ImportResult(success: false, error: e.toString());
     }
   }
 
   Future<String?> _saveBackupFile({
     required String filename,
     required Uint8List bytes,
-  }) {
-    // Use the native file-picker save method directly. FilePicker.saveFile()
-    // opens the same system document picker, but its Dart wrapper may try to
-    // write again through Android's returned document URI path after the native
-    // side has already saved the bytes.
-    return _filePickerChannel.invokeMethod<String>('save', {
-      'fileName': filename,
-      'fileType': FileType.custom.name,
-      'initialDirectory': null,
-      'allowedExtensions': ['json'],
-      'bytes': bytes,
-    });
-  }
+  }) =>
+      _filePickerChannel.invokeMethod<String>('save', {
+        'fileName': filename,
+        'fileType': FileType.custom.name,
+        'initialDirectory': null,
+        'allowedExtensions': ['json'],
+        'bytes': bytes,
+      });
 
   Future<String> _readPickedBackup(PlatformFile pickedFile) async {
     // ignore: deprecated_member_use
-    final bytes = pickedFile.bytes;
-    if (bytes != null) {
-      return utf8.decode(bytes);
-    }
-
-    final path = pickedFile.path;
-    if (path != null) {
-      return File(path).readAsString();
-    }
-
-    throw const FileSystemException(
-      'Selected backup could not be read',
-    );
+    if (pickedFile.bytes case final bytes?) return utf8.decode(bytes);
+    if (pickedFile.path case final path?) return File(path).readAsString();
+    throw const FileSystemException('Selected backup could not be read');
   }
 
   @visibleForTesting
@@ -259,103 +210,48 @@ class ImportExportService {
       await _playlistService.loadPlaylists();
 
       if (!data.containsKey('playlists') || !data.containsKey('stats')) {
-        return ImportResult(
+        return const ImportResult(
           success: false,
           error: 'Invalid backup file format',
         );
       }
-
-      final dataVersion = data['dataVersion'] as int? ?? 1;
-      if (dataVersion > _dataVersion) {
-        return ImportResult(
+      if ((data['dataVersion'] as int? ?? 1) > _dataVersion) {
+        return const ImportResult(
           success: false,
           error: 'Backup was created with a newer app version',
         );
       }
 
-      final playlistsJson = data['playlists'] as List<dynamic>;
-      final playlists = playlistsJson
+      final playlists = (data['playlists'] as List)
           .map((p) => PlaylistModel.fromJson(p as Map<String, dynamic>))
           .toList();
-
-      final statsJson = data['stats'] as List<dynamic>;
-      final stats = statsJson
+      final stats = (data['stats'] as List)
           .map((s) => SongStats.fromJson(s as Map<String, dynamic>))
           .toList();
+      final (importedPinnedItems, importedPinObjects) =
+          _parsePins(data['pinnedItems'] as List? ?? const []);
 
-      // Parse pinned items (v2+, empty for v1 backups)
-      final importedPinsRaw =
-          data['pinnedItems'] as List<dynamic>? ?? const <dynamic>[];
-      final importedPinnedItems = <String>{};
-      final importedPinObjects = <dynamic>[];
-      for (final raw in importedPinsRaw) {
-        if (raw is String) {
-          final separator = raw.indexOf(':');
-          if (separator <= 0 || separator >= raw.length - 1) continue;
-          importedPinnedItems.add(raw);
-          importedPinObjects.add(raw);
-        } else if (raw is Map) {
-          final pin = Map<String, dynamic>.from(raw);
-          final type = pin['type'];
-          final targetId = pin['targetId'];
-          if (type is! String || targetId is! String) continue;
-          importedPinnedItems.add('$type:$targetId');
-          importedPinObjects.add(pin);
-        }
-      }
+      final hiddenIds = (data['hiddenServerPlaylistIds'] as List?)
+              ?.cast<String>()
+              .toSet() ??
+          <String>{};
+      final importedFromServer =
+          (data['importedFromServer'] as Map<String, dynamic>?)
+                  ?.map((k, v) => MapEntry(k, v as String)) ??
+              <String, String>{};
 
-      // Parse server-import state (v3+, empty for older backups)
-      final importedHiddenServerPlaylistIds =
-          (data['hiddenServerPlaylistIds'] as List<dynamic>?)
-                  ?.cast<String>()
-                  .toSet() ??
-              <String>{};
-      final importedFromServerRaw =
-          data['importedFromServer'] as Map<String, dynamic>?;
-      final importedFromServer = importedFromServerRaw == null
-          ? <String, String>{}
-          : importedFromServerRaw.map(
-              (key, value) => MapEntry(key, value as String),
-            );
-
-      List<SongModel> librarySongs = [];
-      try {
-        final libraryRepo = LibraryRepository();
-        librarySongs = await libraryRepo.getSongs();
-      } catch (e) {
-        print(
-            '[ImportExportService] Could not load local library for remapping: $e');
-        try {
-          if (_connectionService.apiClient != null) {
-            librarySongs =
-                await _connectionService.libraryReadFacade.getSongs();
-          }
-        } catch (e2) {
-          print(
-              '[ImportExportService] Could not fetch library from server for remapping: $e2');
-        }
-      }
-
-      final remappingService = SongIdRemappingService();
+      final librarySongs = await _loadLibrarySongs();
+      final remapping = SongIdRemappingService();
       final remappedPlaylists =
-          remappingService.remapPlaylists(playlists, librarySongs);
-      final remappedStats = remappingService.remapStats(stats, librarySongs);
+          remapping.remapPlaylists(playlists, librarySongs);
+      final remappedStats = remapping.remapStats(stats, librarySongs);
 
-      int playlistsImported = 0;
-      int statsImported = 0;
-
-      final prefs = await SharedPreferences.getInstance();
-
-      if (mode == ImportMode.replace) {
+      final isReplace = mode == ImportMode.replace;
+      final int playlistsImported;
+      if (isReplace) {
         await _playlistService.replaceAllPlaylists(remappedPlaylists);
         playlistsImported = remappedPlaylists.length;
-
         await _statsDatabase.resetAllStats();
-        if (remappedStats.isNotEmpty) {
-          await _statsDatabase.saveAllStats(remappedStats);
-        }
-        statsImported = remappedStats.length;
-
         await LibraryPinStorage.saveForUser(
           _connectionService.userId,
           importedPinnedItems,
@@ -363,39 +259,37 @@ class ImportExportService {
       } else {
         playlistsImported =
             await _playlistService.importPlaylists(remappedPlaylists);
-
-        if (remappedStats.isNotEmpty) {
-          await _statsDatabase.saveAllStats(remappedStats);
-        }
-        statsImported = remappedStats.length;
-
         if (importedPinnedItems.isNotEmpty) {
           final existing =
               await LibraryPinStorage.loadForUser(_connectionService.userId);
-          final merged = existing.union(importedPinnedItems);
           await LibraryPinStorage.saveForUser(
-              _connectionService.userId, merged);
+            _connectionService.userId,
+            existing.union(importedPinnedItems),
+          );
         }
       }
 
+      if (remappedStats.isNotEmpty) {
+        await _statsDatabase.saveAllStats(remappedStats);
+      }
+
       await _playlistService.applyServerImportState(
-        hiddenServerPlaylistIds: importedHiddenServerPlaylistIds,
+        hiddenServerPlaylistIds: hiddenIds,
         importedFromServer: importedFromServer,
-        replace: mode == ImportMode.replace,
+        replace: isReplace,
       );
 
-      // Restore pins to the authenticated account. The server owns identity,
-      // validates types, preserves sortOrder, and deduplicates repeated files.
       final client = _connectionService.apiClient;
       if (client != null && _connectionService.isAuthenticated) {
         final serverPins = await client.importPins(
           importedPinObjects,
-          replace: mode == ImportMode.replace,
+          replace: isReplace,
         );
-        final serverKeys = serverPins
-            .where((pin) => pin['type'] is String && pin['targetId'] is String)
-            .map((pin) => '${pin['type']}:${pin['targetId']}')
-            .toSet();
+        final serverKeys = {
+          for (final pin in serverPins)
+            if (pin['type'] is String && pin['targetId'] is String)
+              '${pin['type']}:${pin['targetId']}',
+        };
         await LibraryPinStorage.saveForUser(
           _connectionService.userId,
           serverKeys,
@@ -403,37 +297,62 @@ class ImportExportService {
       }
 
       await _statsService.reloadFromDatabase();
-
-      // Stats from a backup made under a different library path arrive with
-      // stale songIds. Above we already remapped the imported rows; this
-      // additional pass cleans up stale rows that pre-dated the import (e.g.
-      // when the user is importing into a library they never synced after a
-      // path move) and merges any rows that now share an id, so artist and
-      // album aggregations don't double-count plays for the same song.
       if (librarySongs.isNotEmpty) {
         await _statsService.remapStaleStatIdsFromLibrary(librarySongs);
       }
-
-      // The imported history must also reach the account on the server: show
-      // the local view immediately and re-upload this device's baseline (the
-      // server replaces the previous baseline per song, so re-imports never
-      // stack). Offline imports upload on the next connection.
       await AccountStatsService().resyncBaselineAfterImport();
 
       _lastImportTime = DateTime.now();
+      final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_lastImportKey, _lastImportTime!.toIso8601String());
 
       return ImportResult(
         success: true,
         playlistsImported: playlistsImported,
-        statsImported: statsImported,
+        statsImported: remappedStats.length,
       );
     } catch (e) {
-      print('[ImportExportService] Import error: $e');
-      return ImportResult(
-        success: false,
-        error: e.toString(),
+      debugPrint('[ImportExportService] Import error: $e');
+      return ImportResult(success: false, error: e.toString());
+    }
+  }
+
+  (Set<String>, List<dynamic>) _parsePins(List<dynamic> rawPins) {
+    final keys = <String>{};
+    final objects = <dynamic>[];
+    for (final raw in rawPins) {
+      if (raw is String) {
+        final sep = raw.indexOf(':');
+        if (sep <= 0 || sep >= raw.length - 1) continue;
+        keys.add(raw);
+        objects.add(raw);
+      } else if (raw is Map) {
+        final pin = Map<String, dynamic>.from(raw);
+        if (pin['type'] is! String || pin['targetId'] is! String) continue;
+        keys.add('${pin['type']}:${pin['targetId']}');
+        objects.add(pin);
+      }
+    }
+    return (keys, objects);
+  }
+
+  Future<List<SongModel>> _loadLibrarySongs() async {
+    try {
+      return await LibraryRepository().getSongs();
+    } catch (e) {
+      debugPrint(
+        '[ImportExportService] Local library load failed for remapping: $e',
       );
+      try {
+        if (_connectionService.apiClient != null) {
+          return await _connectionService.libraryReadFacade.getSongs();
+        }
+      } catch (e2) {
+        debugPrint(
+          '[ImportExportService] Server library fetch failed for remapping: $e2',
+        );
+      }
+      return [];
     }
   }
 }

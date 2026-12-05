@@ -3,9 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-/// Semantic surface + muted-text palette resolved from the active theme, so
-/// widgets follow the current brightness / colour-source rather than hardcoding
-/// values.
 @immutable
 class PlayerColors extends ThemeExtension<PlayerColors> {
   const PlayerColors({
@@ -26,50 +23,18 @@ class PlayerColors extends ThemeExtension<PlayerColors> {
     required this.glowC,
   });
 
-  /// The screen's ground — the duotone's first ink, top-left.
   final Color base;
-
-  /// The duotone's second ink: the ground blends from [base] at the top-left
-  /// into this at the bottom-right (see [groundGradient]). Equal to [base] in
-  /// the neutral themes, which stay one flat colour.
   final Color baseB;
-
-  /// The fill of panels and cards. Transparent: the app is one flat
-  /// surface, divided by [border] rules, not boxes.
   final Color panel;
-
-  /// An opaque stand-in for the ground — rings and badges that must mask
-  /// what's beneath them while still reading as "the ground colour".
   final Color surface;
-
-  /// A raised surface on the ground — search and text fields.
   final Color surfaceHigh;
-
-  /// Translucent hover / pressed wash.
   final Color surfaceHover;
-
-  /// Opaque, elevated background for menus, dialogs and floating bars that
-  /// sit over content.
   final Color popover;
-
-  /// Hairline rules between columns and rows, and outlines.
   final Color border;
-
-  /// Primary on-surface text / icons (the ink).
   final Color textPrimary;
-
-  /// Muted secondary text.
   final Color textSecondary;
-
-  /// The mini player's own ground, a step off [base].
   final Color band;
-
-  /// The mini player's progress fill: a brighter print of the sleeve tone
-  /// that sweeps across it as a song plays.
   final Color fill;
-
-  /// Glow colours for the full-screen player's backdrop and the music
-  /// visualizer, strongest first.
   final Color glowA;
   final Color glowB;
   final Color glowC;
@@ -110,22 +75,13 @@ class PlayerColors extends ThemeExtension<PlayerColors> {
     glowC: Color(0xFFF4F4F7),
   );
 
-  /// The sleeve palette for colour-source themes, printed in the cover's
-  /// colours like a two-ink sleeve: [seed] is the first ink (the ground's
-  /// top-left and every raised surface), the cover's second colour the
-  /// second ink the ground blends into, and its third the mini player's
-  /// [fill]. [ambient] is the cover's palette, seed first; without one (a
-  /// preset or custom colour) the seed's neighbouring hues stand in.
-  ///
-  /// A near-grey seed (a black-and-white cover) falls back to graphite, so it
-  /// never comes out as a muddy tint.
   factory PlayerColors.fromSeed(Color seed, {List<Color>? ambient}) {
     final glows = ambientGlows(seed, ambient);
     final hsl = HSLColor.fromColor(seed);
     if (hsl.saturation < 0.1) {
       return dark.copyWith(glowA: glows[0], glowB: glows[1], glowC: glows[2]);
     }
-    final inks = <HSLColor>[
+    final inks = [
       for (final c in ambient ?? const <Color>[]) HSLColor.fromColor(c),
     ];
     HSLColor ink(int i, HSLColor fallback) =>
@@ -133,27 +89,23 @@ class PlayerColors extends ThemeExtension<PlayerColors> {
     final second = ink(1, hsl.withHue((hsl.hue + 38) % 360));
     final third = ink(2, hsl);
 
-    // Both inks are printed at the same depth, so the blend between them
-    // reads as a change of colour rather than of shade, and carry most of
-    // the cover's own saturation. White text keeps over 10:1 contrast.
     Color deep(HSLColor c, double l) => c
         .withSaturation(c.saturation.clamp(0.0, 0.65) * 0.85)
         .withLightness(l)
         .toColor();
-    Color ground(double l) => deep(hsl, l);
     const ink0 = Color(0xFFF0F1F4);
+
     return PlayerColors(
-      base: ground(0.15),
+      base: deep(hsl, 0.15),
       baseB: deep(second, 0.15),
       panel: const Color(0x00000000),
-      surface: ground(0.15),
-      surfaceHigh: ground(0.2),
+      surface: deep(hsl, 0.15),
+      surfaceHigh: deep(hsl, 0.2),
       surfaceHover: ink0.withValues(alpha: 0.07),
-      popover: ground(0.21),
+      popover: deep(hsl, 0.21),
       border: ink0.withValues(alpha: 0.11),
       textPrimary: ink0,
       textSecondary: ink0.withValues(alpha: 0.68),
-      // The bar sits where the ground has blended into the second ink.
       band: deep(second, 0.18),
       fill: third
           .withSaturation(third.saturation.clamp(0.35, 0.65))
@@ -165,16 +117,12 @@ class PlayerColors extends ThemeExtension<PlayerColors> {
     );
   }
 
-  /// The screen's ground: [base] blending into [baseB] corner to corner.
   LinearGradient get groundGradient => LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [base, baseB],
       );
 
-  /// Three glow colours for the ambient backdrop: [ambient] swatches when
-  /// supplied (normalised to a luminous mid-tone), padded with the seed's
-  /// analogous hues.
   static List<Color> ambientGlows(Color seed, List<Color>? ambient) {
     final seedHsl = HSLColor.fromColor(seed);
     Color glow(HSLColor c) => c
@@ -182,12 +130,12 @@ class PlayerColors extends ThemeExtension<PlayerColors> {
             c.saturation < 0.1 ? c.saturation : c.saturation.clamp(0.45, 0.95))
         .withLightness(c.lightness.clamp(0.36, 0.52))
         .toColor();
-    final derived = <HSLColor>[
+    final derived = [
       seedHsl,
       seedHsl.withHue((seedHsl.hue + 38) % 360),
       seedHsl.withHue((seedHsl.hue + 322) % 360),
     ];
-    final sources = <HSLColor>[
+    final sources = [
       for (final c in ambient ?? const <Color>[]) HSLColor.fromColor(c),
     ];
     return [
@@ -213,25 +161,24 @@ class PlayerColors extends ThemeExtension<PlayerColors> {
     Color? glowA,
     Color? glowB,
     Color? glowC,
-  }) {
-    return PlayerColors(
-      base: base ?? this.base,
-      baseB: baseB ?? this.baseB,
-      panel: panel ?? this.panel,
-      surface: surface ?? this.surface,
-      surfaceHigh: surfaceHigh ?? this.surfaceHigh,
-      surfaceHover: surfaceHover ?? this.surfaceHover,
-      popover: popover ?? this.popover,
-      border: border ?? this.border,
-      textPrimary: textPrimary ?? this.textPrimary,
-      textSecondary: textSecondary ?? this.textSecondary,
-      band: band ?? this.band,
-      fill: fill ?? this.fill,
-      glowA: glowA ?? this.glowA,
-      glowB: glowB ?? this.glowB,
-      glowC: glowC ?? this.glowC,
-    );
-  }
+  }) =>
+      PlayerColors(
+        base: base ?? this.base,
+        baseB: baseB ?? this.baseB,
+        panel: panel ?? this.panel,
+        surface: surface ?? this.surface,
+        surfaceHigh: surfaceHigh ?? this.surfaceHigh,
+        surfaceHover: surfaceHover ?? this.surfaceHover,
+        popover: popover ?? this.popover,
+        border: border ?? this.border,
+        textPrimary: textPrimary ?? this.textPrimary,
+        textSecondary: textSecondary ?? this.textSecondary,
+        band: band ?? this.band,
+        fill: fill ?? this.fill,
+        glowA: glowA ?? this.glowA,
+        glowB: glowB ?? this.glowB,
+        glowC: glowC ?? this.glowC,
+      );
 
   @override
   PlayerColors lerp(PlayerColors? other, double t) {
@@ -263,22 +210,15 @@ extension PlayerColorsContext on BuildContext {
 }
 
 class AppTheme {
-  /// Archivo in three widths, shared with Premium Desktop: regular for
-  /// reading, condensed for headings and extra condensed for display titles,
-  /// the way record sleeves and spines set long titles without truncating.
   static const String bodyFamily = 'Archivo';
   static const String headingFamily = 'Archivo Condensed';
   static const String displayFamily = 'Archivo Extra Condensed';
 
-  /// Corner radii, by hierarchy rather than one value for everything:
-  /// covers are crisp like a printed sleeve, controls slightly softened,
-  /// floating surfaces (dialogs, sheets) a little more.
   static const double coverRadius = 2;
   static const double cardRadius = 4;
   static const double tileRadius = 6;
   static const double panelRadius = 10;
 
-  /// A display title (album, now playing): extra condensed, tight leading.
   static TextStyle display(double size, {Color? color}) => TextStyle(
         fontFamily: displayFamily,
         fontSize: size,
@@ -288,7 +228,6 @@ class AppTheme {
         color: color,
       );
 
-  /// A section heading ("Playlists"): condensed, semi-bold.
   static TextStyle heading(double size, {Color? color}) => TextStyle(
         fontFamily: headingFamily,
         fontSize: size,
@@ -297,10 +236,8 @@ class AppTheme {
         color: color,
       );
 
-  /// Times and counts: tabular figures so columns of numbers line up.
   static const List<FontFeature> tabular = [FontFeature.tabularFigures()];
 
-  /// Page transitions for the *nested* tab navigators.
   static const PageTransitionsTheme nestedNavigatorPageTransitions =
       PageTransitionsTheme(
     builders: {
@@ -320,8 +257,6 @@ class AppTheme {
 
   static ThemeData setup() => buildNeutralTheme(brightness: Brightness.dark);
 
-  /// A dark theme printed in [seedColor]'s tone. [ambient] supplies the
-  /// cover's other colours for the duotone and the full player's glow.
   static ThemeData buildColorSourceTheme({
     required Color seedColor,
     List<Color>? ambient,
@@ -336,19 +271,15 @@ class AppTheme {
     required PlayerColors colors,
   }) {
     final isDark = brightness == Brightness.dark;
-    // No accent: the primary colour is the ink itself, so a selected switch
-    // or a filled button reads as ink on ground, inverted.
     final primary = colors.textPrimary;
     final onPrimary = colors.base;
-    final systemOverlayStyle = isDark
-        ? SystemUiOverlayStyle.light.copyWith(
-            statusBarColor: Colors.transparent,
-            systemNavigationBarColor: Colors.transparent,
-          )
-        : SystemUiOverlayStyle.dark.copyWith(
-            statusBarColor: Colors.transparent,
-            systemNavigationBarColor: Colors.transparent,
-          );
+    final overlay = (isDark
+            ? SystemUiOverlayStyle.light
+            : SystemUiOverlayStyle.dark)
+        .copyWith(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+    );
 
     final colorScheme = ColorScheme(
       brightness: brightness,
@@ -363,10 +294,11 @@ class AppTheme {
       onError: Colors.white,
     );
 
-    final popoverShape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(8),
-      side: BorderSide(color: colors.border),
-    );
+    RoundedRectangleBorder bordered(double radius) => RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+          side: BorderSide(color: colors.border),
+        );
+    final popoverShape = bordered(8);
     const controlShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.all(Radius.circular(tileRadius)),
     );
@@ -374,6 +306,21 @@ class AppTheme {
       borderRadius: BorderRadius.circular(tileRadius),
       borderSide: BorderSide.none,
     );
+    WidgetStateProperty<Color> selectedColor(Color on, Color off) =>
+        WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.selected) ? on : off,
+        );
+    TextStyle bodyStyle({
+      Color? color,
+      double? size,
+      FontWeight? weight,
+    }) =>
+        TextStyle(
+          fontFamily: bodyFamily,
+          color: color,
+          fontSize: size,
+          fontWeight: weight,
+        );
 
     final baseTypography =
         isDark ? Typography.whiteMountainView : Typography.blackMountainView;
@@ -400,12 +347,9 @@ class AppTheme {
       dividerTheme: DividerThemeData(color: colors.border, thickness: 1),
       extensions: <ThemeExtension<dynamic>>[colors],
       colorScheme: colorScheme,
-      // No ripple: a pressed row or button takes the same flat wash desktop
-      // uses for hover, so a tap still registers without the ink splash.
       splashFactory: NoSplash.splashFactory,
       splashColor: Colors.transparent,
       highlightColor: colors.surfaceHover,
-
       textTheme: baseTypography
           .apply(fontFamily: bodyFamily)
           .copyWith(
@@ -416,22 +360,13 @@ class AppTheme {
             headlineMedium: headingStyle(baseTypography.headlineMedium),
             headlineSmall: headingStyle(baseTypography.headlineSmall),
             titleLarge: headingStyle(baseTypography.titleLarge),
-            bodyMedium: TextStyle(
-                fontFamily: bodyFamily,
-                color: colors.textSecondary,
-                fontSize: 13.5),
-            labelLarge: TextStyle(
-                fontFamily: bodyFamily,
-                color: colors.textPrimary,
-                fontWeight: FontWeight.w600),
+            bodyMedium: bodyStyle(color: colors.textSecondary, size: 13.5),
+            labelLarge:
+                bodyStyle(color: colors.textPrimary, weight: FontWeight.w600),
           )
-          .apply(
-            bodyColor: colors.textPrimary,
-            displayColor: colors.textPrimary,
-          ),
-
+          .apply(bodyColor: colors.textPrimary, displayColor: colors.textPrimary),
       actionIconTheme: ActionIconThemeData(
-        backButtonIconBuilder: (BuildContext context) =>
+        backButtonIconBuilder: (_) =>
             const Icon(LucideIcons.chevronLeft, size: 20),
       ),
       appBarTheme: AppBarTheme(
@@ -440,7 +375,7 @@ class AppTheme {
         elevation: 0,
         centerTitle: true,
         scrolledUnderElevation: 0,
-        systemOverlayStyle: systemOverlayStyle,
+        systemOverlayStyle: overlay,
         titleTextStyle: TextStyle(
           fontFamily: headingFamily,
           color: colors.textPrimary,
@@ -448,7 +383,6 @@ class AppTheme {
           fontWeight: FontWeight.w600,
         ),
       ),
-
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
         backgroundColor: Colors.transparent,
         selectedItemColor: colors.textPrimary,
@@ -458,17 +392,14 @@ class AppTheme {
         showUnselectedLabels: false,
         type: BottomNavigationBarType.fixed,
       ),
-
       popupMenuTheme: PopupMenuThemeData(
         color: colors.popover,
         surfaceTintColor: Colors.transparent,
         elevation: 8,
         shadowColor: Colors.black.withValues(alpha: 0.4),
         shape: popoverShape,
-        textStyle: TextStyle(
-            fontFamily: bodyFamily, color: colors.textPrimary, fontSize: 13.5),
+        textStyle: bodyStyle(color: colors.textPrimary, size: 13.5),
       ),
-
       menuTheme: MenuThemeData(
         style: MenuStyle(
           backgroundColor: WidgetStatePropertyAll(colors.popover),
@@ -477,17 +408,12 @@ class AppTheme {
           shape: WidgetStatePropertyAll(popoverShape),
         ),
       ),
-
       dialogTheme: DialogThemeData(
         backgroundColor: colors.popover,
         surfaceTintColor: Colors.transparent,
         elevation: 16,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(panelRadius),
-          side: BorderSide(color: colors.border),
-        ),
+        shape: bordered(panelRadius),
       ),
-
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: colors.popover,
         surfaceTintColor: Colors.transparent,
@@ -496,48 +422,35 @@ class AppTheme {
               BorderRadius.vertical(top: Radius.circular(panelRadius)),
         ),
       ),
-
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: colors.popover,
-        contentTextStyle: TextStyle(
-          fontFamily: bodyFamily,
+        contentTextStyle: bodyStyle(
           color: colors.textPrimary,
-          fontSize: 13.5,
-          fontWeight: FontWeight.w500,
+          size: 13.5,
+          weight: FontWeight.w500,
         ),
         actionTextColor: primary,
         elevation: 8,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(tileRadius),
-          side: BorderSide(color: colors.border),
-        ),
+        shape: bordered(tileRadius),
       ),
-
       cardTheme: CardThemeData(
         color: colors.surfaceHigh,
         elevation: 0,
         margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(tileRadius),
-          side: BorderSide(color: colors.border),
-        ),
+        shape: bordered(tileRadius),
       ),
-
       listTileTheme: const ListTileThemeData(
         contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
         minVerticalPadding: 8,
       ),
-
       iconTheme: IconThemeData(color: colors.textPrimary, size: 24),
-
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: primary,
         foregroundColor: onPrimary,
         shape: const CircleBorder(),
         elevation: 0,
       ),
-
       progressIndicatorTheme: ProgressIndicatorThemeData(
         color: primary,
         linearTrackColor: colors.border,
@@ -545,22 +458,11 @@ class AppTheme {
         linearMinHeight: 3,
         borderRadius: BorderRadius.circular(2),
       ),
-
       switchTheme: SwitchThemeData(
-        thumbColor: WidgetStateProperty.resolveWith((states) =>
-            states.contains(WidgetState.selected)
-                ? onPrimary
-                : colors.textSecondary),
-        trackColor: WidgetStateProperty.resolveWith((states) =>
-            states.contains(WidgetState.selected)
-                ? primary
-                : colors.surfaceHigh),
-        trackOutlineColor: WidgetStateProperty.resolveWith((states) =>
-            states.contains(WidgetState.selected)
-                ? Colors.transparent
-                : colors.border),
+        thumbColor: selectedColor(onPrimary, colors.textSecondary),
+        trackColor: selectedColor(primary, colors.surfaceHigh),
+        trackOutlineColor: selectedColor(Colors.transparent, colors.border),
       ),
-
       chipTheme: ChipThemeData(
         backgroundColor: Colors.transparent,
         selectedColor: primary,
@@ -568,21 +470,15 @@ class AppTheme {
         side: BorderSide(color: colors.border),
         shape: controlShape,
         labelStyle: WidgetStateTextStyle.resolveWith(
-          (states) => TextStyle(
-            fontFamily: bodyFamily,
+          (states) => bodyStyle(
             color: states.contains(WidgetState.selected)
                 ? onPrimary
                 : colors.textPrimary,
-            fontSize: 13,
+            size: 13,
           ),
         ),
-        secondaryLabelStyle: TextStyle(
-          fontFamily: bodyFamily,
-          color: onPrimary,
-          fontSize: 13,
-        ),
+        secondaryLabelStyle: bodyStyle(color: onPrimary, size: 13),
       ),
-
       sliderTheme: SliderThemeData(
         trackHeight: 3,
         activeTrackColor: primary,
@@ -591,7 +487,6 @@ class AppTheme {
         overlayColor: primary.withValues(alpha: 0.08),
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
       ),
-
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           backgroundColor: primary,
@@ -599,11 +494,7 @@ class AppTheme {
           elevation: 0,
           shape: controlShape,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-          textStyle: const TextStyle(
-            fontFamily: bodyFamily,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
+          textStyle: bodyStyle(size: 14, weight: FontWeight.w600),
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
@@ -611,16 +502,14 @@ class AppTheme {
           backgroundColor: primary,
           foregroundColor: onPrimary,
           shape: controlShape,
-          textStyle: const TextStyle(
-              fontFamily: bodyFamily, fontWeight: FontWeight.w600),
+          textStyle: bodyStyle(weight: FontWeight.w600),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: colors.textPrimary,
           shape: controlShape,
-          textStyle: const TextStyle(
-              fontFamily: bodyFamily, fontWeight: FontWeight.w500),
+          textStyle: bodyStyle(weight: FontWeight.w500),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
@@ -628,14 +517,12 @@ class AppTheme {
           foregroundColor: colors.textPrimary,
           side: BorderSide(color: colors.border),
           shape: controlShape,
-          textStyle: const TextStyle(
-              fontFamily: bodyFamily, fontWeight: FontWeight.w500),
+          textStyle: bodyStyle(weight: FontWeight.w500),
         ),
       ),
       segmentedButtonTheme: const SegmentedButtonThemeData(
         style: ButtonStyle(shape: WidgetStatePropertyAll(controlShape)),
       ),
-
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: colors.surfaceHigh,
@@ -655,7 +542,6 @@ class AppTheme {
           borderSide: BorderSide(color: colorScheme.error, width: 1.5),
         ),
       ),
-
       textSelectionTheme: TextSelectionThemeData(
         cursorColor: primary,
         selectionColor: primary.withValues(alpha: 0.25),

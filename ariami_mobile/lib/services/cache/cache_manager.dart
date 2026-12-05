@@ -3,47 +3,44 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:ariami_core/utils/format.dart';
 import '../../database/cache_database.dart';
 import '../../models/cache_entry.dart';
 import '../api/connection_service.dart';
 import '../media/media_request_scheduler.dart';
 
 class CacheUpdateEvent {
-  const CacheUpdateEvent({
-    this.type,
-    this.cleared = false,
-  });
+  const CacheUpdateEvent({this.type, this.cleared = false});
 
   final CacheType? type;
   final bool cleared;
 
   bool get affectsSongCache =>
       cleared || type == null || type == CacheType.song;
-
   bool get affectsArtworkCache =>
       cleared || type == null || type == CacheType.artwork;
 }
 
 class ArtworkRevalidationResult {
-  const ArtworkRevalidationResult({
-    required this.changed,
-    this.path,
-  });
+  const ArtworkRevalidationResult({required this.changed, this.path});
 
   final bool changed;
   final String? path;
 }
+
+typedef _RevalidationOutcome = ({bool succeeded, bool changed, String? path});
 
 class CacheManager {
   static final CacheManager _instance = CacheManager._internal();
   factory CacheManager() => _instance;
   CacheManager._internal();
 
+  static const _maxConcurrentArtworkDownloads = 6;
+  static const _artworkTimeout = Duration(seconds: 15);
+
   late CacheDatabase _database;
   late Dio _dio;
-  final ConnectionService _connectionService = ConnectionService();
-  final MediaRequestScheduler _mediaRequestScheduler = MediaRequestScheduler();
+  final _connectionService = ConnectionService();
+  final _scheduler = MediaRequestScheduler();
 
   bool _initialized = false;
   Future<void>? _initFuture;
@@ -52,128 +49,83 @@ class CacheManager {
   String? _songCachePath;
 
   final Map<String, Future<String?>> _inFlightArtworkRequests = {};
-  final Map<String, Future<_ArtworkRevalidationOutcome>>
+  final Map<String, Future<_RevalidationOutcome>>
       _inFlightArtworkRevalidations = {};
   final Set<String> _revalidatedArtworkUrls = {};
   final Set<String> _pendingSongs = {};
   final Map<String, CancelToken> _songCacheCancelTokens = {};
-
-  // Concurrency limiter for artwork downloads. Thumbnails are small (~2.8KB),
-  // so a higher cap loads playlists with many items faster.
-  static const int _maxConcurrentArtworkDownloads = 6;
-  // No queue limit - Completers are lightweight (~48 bytes each)
-  // A library with 500 albums only uses ~24KB for the queue
-  int _activeArtworkDownloads = 0;
-  final List<Completer<void>> _artworkDownloadQueue = [];
-
-  // In-memory cache of artwork paths for instant synchronous lookups
   final Map<String, String> _artworkPathCache = {};
 
-  // In-memory tracking of song cache size for strict song-only limit
+  int _activeArtworkDownloads = 0;
+  final List<Completer<void>> _artworkDownloadQueue = [];
   int _cachedSongSize = 0;
   bool _songCacheSizeInitialized = false;
 
-  final StreamController<CacheUpdateEvent> _cacheUpdateController =
-      StreamController<CacheUpdateEvent>.broadcast();
+  final _cacheUpdateController = StreamController<CacheUpdateEvent>.broadcast();
 
   Stream<CacheUpdateEvent> get cacheUpdateStream =>
       _cacheUpdateController.stream;
-
   bool get isInitialized => _initialized;
 
-  /// Initialize the cache manager
-  /// Initialize the cache manager.
-  ///
-  /// Idempotent: concurrent or repeat callers (the startup warm-up and the
-  /// library's lazy `_ensureInitialized`) share a single initialization.
   Future<void> initialize() => _initFuture ??= _initializeImpl();
 
   Future<void> _initializeImpl() async {
     if (_initialized) return;
 
     _database = await CacheDatabase.create();
-
     _dio = Dio();
 
     final appDir = await getApplicationDocumentsDirectory();
     _artworkCachePath = '${appDir.path}/cache/artwork';
     _songCachePath = '${appDir.path}/cache/songs';
-
     await Directory(_artworkCachePath!).create(recursive: true);
     await Directory(_songCachePath!).create(recursive: true);
 
     _initialized = true;
-    print('[CacheManager] Initialized');
-    print('[CacheManager] Artwork cache: $_artworkCachePath');
-    print('[CacheManager] Song cache: $_songCachePath');
-
-    // Warm the in-memory caches and reconcile on-disk state in the background.
-    // These passes stat one file per cached entry, which scales with cache
-    // size, so keeping them off the await path stops a large cache from
-    // slowing startup. Sync artwork lookups fall back to the async DB path
-    // until pre-population finishes.
     _warmUpWork = _warmCachesInBackground().catchError((Object e) {
-      // Warm-up is best effort; a failure must not surface as an unhandled
-      // async error, and must still let [settleBackgroundWork] complete.
-      print('[CacheManager] Background warm-up failed: $e');
+      debugPrint('[CacheManager] Background warm-up failed: $e');
     });
     unawaited(_warmUpWork);
   }
 
-  /// Completes once the fire-and-forget warm-up started by [initialize] has
-  /// settled.
-  ///
-  /// Production never waits on this — that is the whole point of running the
-  /// warm-up off the startup path. Tests do: a suite that deletes its temp
-  /// directory while these passes are still reading and writing inside it
-  /// fails on the directory going out from under them.
   @visibleForTesting
   Future<void> settleBackgroundWork() => _warmUpWork ?? Future<void>.value();
 
   @visibleForTesting
-  void setHttpClientAdapterForTests(HttpClientAdapter adapter) {
-    _dio.httpClientAdapter = adapter;
-  }
+  void setHttpClientAdapterForTests(HttpClientAdapter adapter) =>
+      _dio.httpClientAdapter = adapter;
 
-  /// Background warm-up: populate the artwork path cache, drop orphaned
-  /// entries, and reindex any on-disk artwork missing from metadata. Runs
-  /// after [initialize] returns so it never blocks the startup path.
   Future<void> _warmCachesInBackground() async {
     await _prePopulateArtworkPathCache();
-
     await _cleanupOrphanedEntries();
-
-    // Repair sparse metadata on migrated installs. This keeps thumbnail
-    // lookups resilient if legacy files exist but metadata was only partially
-    // imported.
     await _repairArtworkMetadataFromDiskIfNeeded();
   }
 
   Future<void> _ensureInitialized() async {
-    if (!_initialized) {
-      await initialize();
-    }
+    if (!_initialized) await initialize();
   }
 
-  /// Acquire a download slot, waiting if at max concurrency.
-  /// All requests are queued - no rejections. Completers are lightweight.
-  Future<bool> _acquireArtworkSlot() async {
+  Future<T> _withDb<T>(Future<T> Function(CacheDatabase db) fn) async {
+    await _ensureInitialized();
+    return fn(_database);
+  }
+
+  Future<T> _withArtworkSlot<T>(Future<T> Function() action) async {
     if (_activeArtworkDownloads < _maxConcurrentArtworkDownloads) {
       _activeArtworkDownloads++;
-      return true;
-    }
-    final completer = Completer<void>();
-    _artworkDownloadQueue.add(completer);
-    await completer.future;
-    return true;
-  }
-
-  void _releaseArtworkSlot() {
-    if (_artworkDownloadQueue.isNotEmpty) {
-      final next = _artworkDownloadQueue.removeAt(0);
-      next.complete();
     } else {
-      _activeArtworkDownloads--;
+      final completer = Completer<void>();
+      _artworkDownloadQueue.add(completer);
+      await completer.future;
+    }
+    try {
+      return await action();
+    } finally {
+      if (_artworkDownloadQueue.isNotEmpty) {
+        _artworkDownloadQueue.removeAt(0).complete();
+      } else {
+        _activeArtworkDownloads--;
+      }
     }
   }
 
@@ -182,17 +134,16 @@ class CacheManager {
     String artworkUrl, {
     MediaRequestPriority priority = MediaRequestPriority.background,
     MediaRequestCancellationToken? cancellationToken,
-  }) async {
-    return _mediaRequestScheduler.enqueueArtwork<String>(
-      priority: priority,
-      cancellationToken: cancellationToken,
-      task: () => _cacheArtworkDirect(
-        albumId,
-        artworkUrl,
+  }) =>
+      _scheduler.enqueueArtwork<String>(
+        priority: priority,
         cancellationToken: cancellationToken,
-      ),
-    );
-  }
+        task: () => _cacheArtworkDirect(
+          albumId,
+          artworkUrl,
+          cancellationToken: cancellationToken,
+        ),
+      );
 
   Future<String?> _cacheArtworkDirect(
     String albumId,
@@ -200,430 +151,262 @@ class CacheManager {
     MediaRequestCancellationToken? cancellationToken,
   }) async {
     await _ensureInitialized();
-
-    if (!_database.isCacheEnabled()) return null;
-    if (cancellationToken?.isCancelled ?? false) return null;
-
+    if (!_database.isCacheEnabled() || (cancellationToken?.isCancelled ?? false)) {
+      return null;
+    }
     if (_artworkPathCache.containsKey(albumId)) {
       return _artworkPathCache[albumId];
     }
 
-    // Share existing in-flight request so duplicate callers receive the same
-    // outcome instead of failing fast with null.
-    final inFlightRequest = _inFlightArtworkRequests[albumId];
-    if (inFlightRequest != null) {
-      return _awaitInFlightArtworkRequest(
-        inFlightRequest,
-        cancellationToken: cancellationToken,
-      );
+    final inFlight = _inFlightArtworkRequests[albumId];
+    if (inFlight != null) {
+      return _awaitInFlight(inFlight, cancellationToken);
     }
 
-    final requestCompleter = Completer<String?>();
-    _inFlightArtworkRequests[albumId] = requestCompleter.future;
-    var acquiredSlot = false;
+    final completer = Completer<String?>();
+    _inFlightArtworkRequests[albumId] = completer.future;
     String? result;
 
     try {
-      acquiredSlot = await _acquireArtworkSlot();
-      if (!acquiredSlot) {
-        return null;
-      }
-      if (cancellationToken?.isCancelled ?? false) {
-        return null;
-      }
-
-      final filePath = '$_artworkCachePath/$albumId.jpg';
-
-      // 15s timeout: thumbnails are ~2.8KB and even full images are <500KB, so if
-      // 15s isn't enough the network is likely too slow for streaming.
-      final dioCancelToken = CancelToken();
-      cancellationToken?.onCancel(() {
-        if (!dioCancelToken.isCancelled) {
-          dioCancelToken.cancel('artwork_request_cancelled');
-        }
+      result = await _withArtworkSlot(() async {
+        if (cancellationToken?.isCancelled ?? false) return null;
+        final dioCancel = CancelToken();
+        cancellationToken?.onCancel(() {
+          if (!dioCancel.isCancelled) dioCancel.cancel('artwork_request_cancelled');
+        });
+        final response = await _dio.get<List<int>>(
+          artworkUrl,
+          options: Options(
+            responseType: ResponseType.bytes,
+            receiveTimeout: _artworkTimeout,
+            headers: _connectionService.authHeaders,
+          ),
+          cancelToken: dioCancel,
+        );
+        final bytes = response.data;
+        if (bytes == null || bytes.isEmpty) return null;
+        return _storeArtwork(
+          albumId,
+          bytes,
+          etag: response.headers.value('etag'),
+        );
       });
-
-      final response = await _dio.get<List<int>>(
-        artworkUrl,
-        options: Options(
-          responseType: ResponseType.bytes,
-          receiveTimeout: const Duration(seconds: 15),
-          headers: _connectionService.authHeaders,
-        ),
-        cancelToken: dioCancelToken,
-      );
-      final bytes = response.data;
-      if (bytes == null || bytes.isEmpty) return null;
-      await _writeArtworkAtomically(filePath, bytes);
-
-      final file = File(filePath);
-      final size = await file.length();
-
-      final entry = CacheEntry(
-        id: albumId,
-        type: CacheType.artwork,
-        path: filePath,
-        size: size,
-        lastAccessed: DateTime.now(),
-        etag: response.headers.value('etag'),
-      );
-
-      // Save entry (artwork is not constrained by the song cache limit)
-      await _database.upsertCacheEntry(entry);
-
-      _cacheUpdateController.add(
-        const CacheUpdateEvent(type: CacheType.artwork),
-      );
-
-      _artworkPathCache[albumId] = filePath;
-
-      print(
-          '[CacheManager] Cached artwork: $albumId (${entry.getFormattedSize()})');
-      result = filePath;
       return result;
-    } on DioException catch (e) {
-      if (CancelToken.isCancel(e)) {
-        return null;
-      }
-      print('[CacheManager] Failed to cache artwork $albumId: $e');
-      return null;
     } catch (e) {
-      print('[CacheManager] Failed to cache artwork $albumId: $e');
+      if (e is! DioException || !CancelToken.isCancel(e)) {
+        debugPrint('[CacheManager] Failed to cache artwork $albumId: $e');
+      }
       return null;
     } finally {
-      if (!requestCompleter.isCompleted) {
-        requestCompleter.complete(result);
-      }
+      if (!completer.isCompleted) completer.complete(result);
       _inFlightArtworkRequests.remove(albumId);
-      if (acquiredSlot) {
-        _releaseArtworkSlot();
-      }
     }
   }
 
-  /// Revalidate a cached artwork file once per URL during this app session.
-  ///
-  /// Existing bytes remain available while the conditional request runs. A
-  /// 304 keeps the file untouched; a changed 200 response atomically replaces
-  /// it. Legacy entries without an ETag receive one normal refresh, which
-  /// repairs covers cached before ETag metadata was introduced.
   Future<ArtworkRevalidationResult> revalidateCachedArtwork(
     String cacheKey,
     String artworkUrl,
   ) async {
     await _ensureInitialized();
-
     final identity = '$cacheKey|$artworkUrl';
     if (_revalidatedArtworkUrls.contains(identity)) {
       return const ArtworkRevalidationResult(changed: false);
     }
 
-    final existing = _inFlightArtworkRevalidations[identity];
-    final future = existing ??
-        _revalidateCachedArtworkDirect(cacheKey, artworkUrl).whenComplete(
-          () {
-            _inFlightArtworkRevalidations.remove(identity);
-          },
-        );
-    _inFlightArtworkRevalidations[identity] = future;
-
+    final future = _inFlightArtworkRevalidations[identity] ??=
+        _revalidateCachedArtworkDirect(cacheKey, artworkUrl).whenComplete(() {
+      _inFlightArtworkRevalidations.remove(identity);
+    });
     final outcome = await future;
-    if (outcome.succeeded) {
-      _revalidatedArtworkUrls.add(identity);
-    }
-    return ArtworkRevalidationResult(
-      changed: outcome.changed,
-      path: outcome.path,
-    );
+    if (outcome.succeeded) _revalidatedArtworkUrls.add(identity);
+    return ArtworkRevalidationResult(changed: outcome.changed, path: outcome.path);
   }
 
-  Future<_ArtworkRevalidationOutcome> _revalidateCachedArtworkDirect(
+  Future<_RevalidationOutcome> _revalidateCachedArtworkDirect(
     String cacheKey,
     String artworkUrl,
   ) async {
-    if (!_database.isCacheEnabled()) {
-      return const _ArtworkRevalidationOutcome.failed();
-    }
+    const failed = (succeeded: false, changed: false, path: null);
+    const unchanged = (succeeded: true, changed: false, path: null);
+    if (!_database.isCacheEnabled()) return failed;
 
     final entry = await _database.getCacheEntry(cacheKey, CacheType.artwork);
-    final headers = <String, String>{
-      ...?_connectionService.authHeaders,
-    };
+    final headers = <String, String>{...?_connectionService.authHeaders};
     if (entry?.etag case final etag? when etag.isNotEmpty) {
       headers['If-None-Match'] = etag;
     }
 
-    var acquiredSlot = false;
     try {
-      acquiredSlot = await _acquireArtworkSlot();
-      if (!acquiredSlot) {
-        return const _ArtworkRevalidationOutcome.failed();
-      }
+      return await _withArtworkSlot(() async {
+        final response = await _dio.get<List<int>>(
+          artworkUrl,
+          options: Options(
+            responseType: ResponseType.bytes,
+            receiveTimeout: _artworkTimeout,
+            headers: headers,
+            validateStatus: (s) =>
+                s == HttpStatus.ok ||
+                s == HttpStatus.notModified ||
+                s == HttpStatus.notFound,
+          ),
+        );
 
-      final response = await _dio.get<List<int>>(
-        artworkUrl,
-        options: Options(
-          responseType: ResponseType.bytes,
-          receiveTimeout: const Duration(seconds: 15),
-          headers: headers,
-          validateStatus: (status) =>
-              status == HttpStatus.ok ||
-              status == HttpStatus.notModified ||
-              status == HttpStatus.notFound,
-        ),
-      );
-
-      if (response.statusCode == HttpStatus.notModified) {
-        if (entry != null) {
-          await _database.upsertCacheEntry(
-            entry.copyWith(
+        if (response.statusCode == HttpStatus.notModified) {
+          if (entry != null) {
+            await _database.upsertCacheEntry(entry.copyWith(
               lastAccessed: DateTime.now(),
               etag: response.headers.value('etag') ?? entry.etag,
-            ),
-          );
+            ));
+          }
+          return unchanged;
         }
-        return const _ArtworkRevalidationOutcome.unchanged();
-      }
 
-      if (response.statusCode == HttpStatus.notFound) {
-        if (entry != null) {
+        if (response.statusCode == HttpStatus.notFound) {
+          if (entry == null) return unchanged;
           _artworkPathCache.remove(cacheKey);
           await _database.removeCacheEntry(cacheKey, CacheType.artwork);
-          final file = File(entry.path);
-          if (await file.exists()) await file.delete();
-          _cacheUpdateController.add(
-            const CacheUpdateEvent(type: CacheType.artwork),
-          );
-          return const _ArtworkRevalidationOutcome.changed(null);
+          await _deleteFileQuietly(entry.path);
+          _cacheUpdateController
+              .add(const CacheUpdateEvent(type: CacheType.artwork));
+          return (succeeded: true, changed: true, path: null);
         }
-        return const _ArtworkRevalidationOutcome.unchanged();
-      }
 
-      final bytes = response.data;
-      if (bytes == null || bytes.isEmpty) {
-        return const _ArtworkRevalidationOutcome.failed();
-      }
-
-      final filePath = entry?.path ?? '$_artworkCachePath/$cacheKey.jpg';
-      await _writeArtworkAtomically(filePath, bytes);
-      final updatedEntry = CacheEntry(
-        id: cacheKey,
-        type: CacheType.artwork,
-        path: filePath,
-        size: bytes.length,
-        lastAccessed: DateTime.now(),
-        createdAt: entry?.createdAt,
-        etag: response.headers.value('etag'),
-      );
-      await _database.upsertCacheEntry(updatedEntry);
-      _artworkPathCache[cacheKey] = filePath;
-      _cacheUpdateController.add(
-        const CacheUpdateEvent(type: CacheType.artwork),
-      );
-      return _ArtworkRevalidationOutcome.changed(filePath);
-    } on DioException catch (e) {
-      print('[CacheManager] Failed to revalidate artwork $cacheKey: $e');
-      return const _ArtworkRevalidationOutcome.failed();
+        final bytes = response.data;
+        if (bytes == null || bytes.isEmpty) return failed;
+        final path = await _storeArtwork(
+          cacheKey,
+          bytes,
+          filePath: entry?.path,
+          createdAt: entry?.createdAt,
+          etag: response.headers.value('etag'),
+        );
+        return (succeeded: true, changed: true, path: path);
+      });
     } catch (e) {
-      print('[CacheManager] Failed to revalidate artwork $cacheKey: $e');
-      return const _ArtworkRevalidationOutcome.failed();
-    } finally {
-      if (acquiredSlot) _releaseArtworkSlot();
+      debugPrint('[CacheManager] Failed to revalidate artwork $cacheKey: $e');
+      return failed;
     }
   }
 
-  Future<void> _writeArtworkAtomically(
-    String filePath,
-    List<int> bytes,
-  ) async {
-    final target = File(filePath);
-    final temporary = File(
-      '$filePath.${DateTime.now().microsecondsSinceEpoch}.tmp',
-    );
-    await temporary.writeAsBytes(bytes, flush: true);
-    await temporary.rename(target.path);
-  }
-
-  Future<String?> _awaitInFlightArtworkRequest(
-    Future<String?> request, {
-    MediaRequestCancellationToken? cancellationToken,
+  Future<String> _storeArtwork(
+    String cacheKey,
+    List<int> bytes, {
+    String? filePath,
+    DateTime? createdAt,
+    String? etag,
+    bool atomic = true,
   }) async {
-    if (cancellationToken == null) {
-      return request;
-    }
-    if (cancellationToken.isCancelled) {
-      return null;
+    final targetPath = filePath ?? '$_artworkCachePath/$cacheKey.jpg';
+    if (atomic) {
+      final tmp =
+          File('$targetPath.${DateTime.now().microsecondsSinceEpoch}.tmp');
+      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.rename(targetPath);
+    } else {
+      await File(targetPath).writeAsBytes(bytes);
     }
 
-    final cancellationCompleter = Completer<String?>();
-    cancellationToken.onCancel(() {
-      if (!cancellationCompleter.isCompleted) {
-        cancellationCompleter.complete(null);
-      }
+    await _database.upsertCacheEntry(CacheEntry(
+      id: cacheKey,
+      type: CacheType.artwork,
+      path: targetPath,
+      size: bytes.length,
+      lastAccessed: DateTime.now(),
+      createdAt: createdAt,
+      etag: etag,
+    ));
+    _artworkPathCache[cacheKey] = targetPath;
+    _cacheUpdateController.add(const CacheUpdateEvent(type: CacheType.artwork));
+    return targetPath;
+  }
+
+  Future<String?> _awaitInFlight(
+    Future<String?> request,
+    MediaRequestCancellationToken? token,
+  ) async {
+    if (token == null) return request;
+    if (token.isCancelled) return null;
+    final cancelled = Completer<String?>();
+    token.onCancel(() {
+      if (!cancelled.isCompleted) cancelled.complete(null);
     });
-
-    final result = await Future.any<String?>(
-      <Future<String?>>[
-        request,
-        cancellationCompleter.future,
-      ],
-    );
-
-    if (!cancellationCompleter.isCompleted) {
-      cancellationCompleter.complete(result);
-    }
+    final result = await Future.any([request, cancelled.future]);
+    if (!cancelled.isCompleted) cancelled.complete(result);
     return result;
   }
 
-  /// Store artwork from local bytes (e.g. extracted from a downloaded audio file).
-  /// Does not use the network artwork download queue or concurrency slots.
   Future<String?> cacheArtworkFromBytes(
-      String cacheKey, List<int> bytes) async {
+    String cacheKey,
+    List<int> bytes,
+  ) async {
     await _ensureInitialized();
-
-    if (!_database.isCacheEnabled()) return null;
-    if (bytes.isEmpty) return null;
-
+    if (!_database.isCacheEnabled() || bytes.isEmpty) return null;
     try {
-      final filePath = '$_artworkCachePath/$cacheKey.jpg';
-      final file = File(filePath);
-      await file.writeAsBytes(bytes);
-      final size = await file.length();
-
-      final entry = CacheEntry(
-        id: cacheKey,
-        type: CacheType.artwork,
-        path: filePath,
-        size: size,
-        lastAccessed: DateTime.now(),
-      );
-
-      await _database.upsertCacheEntry(entry);
-
-      _cacheUpdateController.add(
-        const CacheUpdateEvent(type: CacheType.artwork),
-      );
-
-      _artworkPathCache[cacheKey] = filePath;
-
-      print(
-          '[CacheManager] Cached artwork from bytes: $cacheKey (${entry.getFormattedSize()})');
-      return filePath;
+      return await _storeArtwork(cacheKey, bytes, atomic: false);
     } catch (e) {
-      print('[CacheManager] Failed to cache artwork from bytes $cacheKey: $e');
+      debugPrint('[CacheManager] Failed to cache artwork bytes $cacheKey: $e');
       return null;
     }
   }
 
+  Future<String?> _getExistingEntryPath(String id, CacheType type) async {
+    await _ensureInitialized();
+    final entry = await _database.getCacheEntry(id, type);
+    if (entry == null || !await File(entry.path).exists()) return null;
+    await _database.touchCacheEntry(id, type);
+    return entry.path;
+  }
+
   Future<String?> getArtworkPath(String albumId) async {
-    if (_artworkPathCache.containsKey(albumId)) {
-      return _artworkPathCache[albumId];
-    }
-
-    await _ensureInitialized();
-
-    final entry = await _database.getCacheEntry(albumId, CacheType.artwork);
-    if (entry != null && await File(entry.path).exists()) {
-      await _database.touchCacheEntry(albumId, CacheType.artwork);
-      _artworkPathCache[albumId] = entry.path;
-      return entry.path;
-    }
-    return null;
+    final cached = _artworkPathCache[albumId];
+    if (cached != null) return cached;
+    final path = await _getExistingEntryPath(albumId, CacheType.artwork);
+    if (path != null) _artworkPathCache[albumId] = path;
+    return path;
   }
 
-  /// Get cached artwork path synchronously from memory cache
-  /// Returns null if not in memory (may still be on disk)
-  String? getArtworkPathSync(String albumId) {
-    return _artworkPathCache[albumId];
-  }
+  String? getArtworkPathSync(String albumId) => _artworkPathCache[albumId];
 
-  /// Forget every in-memory artwork key pointing at [path].
-  ///
-  /// The database entry is intentionally retained until the normal cache path
-  /// can replace it. Disk lookup already ignores entries whose file is absent.
-  void forgetArtworkPath(String path) {
-    _artworkPathCache.removeWhere((_, cachedPath) => cachedPath == path);
-  }
+  void forgetArtworkPath(String path) =>
+      _artworkPathCache.removeWhere((_, cachedPath) => cachedPath == path);
 
-  /// Get cached artwork path with fallback key support
-  /// Tries primaryKey first, then fallbackKey if provided
-  /// Checks memory cache first (instant), then disk cache for both keys
-  /// Returns the path from whichever key is found first, or null if neither exists
   Future<String?> getArtworkPathWithFallback(
-      String primaryKey, String? fallbackKey) async {
-    if (_artworkPathCache.containsKey(primaryKey)) {
-      return _artworkPathCache[primaryKey];
-    }
-
-    if (fallbackKey != null && _artworkPathCache.containsKey(fallbackKey)) {
-      return _artworkPathCache[fallbackKey];
-    }
-
-    await _ensureInitialized();
-
-    final primaryEntry =
-        await _database.getCacheEntry(primaryKey, CacheType.artwork);
-    if (primaryEntry != null && await File(primaryEntry.path).exists()) {
-      await _database.touchCacheEntry(primaryKey, CacheType.artwork);
-      _artworkPathCache[primaryKey] = primaryEntry.path;
-      return primaryEntry.path;
-    }
-
-    if (fallbackKey != null) {
-      final fallbackEntry =
-          await _database.getCacheEntry(fallbackKey, CacheType.artwork);
-      if (fallbackEntry != null && await File(fallbackEntry.path).exists()) {
-        await _database.touchCacheEntry(fallbackKey, CacheType.artwork);
-        _artworkPathCache[fallbackKey] = fallbackEntry.path;
-        return fallbackEntry.path;
-      }
-    }
-
-    return null;
+    String primaryKey,
+    String? fallbackKey,
+  ) async {
+    final cached = _artworkPathCache[primaryKey] ??
+        (fallbackKey != null ? _artworkPathCache[fallbackKey] : null);
+    if (cached != null) return cached;
+    return await getArtworkPath(primaryKey) ??
+        (fallbackKey != null ? await getArtworkPath(fallbackKey) : null);
   }
 
-  Future<bool> isArtworkCached(String albumId) async {
-    await _ensureInitialized();
-    final path = await getArtworkPath(albumId);
-    return path != null;
-  }
+  Future<bool> isArtworkCached(String albumId) async =>
+      await getArtworkPath(albumId) != null;
 
-  /// Cache a song from URL (background download)
-  /// Returns true if caching started, false if already cached/caching
   Future<bool> cacheSong(String songId, String downloadUrl) async {
     await _ensureInitialized();
-
     if (!_database.isCacheEnabled()) return false;
-
-    final existing = await _database.getCacheEntry(songId, CacheType.song);
-    if (existing != null && await File(existing.path).exists()) {
-      await _database.touchCacheEntry(songId, CacheType.song);
-      print('[CacheManager] Song already cached: $songId');
+    if (await _getExistingEntryPath(songId, CacheType.song) != null) {
       return false;
     }
-
-    if (_pendingSongs.contains(songId)) {
-      print('[CacheManager] Song already being cached: $songId');
-      return false;
-    }
+    if (_pendingSongs.contains(songId)) return false;
 
     await _ensureSongCacheCapacityForIncoming(incomingBytes: 0);
-
     _pendingSongs.add(songId);
-
-    _downloadSongInBackground(songId, downloadUrl);
-
+    unawaited(_downloadSongInBackground(songId, downloadUrl));
     return true;
   }
 
   Future<void> _downloadSongInBackground(
-      String songId, String downloadUrl) async {
+    String songId,
+    String downloadUrl,
+  ) async {
     final cancelToken = CancelToken();
     _songCacheCancelTokens[songId] = cancelToken;
     final filePath = '$_songCachePath/$songId.mp3';
-    try {
-      print('[CacheManager] Starting background cache for song: $songId');
 
+    try {
       await _dio.download(
         downloadUrl,
         filePath,
@@ -637,41 +420,26 @@ class CacheManager {
 
       final file = File(filePath);
       final size = await file.length();
-      final canStore =
-          await _ensureSongCacheCapacityForIncoming(incomingBytes: size);
-      if (!canStore) {
+      if (!await _ensureSongCacheCapacityForIncoming(incomingBytes: size)) {
         await file.delete();
-        print(
-            '[CacheManager] Skipping song cache for $songId: file too large for current limit');
         return;
       }
 
-      final entry = CacheEntry(
+      await _database.upsertCacheEntry(CacheEntry(
         id: songId,
         type: CacheType.song,
         path: filePath,
         size: size,
         lastAccessed: DateTime.now(),
-      );
-
-      await _database.upsertCacheEntry(entry);
+      ));
       _cachedSongSize += size;
       _songCacheSizeInitialized = true;
-
-      _cacheUpdateController.add(
-        const CacheUpdateEvent(type: CacheType.song),
-      );
-
-      print(
-          '[CacheManager] Cached song: $songId (${entry.getFormattedSize()})');
-    } on DioException catch (e) {
-      await _deletePartialSongCacheFile(filePath);
-      if (!CancelToken.isCancel(e)) {
-        print('[CacheManager] Failed to cache song $songId: $e');
-      }
+      _cacheUpdateController.add(const CacheUpdateEvent(type: CacheType.song));
     } catch (e) {
-      await _deletePartialSongCacheFile(filePath);
-      print('[CacheManager] Failed to cache song $songId: $e');
+      await _deleteFileQuietly(filePath);
+      if (e is! DioException || !CancelToken.isCancel(e)) {
+        debugPrint('[CacheManager] Failed to cache song $songId: $e');
+      }
     } finally {
       if (identical(_songCacheCancelTokens[songId], cancelToken)) {
         _songCacheCancelTokens.remove(songId);
@@ -680,8 +448,6 @@ class CacheManager {
     }
   }
 
-  /// Cancel non-essential song-cache transfers when the device leaves Wi-Fi.
-  /// Active playback uses a separate request and is never interrupted here.
   void cancelPendingSongCaches() {
     for (final token in _songCacheCancelTokens.values.toList()) {
       if (!token.isCancelled) {
@@ -690,398 +456,212 @@ class CacheManager {
     }
   }
 
-  Future<void> _deletePartialSongCacheFile(String filePath) async {
+  Future<void> _deleteFileQuietly(String filePath) async {
     try {
       final file = File(filePath);
       if (await file.exists()) await file.delete();
-    } catch (_) {
-      // A partial cache file has no database entry and is harmless; cleanup is
-      // best-effort so a filesystem race cannot affect playback.
-    }
+    } catch (_) {}
   }
 
-  Future<String?> getCachedSongPath(String songId) async {
-    await _ensureInitialized();
+  Future<String?> getCachedSongPath(String songId) =>
+      _getExistingEntryPath(songId, CacheType.song);
 
-    final entry = await _database.getCacheEntry(songId, CacheType.song);
-    if (entry != null && await File(entry.path).exists()) {
-      await _database.touchCacheEntry(songId, CacheType.song);
-      return entry.path;
-    }
-    return null;
-  }
+  Future<bool> isSongCached(String songId) async =>
+      await getCachedSongPath(songId) != null;
 
-  Future<bool> isSongCached(String songId) async {
-    await _ensureInitialized();
-    final path = await getCachedSongPath(songId);
-    return path != null;
-  }
-
-  /// Get all cached song IDs in a single batch query
-  /// Much faster than calling isSongCached() for each song individually
   Future<Set<String>> getCachedSongIds() async {
     await _ensureInitialized();
     final entries = await _database.getEntriesByType(CacheType.song);
-    final cachedIds = <String>{};
-    for (final entry in entries) {
-      if (await File(entry.path).exists()) {
-        cachedIds.add(entry.id);
-      }
-    }
-    return cachedIds;
-  }
-
-  Future<void> _initializeSongCacheSizeIfNeeded() async {
-    if (_songCacheSizeInitialized) return;
-    _cachedSongSize = await _database.getCacheSizeByType(CacheType.song);
-    _songCacheSizeInitialized = true;
+    return {
+      for (final e in entries)
+        if (await File(e.path).exists()) e.id,
+    };
   }
 
   Future<bool> _ensureSongCacheCapacityForIncoming({
     required int incomingBytes,
   }) async {
-    await _initializeSongCacheSizeIfNeeded();
-
+    if (!_songCacheSizeInitialized) {
+      _cachedSongSize = await _database.getCacheSizeByType(CacheType.song);
+      _songCacheSizeInitialized = true;
+    }
     final limitBytes = _database.getCacheLimitBytes();
-    if (incomingBytes > limitBytes) {
-      return false;
-    }
-    if (_cachedSongSize + incomingBytes <= limitBytes) {
-      return true;
-    }
-
-    print(
-        '[CacheManager] Song cache limit exceeded: ${formatBytes(_cachedSongSize + incomingBytes)} / ${formatBytes(limitBytes)}');
-    print('[CacheManager] Starting song-cache LRU eviction...');
+    if (incomingBytes > limitBytes) return false;
+    if (_cachedSongSize + incomingBytes <= limitBytes) return true;
 
     final entries = await _database.getEntriesByType(CacheType.song);
-    var evictedCount = 0;
-
+    var evicted = 0;
     for (final entry in entries) {
       if (_cachedSongSize + incomingBytes <= limitBytes) break;
-
-      var canRemoveEntry = false;
       try {
         final file = File(entry.path);
-        if (await file.exists()) {
-          await file.delete();
-          print('[CacheManager] Evicted song cache: ${entry.id}');
-          canRemoveEntry = true;
-        } else {
-          canRemoveEntry = true;
-        }
-      } catch (e) {
-        print('[CacheManager] Failed to delete song cache file: ${entry.path}');
-      }
-      if (!canRemoveEntry) {
+        if (await file.exists()) await file.delete();
+      } catch (_) {
         continue;
       }
-
       await _database.removeCacheEntry(entry.id, CacheType.song);
-      _cachedSongSize -= entry.size;
-      if (_cachedSongSize < 0) {
-        _cachedSongSize = 0;
-      }
-      evictedCount++;
+      _cachedSongSize = (_cachedSongSize - entry.size).clamp(0, _cachedSongSize);
+      evicted++;
     }
-
-    if (evictedCount > 0) {
+    if (evicted > 0) {
       _cacheUpdateController.add(const CacheUpdateEvent(type: CacheType.song));
     }
-
-    final fits = _cachedSongSize + incomingBytes <= limitBytes;
-    if (!fits) {
-      print(
-          '[CacheManager] Unable to free enough song cache space (needed ${formatBytes(incomingBytes)})');
-    }
-    return fits;
-  }
-
-  /// Actually enforce storage limit using LRU eviction
-  /// Applies only to song cache entries; artwork is unmanaged by this limit.
-  Future<void> _enforceStorageLimitActual() async {
-    await _ensureSongCacheCapacityForIncoming(incomingBytes: 0);
+    return _cachedSongSize + incomingBytes <= limitBytes;
   }
 
   Future<void> clearAllCache() async {
     await _ensureInitialized();
-
     await _clearDirectory(_artworkCachePath!);
-
     await _clearDirectory(_songCachePath!);
-
     await _database.clearAllCacheEntries();
-
     _artworkPathCache.clear();
     _cachedSongSize = 0;
     _songCacheSizeInitialized = true;
-
     _cacheUpdateController.add(const CacheUpdateEvent(cleared: true));
-    print('[CacheManager] All cache cleared');
   }
 
   Future<void> clearSongCache() async {
     await _ensureInitialized();
-
     await _clearDirectory(_songCachePath!);
     await _database.clearEntriesByType(CacheType.song);
     _cachedSongSize = 0;
     _songCacheSizeInitialized = true;
-
-    _cacheUpdateController.add(
-      const CacheUpdateEvent(type: CacheType.song),
-    );
-    print('[CacheManager] Song cache cleared');
+    _cacheUpdateController.add(const CacheUpdateEvent(type: CacheType.song));
   }
 
   Future<void> _clearDirectory(String path) async {
     final dir = Directory(path);
-    if (await dir.exists()) {
-      await for (final entity in dir.list()) {
-        try {
-          await entity.delete();
-        } catch (_) {}
-      }
+    if (!await dir.exists()) return;
+    await for (final entity in dir.list()) {
+      try {
+        await entity.delete();
+      } catch (_) {}
     }
   }
 
-  /// Pre-populate the in-memory artwork path cache from database
-  /// This ensures getArtworkPathSync() returns instantly on subsequent app opens
   Future<void> _prePopulateArtworkPathCache() async {
-    final entries = await _database.getEntriesByType(CacheType.artwork);
-    int populated = 0;
-    for (final entry in entries) {
+    for (final entry in await _database.getEntriesByType(CacheType.artwork)) {
       if (await File(entry.path).exists()) {
         _artworkPathCache[entry.id] = entry.path;
-        populated++;
       }
-    }
-    if (populated > 0) {
-      print(
-          '[CacheManager] Pre-populated $populated artwork paths into memory cache');
     }
   }
 
   Future<void> _cleanupOrphanedEntries() async {
-    final entries = await _database.loadCacheEntries();
-    final orphaned = <CacheEntry>[];
-
-    for (final entry in entries) {
-      if (!await File(entry.path).exists()) {
-        orphaned.add(entry);
-      }
-    }
-
-    for (final entry in orphaned) {
+    for (final entry in await _database.loadCacheEntries()) {
+      if (await File(entry.path).exists()) continue;
       await _database.removeCacheEntry(entry.id, entry.type);
       if (_songCacheSizeInitialized && entry.type == CacheType.song) {
-        _cachedSongSize -= entry.size;
-        if (_cachedSongSize < 0) {
-          _cachedSongSize = 0;
-        }
+        _cachedSongSize =
+            (_cachedSongSize - entry.size).clamp(0, _cachedSongSize);
       }
-    }
-
-    if (orphaned.isNotEmpty) {
-      print('[CacheManager] Cleaned up ${orphaned.length} orphaned entries');
     }
   }
 
-  /// Opportunistically reindex artwork files that exist on disk but are
-  /// missing from the metadata database (common after interrupted migrations).
-  ///
-  /// Runs in the background and yields periodically to avoid startup jank.
   Future<void> _repairArtworkMetadataFromDiskIfNeeded() async {
     try {
-      final artworkPath = _artworkCachePath;
-      if (artworkPath == null || artworkPath.isEmpty) {
-        return;
-      }
+      final path = _artworkCachePath;
+      if (path == null || path.isEmpty) return;
+      final dir = Directory(path);
+      if (!await dir.exists()) return;
 
-      final artworkDir = Directory(artworkPath);
-      if (!await artworkDir.exists()) {
-        return;
-      }
-
-      final artworkFiles = <File>[];
-      await for (final entity in artworkDir.list()) {
-        if (entity is File && entity.path.toLowerCase().endsWith('.jpg')) {
-          artworkFiles.add(entity);
-        }
-      }
-      if (artworkFiles.isEmpty) {
-        return;
-      }
-
-      final dbArtworkCount =
-          await _database.getCacheCountByType(CacheType.artwork);
-      if (dbArtworkCount >= artworkFiles.length) {
+      final files = [
+        await for (final e in dir.list())
+          if (e is File && e.path.toLowerCase().endsWith('.jpg')) e,
+      ];
+      if (files.isEmpty ||
+          await _database.getCacheCountByType(CacheType.artwork) >=
+              files.length) {
         return;
       }
 
       final knownIds = (await _database.getEntriesByType(CacheType.artwork))
-          .map((entry) => entry.id)
+          .map((e) => e.id)
           .toSet();
-
-      const batchSize = 200;
       var scanned = 0;
-      var reindexed = 0;
-      for (final file in artworkFiles) {
+      for (final file in files) {
         scanned++;
-        final segments = file.uri.pathSegments;
-        final fileName = segments.isEmpty ? '' : segments.last;
-        if (!fileName.toLowerCase().endsWith('.jpg') || fileName.length <= 4) {
-          continue;
-        }
-        final cacheKey = fileName.substring(0, fileName.length - 4);
-        if (cacheKey.isEmpty || knownIds.contains(cacheKey)) {
-          continue;
-        }
+        final name =
+            file.uri.pathSegments.isEmpty ? '' : file.uri.pathSegments.last;
+        if (!name.toLowerCase().endsWith('.jpg') || name.length <= 4) continue;
+        final key = name.substring(0, name.length - 4);
+        if (key.isEmpty || knownIds.contains(key)) continue;
 
         try {
           final stat = await file.stat();
-          final timestamp = stat.modified.millisecondsSinceEpoch > 0
+          final ts = stat.modified.millisecondsSinceEpoch > 0
               ? stat.modified
               : DateTime.now();
-          final entry = CacheEntry(
-            id: cacheKey,
+          await _database.upsertCacheEntry(CacheEntry(
+            id: key,
             type: CacheType.artwork,
             path: file.path,
             size: stat.size,
-            lastAccessed: timestamp,
-            createdAt: timestamp,
-          );
-          await _database.upsertCacheEntry(entry);
-          _artworkPathCache[cacheKey] = file.path;
-          knownIds.add(cacheKey);
-          reindexed++;
-        } catch (_) {
-          // Ignore unreadable files and continue repairing.
-        }
+            lastAccessed: ts,
+            createdAt: ts,
+          ));
+          _artworkPathCache[key] = file.path;
+          knownIds.add(key);
+        } catch (_) {}
 
-        if (scanned % batchSize == 0) {
+        if (scanned % 200 == 0) {
           await Future<void>.delayed(const Duration(milliseconds: 4));
         }
       }
-
-      if (reindexed > 0) {
-        print(
-            '[CacheManager] Reindexed $reindexed artwork metadata entries from disk');
-      }
     } catch (e) {
-      print('[CacheManager] Artwork metadata repair skipped: $e');
+      debugPrint('[CacheManager] Artwork metadata repair skipped: $e');
     }
   }
 
   int getCacheLimit() => _database.getCacheLimit();
-
-  Future<void> setCacheLimit(int limitMB) async {
-    await _ensureInitialized();
-    await _database.setCacheLimit(limitMB);
-    // User-initiated, run immediately (not debounced)
-    await _enforceStorageLimitActual();
-  }
-
   bool isCacheEnabled() => _database.isCacheEnabled();
 
-  Future<void> setCacheEnabled(bool enabled) async {
-    await _ensureInitialized();
-    await _database.setCacheEnabled(enabled);
-  }
+  Future<void> setCacheLimit(int limitMB) => _withDb((db) async {
+        await db.setCacheLimit(limitMB);
+        await _ensureSongCacheCapacityForIncoming(incomingBytes: 0);
+      });
 
-  Future<double> getTotalCacheSizeMB() async {
-    await _ensureInitialized();
-    return await _database.getTotalCacheSizeMB();
-  }
-
-  Future<int> getTotalCacheSize() async {
-    await _ensureInitialized();
-    return await _database.getTotalCacheSize();
-  }
-
-  Future<int> getSongCacheSize() async {
-    await _ensureInitialized();
-    return await _database.getCacheSizeByType(CacheType.song);
-  }
-
-  Future<int> getCacheCount() async {
-    await _ensureInitialized();
-    return await _database.getCacheCount();
-  }
-
-  Future<int> getArtworkCacheCount() async {
-    await _ensureInitialized();
-    return await _database.getCacheCountByType(CacheType.artwork);
-  }
-
-  Future<int> getSongCacheCount() async {
-    await _ensureInitialized();
-    return await _database.getCacheCountByType(CacheType.song);
-  }
+  Future<void> setCacheEnabled(bool enabled) =>
+      _withDb((db) => db.setCacheEnabled(enabled));
+  Future<double> getTotalCacheSizeMB() => _withDb((db) => db.getTotalCacheSizeMB());
+  Future<int> getTotalCacheSize() => _withDb((db) => db.getTotalCacheSize());
+  Future<int> getSongCacheSize() =>
+      _withDb((db) => db.getCacheSizeByType(CacheType.song));
+  Future<int> getCacheCount() => _withDb((db) => db.getCacheCount());
+  Future<int> getArtworkCacheCount() =>
+      _withDb((db) => db.getCacheCountByType(CacheType.artwork));
+  Future<int> getSongCacheCount() =>
+      _withDb((db) => db.getCacheCountByType(CacheType.song));
 
   void dispose() {
     try {
       _dio.close(force: true);
-    } catch (_) {
-      // Safe to ignore when dispose is called before initialization.
-    }
+    } catch (_) {}
     _cacheUpdateController.close();
   }
 
-  /// Reset singleton state for deterministic test teardown.
-  ///
-  /// This closes open database/network resources and clears in-memory queues so
-  /// widget tests can exit cleanly without lingering async handles.
   Future<void> resetForTests() async {
     for (final waiter in _artworkDownloadQueue) {
-      if (!waiter.isCompleted) {
-        waiter.complete();
-      }
+      if (!waiter.isCompleted) waiter.complete();
     }
     _artworkDownloadQueue.clear();
     _activeArtworkDownloads = 0;
-
     _inFlightArtworkRequests.clear();
     _inFlightArtworkRevalidations.clear();
     _revalidatedArtworkUrls.clear();
     _pendingSongs.clear();
+    _songCacheCancelTokens.clear();
     _artworkPathCache.clear();
     _cachedSongSize = 0;
     _songCacheSizeInitialized = false;
-
     try {
       _dio.close(force: true);
-    } catch (_) {
-      // Safe to ignore when reset is called before initialization.
-    }
-
-    if (_initialized) {
-      await _database.close();
-    }
+    } catch (_) {}
+    if (_initialized) await _database.close();
     _initialized = false;
     _initFuture = null;
+    _warmUpWork = null;
     _artworkCachePath = null;
     _songCachePath = null;
   }
-}
-
-class _ArtworkRevalidationOutcome {
-  const _ArtworkRevalidationOutcome._({
-    required this.succeeded,
-    required this.changed,
-    this.path,
-  });
-
-  const _ArtworkRevalidationOutcome.failed()
-      : this._(succeeded: false, changed: false);
-
-  const _ArtworkRevalidationOutcome.unchanged()
-      : this._(succeeded: true, changed: false);
-
-  const _ArtworkRevalidationOutcome.changed(String? path)
-      : this._(succeeded: true, changed: true, path: path);
-
-  final bool succeeded;
-  final bool changed;
-  final String? path;
 }

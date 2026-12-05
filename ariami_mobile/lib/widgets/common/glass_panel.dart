@@ -2,9 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../../utils/constants.dart';
 
-/// A frosted panel: translucent [PlayerColors.panel] fill over the ambient
-/// backdrop, a hairline edge and a soft top highlight that catches the
-/// "light" like a pane of glass.
 class GlassPanel extends StatelessWidget {
   const GlassPanel({
     super.key,
