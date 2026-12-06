@@ -30,7 +30,7 @@ class LibrarySyncEngine {
     this.onLibraryChanged,
     this.bootstrapPageLimit = 500,
     this.changesPageLimit = 500,
-    this.pollInterval = const Duration(seconds: 30),
+    this.pollInterval = const Duration(minutes: 2),
   })  : _apiClientProvider = apiClientProvider,
         _libraryRepository = libraryRepository ?? LibraryRepository(),
         _ownsRepository = libraryRepository == null;
@@ -49,6 +49,7 @@ class LibrarySyncEngine {
 
   Timer? _pollTimer;
   bool _running = false;
+  bool _pollingEnabled = true;
   bool _disposed = false;
   Future<void> _syncQueue = Future<void>.value();
   DateTime? _nextBootstrapRetryAt;
@@ -81,8 +82,22 @@ class LibrarySyncEngine {
     if (_running || _disposed) return;
     _running = true;
     _clearBootstrapRetryBackoff();
-    _pollTimer = Timer.periodic(pollInterval, (_) => unawaited(syncNow()));
+    _syncPollTimer();
     unawaited(syncNow());
+  }
+
+  void setPollingEnabled(bool enabled) {
+    if (_pollingEnabled == enabled) return;
+    _pollingEnabled = enabled;
+    _syncPollTimer();
+    if (enabled && _running && !_disposed) unawaited(syncNow());
+  }
+
+  void _syncPollTimer() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (!_running || !_pollingEnabled || _disposed) return;
+    _pollTimer = Timer.periodic(pollInterval, (_) => unawaited(syncNow()));
   }
 
   void stop() {

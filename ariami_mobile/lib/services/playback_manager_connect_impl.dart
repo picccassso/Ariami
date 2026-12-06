@@ -119,8 +119,15 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     if (remote == null) {
       _connectMirrorSongId = null;
       _connectMirrorArtwork = null;
+      _backgroundMirrorIdleTimer?.cancel();
+      _backgroundMirrorIdleTimer = null;
+      _connectMirrorSuspendedForBackground = false;
       handler.exitConnectMirror();
       return;
+    }
+    if (_connectMirrorSuspendedForBackground) return;
+    if (!_isAppInForeground && _backgroundMirrorIdleTimer == null) {
+      _scheduleBackgroundMirrorRelease();
     }
     final song = currentSong;
     if (song == null) return;
@@ -181,7 +188,8 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
   }
 
   void _syncConnectTicker() {
-    final ticking = _connectRemote?.snapshot.isPlaying ?? false;
+    final ticking =
+        _isAppInForeground && (_connectRemote?.snapshot.isPlaying ?? false);
     if (ticking && !(_connectTicker?.isActive ?? false)) {
       _connectTicker = Timer.periodic(const Duration(seconds: 1), (_) {
         _publishConnectMirrorToNotification();

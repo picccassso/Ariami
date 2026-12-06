@@ -47,8 +47,9 @@ part 'playback_manager_streaming_impl.dart';
 class PlaybackManager extends ChangeNotifier {
   static const Set<String> connectSupportedCommands =
       AriamiConnectCommand.supportedWithoutVolume;
-  static const _saveDebounceDuration = Duration(seconds: 5);
+  static const _saveDebounceDuration = Duration(seconds: 30);
   static const _connectSuppression = Duration(seconds: 5);
+  static const _backgroundMirrorIdleTimeout = Duration(minutes: 5);
 
   static final PlaybackManager _instance = PlaybackManager._internal();
   factory PlaybackManager() => _instance;
@@ -134,6 +135,9 @@ class PlaybackManager extends ChangeNotifier {
   DateTime? _connectSuppressedAt;
   String? _connectMirrorSongId;
   Uri? _connectMirrorArtwork;
+  bool _isAppInForeground = true;
+  bool _connectMirrorSuspendedForBackground = false;
+  Timer? _backgroundMirrorIdleTimer;
 
   final ValueNotifier<Duration> positionNotifier = ValueNotifier(Duration.zero);
 
@@ -394,13 +398,25 @@ class PlaybackManager extends ChangeNotifier {
       }),
       _audioPlayer.playerStateStream.listen(_onPlayerState),
       if (audioHandler != null) ...[
-        audioHandler!.onSkipNext.listen((_) => skipNext()),
-        audioHandler!.onSkipPrevious.listen((_) => skipPrevious()),
-        audioHandler!.onPlayPause.listen((_) => unawaited(togglePlayPause())),
+        audioHandler!.onSkipNext.listen((_) {
+          _extendBackgroundMirrorGrace();
+          skipNext();
+        }),
+        audioHandler!.onSkipPrevious.listen((_) {
+          _extendBackgroundMirrorGrace();
+          skipPrevious();
+        }),
+        audioHandler!.onPlayPause.listen((_) {
+          _extendBackgroundMirrorGrace();
+          unawaited(togglePlayPause());
+        }),
       ],
       _audioPlayer.seekStream.listen((pos) {
         _statsService.markPositionDiscontinuity();
-        if (_connectRemote != null) unawaited(seek(pos));
+        if (_connectRemote != null) {
+          _extendBackgroundMirrorGrace();
+          unawaited(seek(pos));
+        }
       }),
       _audioPlayer.gaplessTransitionStream
           .listen((t) => unawaited(_handleGaplessTransitionImpl(t))),
@@ -411,7 +427,11 @@ class PlaybackManager extends ChangeNotifier {
     ]);
 
     _saveTimer = Timer.periodic(_saveDebounceDuration, (_) async {
-      if (currentSong != null && isPlaying) await _saveStateImpl();
+      if (_connectRemote == null &&
+          _localCurrentSong != null &&
+          _localIsPlaying) {
+        await _saveStateImpl();
+      }
     });
     _restoreStateImpl();
   }
@@ -536,13 +556,18 @@ class PlaybackManager extends ChangeNotifier {
       isBuffering: _castService.isRemoteBuffering,
     );
 
-    _castStatsForwardTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_castService.isConnected) {
-        final pos = _castService.remotePosition;
-        _statsService.updatePosition(pos);
-        positionNotifier.value = pos;
-      }
-    });
+    if (_castService.isRemotePlaying) {
+      _castStatsForwardTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (_castService.isConnected && _castService.isRemotePlaying) {
+          final pos = _castService.remotePosition;
+          _statsService.updatePosition(pos);
+          positionNotifier.value = pos;
+        }
+      });
+    } else {
+      _castStatsForwardTimer?.cancel();
+      _castStatsForwardTimer = null;
+    }
 
     if (completedRemotely && !_isHandlingCastCompletion) {
       _isHandlingCastCompletion = true;
@@ -771,6 +796,49 @@ class PlaybackManager extends ChangeNotifier {
     if (_connectRemote == null) await _clearQueueImpl();
   }
 
+  void setAppInForeground(bool inForeground) {
+    if (_isAppInForeground == inForeground) return;
+    _isAppInForeground = inForeground;
+    if (inForeground) {
+      _backgroundMirrorIdleTimer?.cancel();
+      _backgroundMirrorIdleTimer = null;
+      final wasSuspended = _connectMirrorSuspendedForBackground;
+      _connectMirrorSuspendedForBackground = false;
+      _syncConnectTicker();
+      if (_connectRemote != null) {
+        positionNotifier.value = position;
+        if (wasSuspended) _publishConnectMirrorToNotification();
+      }
+    } else {
+      _syncConnectTicker();
+      _scheduleBackgroundMirrorRelease();
+    }
+  }
+
+  void _extendBackgroundMirrorGrace() {
+    if (!_isAppInForeground && _connectRemote != null) {
+      _connectMirrorSuspendedForBackground = false;
+      _scheduleBackgroundMirrorRelease();
+    }
+  }
+
+  void _scheduleBackgroundMirrorRelease() {
+    _backgroundMirrorIdleTimer?.cancel();
+    _backgroundMirrorIdleTimer = null;
+    if (_isAppInForeground ||
+        _connectRemote == null ||
+        _connectMirrorSuspendedForBackground) {
+      return;
+    }
+    _backgroundMirrorIdleTimer = Timer(_backgroundMirrorIdleTimeout, () {
+      _backgroundMirrorIdleTimer = null;
+      if (!_isAppInForeground && _connectRemote != null) {
+        _connectMirrorSuspendedForBackground = true;
+        audioHandler?.exitConnectMirror();
+      }
+    });
+  }
+
   Future<void> saveStateImmediately() => _saveStateImpl();
 
   @override
@@ -780,6 +848,7 @@ class PlaybackManager extends ChangeNotifier {
     _castPlaybackWatchdog.dispose();
     _castStatsForwardTimer?.cancel();
     _connectTicker?.cancel();
+    _backgroundMirrorIdleTimer?.cancel();
     _cancelConnectVolume();
     _connectSuppressionTimer?.cancel();
     _saveTimer?.cancel();

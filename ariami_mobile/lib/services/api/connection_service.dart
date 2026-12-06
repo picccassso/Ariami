@@ -40,6 +40,8 @@ class ConnectionService {
   static const _preferredEndpointGrace = Duration(milliseconds: 200);
   static const _heartbeatMaxFailures = 3;
   static const _heartbeatConnectedInterval = Duration(seconds: 30);
+  static const _heartbeatBackgroundInterval = Duration(seconds: 120);
+  static const _serverInfoRefreshInterval = Duration(minutes: 5);
   static const _heartbeatOfflineIntervals = [
     Duration(seconds: 5),
     Duration(seconds: 5),
@@ -73,6 +75,7 @@ class ConnectionService {
   bool _isHeartbeatTickInFlight = false;
   bool _isRefreshingServerInfo = false;
   bool _isSwitchingEndpoint = false;
+  bool _isAppInForeground = true;
 
   ConnectionService._internal() {
     _authManager = AuthManager(persistence: _persistenceManager);
@@ -462,11 +465,37 @@ class ConnectionService {
     _heartbeatTimer = null;
   }
 
+  void setAppInForeground(bool inForeground) {
+    if (_isAppInForeground == inForeground) return;
+    _isAppInForeground = inForeground;
+    _librarySyncEngine.setPollingEnabled(inForeground);
+    _serverInfoManager.endpointResolver.setPollingEnabled(inForeground);
+    _syncServerInfoRefreshTimer();
+    if (inForeground && _stateManager.isConnected) {
+      unawaited(_refreshServerEndpointsFromServer());
+    }
+    if (_isHeartbeatRunning && !_isHeartbeatTickInFlight) {
+      _scheduleNextHeartbeat();
+    }
+  }
+
+  void _syncServerInfoRefreshTimer() {
+    _serverInfoRefreshTimer?.cancel();
+    _serverInfoRefreshTimer = null;
+    if (!_isAppInForeground || !_stateManager.isConnected) return;
+    _serverInfoRefreshTimer = Timer.periodic(
+      _serverInfoRefreshInterval,
+      (_) => unawaited(_refreshServerEndpointsFromServer()),
+    );
+  }
+
   void _scheduleNextHeartbeat() {
     if (!_isHeartbeatRunning) return;
     _heartbeatTimer?.cancel();
     final delay = _stateManager.isConnected
-        ? _heartbeatConnectedInterval
+        ? (_isAppInForeground
+            ? _heartbeatConnectedInterval
+            : _heartbeatBackgroundInterval)
         : _heartbeatOfflineIntervals[
             _reconnectAttempt.clamp(0, _heartbeatOfflineIntervals.length - 1)];
     _heartbeatTimer = Timer(delay, () => unawaited(_runHeartbeatTick()));
@@ -620,11 +649,7 @@ class ConnectionService {
     await _connectWebSocket(info);
     _librarySyncEngine.start();
     _configureEndpointMonitoring(info);
-    _serverInfoRefreshTimer?.cancel();
-    _serverInfoRefreshTimer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) => unawaited(_refreshServerEndpointsFromServer()),
-    );
+    _syncServerInfoRefreshTimer();
   }
 
   Future<void> _connectWebSocket(ServerInfo info) async {

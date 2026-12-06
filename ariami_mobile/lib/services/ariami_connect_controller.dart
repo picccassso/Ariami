@@ -33,6 +33,7 @@ class AriamiConnectController extends ChangeNotifier {
   String? _connectedBaseUrl;
   String? _connectedSessionToken;
   bool _started = false;
+  bool _isAppInForeground = true;
   bool _pendingLocalTakeover = false;
   int _generation = 0;
   int _connectGeneration = 0;
@@ -66,10 +67,25 @@ class AriamiConnectController extends ChangeNotifier {
           notifyListeners();
         }
       });
-      _staleStateTimer =
-          Timer.periodic(_staleCheckInterval, (_) => _repairStaleSocket());
+      if (_isAppInForeground) {
+        _staleStateTimer =
+            Timer.periodic(_staleCheckInterval, (_) => _repairStaleSocket());
+      }
     }
     await _connectToCurrentEndpoint();
+  }
+
+  void setAppInForeground(bool inForeground) {
+    if (_isAppInForeground == inForeground) return;
+    _isAppInForeground = inForeground;
+    if (!_started) return;
+    if (inForeground) {
+      _staleStateTimer ??=
+          Timer.periodic(_staleCheckInterval, (_) => _repairStaleSocket());
+    } else {
+      _staleStateTimer?.cancel();
+      _staleStateTimer = null;
+    }
   }
 
   Future<bool> _connectToCurrentEndpoint() async {

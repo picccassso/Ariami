@@ -16,6 +16,11 @@ class EndpointResolver {
   int? _port;
   String? _activeIp;
   bool _isProbing = false;
+  bool _isMonitoring = false;
+  bool _pollingEnabled = true;
+
+  bool get _hasAlternateLanEndpoint =>
+      _lanIp != null && _lanIp!.isNotEmpty && _lanIp != _primaryIp;
 
   Stream<String> get endpointChangedStream => _controller.stream;
 
@@ -45,17 +50,33 @@ class EndpointResolver {
   void startMonitoring() {
     stopMonitoring();
     if (_primaryIp == null || _port == null) return;
-    _timer = Timer.periodic(
-      const Duration(seconds: 15),
-      (_) => unawaited(_probeNow()),
-    );
+    _isMonitoring = true;
+    _syncPollingTimer();
     _networkSubscription = NetworkMonitorService()
         .networkTypeStream
         .listen((_) => unawaited(_probeNow()));
     unawaited(_probeNow());
   }
 
+  void setPollingEnabled(bool enabled) {
+    if (_pollingEnabled == enabled) return;
+    _pollingEnabled = enabled;
+    _syncPollingTimer();
+    if (enabled && _isMonitoring) unawaited(_probeNow());
+  }
+
+  void _syncPollingTimer() {
+    _timer?.cancel();
+    _timer = null;
+    if (!_isMonitoring || !_pollingEnabled || !_hasAlternateLanEndpoint) return;
+    _timer = Timer.periodic(
+      const Duration(seconds: 60),
+      (_) => unawaited(_probeNow()),
+    );
+  }
+
   void stopMonitoring() {
+    _isMonitoring = false;
     _timer?.cancel();
     _timer = null;
     _networkSubscription?.cancel();

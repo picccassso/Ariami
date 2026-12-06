@@ -114,9 +114,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     }
     if (state == AppLifecycleState.paused) {
       _refreshConnectOnResume = true;
-    } else if (state == AppLifecycleState.resumed && _refreshConnectOnResume) {
-      _refreshConnectOnResume = false;
-      unawaited(_connect.refresh());
+      _connect.setAppInForeground(false);
+    } else if (state == AppLifecycleState.resumed) {
+      _connect.setAppInForeground(true);
+      if (_refreshConnectOnResume) {
+        _refreshConnectOnResume = false;
+        unawaited(_connect.refresh());
+      }
     }
   }
 

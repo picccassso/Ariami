@@ -42,11 +42,10 @@ class TabletTurntableDeck extends StatefulWidget {
   State<TabletTurntableDeck> createState() => _TabletTurntableDeckState();
 }
 
-class _TabletTurntableDeckState extends State<TabletTurntableDeck> with SingleTickerProviderStateMixin {
+class _TabletTurntableDeckState extends State<TabletTurntableDeck> {
   static const _idleDelay = Duration(seconds: 25);
   static const _animDuration = Duration(milliseconds: 420);
 
-  late final AnimationController _discController;
   Timer? _idleTimer;
   bool _isIdle = false;
   _DeckDrawer? _drawer;
@@ -56,15 +55,12 @@ class _TabletTurntableDeckState extends State<TabletTurntableDeck> with SingleTi
   @override
   void initState() {
     super.initState();
-    _discController = AnimationController(vsync: this, duration: const Duration(seconds: 16));
-    _syncDiscSpin();
     _restartIdleTimer();
   }
 
   @override
   void didUpdateWidget(covariant TabletTurntableDeck oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _syncDiscSpin();
     if (_drawer == _DeckDrawer.lyrics && !widget.hasLyrics) _drawer = null;
     if (!_canAutoIdle) {
       _idleTimer?.cancel();
@@ -77,17 +73,7 @@ class _TabletTurntableDeckState extends State<TabletTurntableDeck> with SingleTi
   @override
   void dispose() {
     _idleTimer?.cancel();
-    _discController.dispose();
     super.dispose();
-  }
-
-  void _syncDiscSpin() {
-    final spin = widget.playbackManager.isPlaying && !widget.playbackManager.isLoading;
-    if (spin && !_discController.isAnimating) {
-      _discController.repeat();
-    } else if (!spin && _discController.isAnimating) {
-      _discController.stop(canceled: false);
-    }
   }
 
   void _restartIdleTimer() {
@@ -223,13 +209,10 @@ class _TabletTurntableDeckState extends State<TabletTurntableDeck> with SingleTi
                 child: Stack(clipBehavior: Clip.none, alignment: Alignment.centerLeft, children: [
                   Positioned(
                     right: 0,
-                    child: RotationTransition(
-                      turns: _discController,
-                      child: RepaintBoundary(
-                        child: CustomPaint(
-                          size: Size.square(sleeveSize * 0.94),
-                          painter: _VinylDiscPainter(labelColor: Theme.of(context).colorScheme.primary),
-                        ),
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        size: Size.square(sleeveSize * 0.94),
+                        painter: _VinylDiscPainter(labelColor: Theme.of(context).colorScheme.primary),
                       ),
                     ),
                   ),

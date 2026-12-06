@@ -33,6 +33,23 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   String get _dismissKey => 'wrapped_home_banner_dismissed_${DateTime.now().year}';
   String get _seenKey => 'wrapped_seen_${DateTime.now().year}';
 
+  bool get _showsAnimatedBanner {
+    final years = _years;
+    if (!_loaded || years == null) return false;
+    if (!widget.seasonalOnly) return true;
+    final hasThisYear = years.currentYearPlays >= years.minPlaysThreshold;
+    return hasThisYear && !_seen && !_dismissed;
+  }
+
+  void _syncAnimation() {
+    if (!mounted) return;
+    if (_showsAnimatedBanner) {
+      syncReducedMotion(context, _controller);
+    } else if (_controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -42,13 +59,16 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    syncReducedMotion(context, _controller);
+    _syncAnimation();
   }
 
   Future<void> _load() async {
     if (widget.seasonalOnly) {
       if (!isWrappedSeasonNow()) {
-        if (mounted) setState(() => _loaded = true);
+        if (mounted) {
+          setState(() => _loaded = true);
+          _syncAnimation();
+        }
         return;
       }
       final prefs = await SharedPreferences.getInstance();
@@ -58,19 +78,29 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
 
     final client = ConnectionService().apiClient;
     if (client == null || !ConnectionService().isConnected) {
-      if (mounted) setState(() => _loaded = true);
+      if (mounted) {
+        setState(() => _loaded = true);
+        _syncAnimation();
+      }
       return;
     }
     try {
       final summary = await client.getWrappedYears();
-      if (mounted) setState(() { _years = summary; _loaded = true; });
+      if (mounted) {
+        setState(() { _years = summary; _loaded = true; });
+        _syncAnimation();
+      }
     } catch (_) {
-      if (mounted) setState(() => _loaded = true);
+      if (mounted) {
+        setState(() => _loaded = true);
+        _syncAnimation();
+      }
     }
   }
 
   Future<void> _dismiss() async {
     setState(() => _dismissed = true);
+    _syncAnimation();
     await (await SharedPreferences.getInstance()).setBool(_dismissKey, true);
   }
 
@@ -79,6 +109,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     if (years == null) return;
     if (!_seen && widget.seasonalOnly) {
       setState(() => _seen = true);
+      _syncAnimation();
       await (await SharedPreferences.getInstance()).setBool(_seenKey, true);
     }
     if (!mounted) return;

@@ -59,7 +59,9 @@ void main() async {
         androidNotificationChannelDescription: 'Controls for music playback',
         androidNotificationOngoing: false,
         androidShowNotificationBadge: true,
-        androidStopForegroundOnPause: false,
+        androidStopForegroundOnPause: true,
+        artDownscaleWidth: 256,
+        artDownscaleHeight: 256,
         androidNotificationIcon: 'mipmap/ic_launcher',
       ),
     );
@@ -198,6 +200,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
     switch (state) {
       case AppLifecycleState.detached:
+        _connectionService.setAppInForeground(false);
+        PlaybackManager().setAppInForeground(false);
         _downloadManager.setAppInForeground(false);
         if (_canContinueDownloadsInBackground) {
           unawaited(BackgroundDownloadNotifier.instance.onAppBackgrounded());
@@ -206,6 +210,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         }
       case AppLifecycleState.paused:
         PaintingBinding.instance.imageCache.clear();
+        _connectionService.setAppInForeground(false);
+        PlaybackManager().setAppInForeground(false);
         _downloadManager.setAppInForeground(false);
         if (_canContinueDownloadsInBackground) {
           unawaited(() async {
@@ -217,6 +223,8 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           unawaited(_downloadManager.pauseDownloadsForLifecycleInterruption());
         }
       case AppLifecycleState.resumed:
+        _connectionService.setAppInForeground(true);
+        PlaybackManager().setAppInForeground(true);
         _downloadManager.setAppInForeground(true);
         unawaited(BackgroundDownloadNotifier.instance.onAppResumed());
         _resumeReconnectFuture ??= _attemptResumeReconnect()

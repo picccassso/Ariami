@@ -15,7 +15,8 @@ class PlayerLyricsView extends StatefulWidget {
   State<PlayerLyricsView> createState() => _PlayerLyricsViewState();
 }
 
-class _PlayerLyricsViewState extends State<PlayerLyricsView> {
+class _PlayerLyricsViewState extends State<PlayerLyricsView>
+    with WidgetsBindingObserver {
   static const _backwardTolerance = Duration(seconds: 1);
   static const _fadeMask = LinearGradient(
     begin: Alignment.topCenter,
@@ -30,16 +31,40 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> {
   final List<GlobalKey> _lineKeys = [];
 
   SongLyrics? _lyrics;
-  bool _isLoading = true, _userIsScrolling = false;
+  bool _isLoading = true, _userIsScrolling = false, _isForeground = true;
   int _activeLineIndex = -1;
   Timer? _resumeTimer, _poller;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _isForeground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     _loadLyrics();
+    _playbackManager.addListener(_syncPoller);
     _playbackManager.positionNotifier.addListener(_onPositionChanged);
-    _poller = Timer.periodic(const Duration(milliseconds: 200), (_) => _onPositionChanged());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_isForeground == foreground) return;
+    _isForeground = foreground;
+    _syncPoller();
+  }
+
+  void _syncPoller() {
+    final shouldPoll = _isForeground &&
+        (_lyrics?.isSynced ?? false) &&
+        _playbackManager.isConnectRemoteActive &&
+        _playbackManager.isPlaying;
+    if (shouldPoll && !(_poller?.isActive ?? false)) {
+      _poller = Timer.periodic(const Duration(milliseconds: 200), (_) => _onPositionChanged());
+    } else if (!shouldPoll) {
+      _poller?.cancel();
+      _poller = null;
+    }
   }
 
   @override
@@ -50,6 +75,8 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _playbackManager.removeListener(_syncPoller);
     _playbackManager.positionNotifier.removeListener(_onPositionChanged);
     _resumeTimer?.cancel();
     _poller?.cancel();
@@ -58,6 +85,8 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> {
   }
 
   Future<void> _loadLyrics() async {
+    _poller?.cancel();
+    _poller = null;
     setState(() {
       _isLoading = true;
       _activeLineIndex = -1;
@@ -74,6 +103,7 @@ class _PlayerLyricsViewState extends State<PlayerLyricsView> {
       _lyrics = lyrics;
       _isLoading = false;
     });
+    _syncPoller();
     _onPositionChanged();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _scrollToActiveLine(_activeLineIndex, animate: false);
