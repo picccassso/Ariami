@@ -143,10 +143,13 @@ class CoverProgressBand extends StatelessWidget {
         return Container(
           height: height,
           decoration: BoxDecoration(color: colors.band, border: Border(top: BorderSide(color: colors.border))),
-          child: Stack(children: [
-            Positioned.fill(child: ProgressFill(fill: colors.fill)),
-            Material(color: Colors.transparent, child: InkWell(onTap: onTap, child: builder(context, colors))),
-          ]),
+          child: Stack(
+            fit: height != null ? StackFit.expand : StackFit.loose,
+            children: [
+              Positioned.fill(child: ProgressFill(fill: colors.fill)),
+              Material(color: Colors.transparent, child: InkWell(onTap: onTap, child: builder(context, colors))),
+            ],
+          ),
         );
       },
     );
@@ -232,7 +235,7 @@ class SongMarqueePair extends StatelessWidget {
     return Column(
       mainAxisAlignment: center ? MainAxisAlignment.center : MainAxisAlignment.start,
       crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
+      mainAxisSize: center ? MainAxisSize.max : MainAxisSize.min,
       children: [
         tap(AdaptiveMarqueeText(key: titleKey, text: title, style: titleStyle, height: titleHeight, velocity: titleVelocity), onTitleTap),
         if (spacing > 0) SizedBox(height: spacing),
