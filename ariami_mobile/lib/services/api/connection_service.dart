@@ -40,7 +40,6 @@ class ConnectionService {
   static const _preferredEndpointGrace = Duration(milliseconds: 200);
   static const _heartbeatMaxFailures = 3;
   static const _heartbeatConnectedInterval = Duration(seconds: 30);
-  static const _heartbeatBackgroundInterval = Duration(seconds: 120);
   static const _serverInfoRefreshInterval = Duration(minutes: 5);
   static const _heartbeatOfflineIntervals = [
     Duration(seconds: 5),
@@ -474,9 +473,6 @@ class ConnectionService {
     if (inForeground && _stateManager.isConnected) {
       unawaited(_refreshServerEndpointsFromServer());
     }
-    if (_isHeartbeatRunning && !_isHeartbeatTickInFlight) {
-      _scheduleNextHeartbeat();
-    }
   }
 
   void _syncServerInfoRefreshTimer() {
@@ -493,9 +489,7 @@ class ConnectionService {
     if (!_isHeartbeatRunning) return;
     _heartbeatTimer?.cancel();
     final delay = _stateManager.isConnected
-        ? (_isAppInForeground
-            ? _heartbeatConnectedInterval
-            : _heartbeatBackgroundInterval)
+        ? _heartbeatConnectedInterval
         : _heartbeatOfflineIntervals[
             _reconnectAttempt.clamp(0, _heartbeatOfflineIntervals.length - 1)];
     _heartbeatTimer = Timer(delay, () => unawaited(_runHeartbeatTick()));

@@ -545,15 +545,20 @@ class PlaybackManager extends ChangeNotifier {
       return;
     }
 
+    final willAutoAdvance = completedRemotely &&
+        (_repeatMode == RepeatMode.one ||
+            _queue.hasNext ||
+            (_repeatMode == RepeatMode.all && _queue.songs.isNotEmpty));
+
     _statsService.setPlaybackActive(
       _castService.isRemotePlaying && !_castService.isRemoteBuffering,
     );
     positionNotifier.value = _castService.remotePosition;
     audioHandler?.updateCastPlaybackState(
       position: _castService.remotePosition,
-      isPlaying: _castService.isRemotePlaying,
+      isPlaying: willAutoAdvance || _castService.isRemotePlaying,
       duration: _castService.remoteDuration ?? currentSong?.duration,
-      isBuffering: _castService.isRemoteBuffering,
+      isBuffering: willAutoAdvance || _castService.isRemoteBuffering,
     );
 
     if (_castService.isRemotePlaying) {

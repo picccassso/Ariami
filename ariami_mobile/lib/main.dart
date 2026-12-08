@@ -59,7 +59,7 @@ void main() async {
         androidNotificationChannelDescription: 'Controls for music playback',
         androidNotificationOngoing: false,
         androidShowNotificationBadge: true,
-        androidStopForegroundOnPause: true,
+        androidStopForegroundOnPause: false,
         artDownscaleWidth: 256,
         artDownscaleHeight: 256,
         androidNotificationIcon: 'mipmap/ic_launcher',
