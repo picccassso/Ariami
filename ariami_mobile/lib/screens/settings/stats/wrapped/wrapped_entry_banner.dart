@@ -10,6 +10,46 @@ import 'wrapped_palettes.dart';
 import 'wrapped_story_screen.dart';
 import 'wrapped_ui.dart';
 
+class WrappedSeenState extends ChangeNotifier {
+  WrappedSeenState._();
+  static final WrappedSeenState instance = WrappedSeenState._();
+
+  final Map<int, bool> _seenByYear = {};
+
+  static String _seenKey(int year) => 'wrapped_seen_$year';
+  static String _playlistSavedKey(int year) => 'wrapped_playlist_saved_$year';
+
+  bool isSeen(int year) => _seenByYear[year] ?? false;
+
+  Future<bool> ensureLoaded(int year) async {
+    if (_seenByYear.containsKey(year)) return isSeen(year);
+    final prefs = await SharedPreferences.getInstance();
+    final seen = prefs.getBool(_seenKey(year)) ?? false;
+    final changed = _seenByYear[year] != seen;
+    _seenByYear[year] = seen;
+    if (changed && seen) notifyListeners();
+    return seen;
+  }
+
+  Future<void> markSeen(int year) async {
+    if (_seenByYear[year] == true) return;
+    _seenByYear[year] = true;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_seenKey(year), true);
+  }
+
+  Future<bool> isPlaylistAutoSaved(int year) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_playlistSavedKey(year)) ?? false;
+  }
+
+  Future<void> markPlaylistAutoSaved(int year) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_playlistSavedKey(year), true);
+  }
+}
+
 class WrappedEntryBanner extends StatefulWidget {
   const WrappedEntryBanner({super.key, this.seasonalOnly = false});
 
@@ -28,17 +68,16 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   WrappedYearsSummary? _years;
   bool _loaded = false;
   bool _dismissed = false;
-  bool _seen = false;
 
   String get _dismissKey => 'wrapped_home_banner_dismissed_${DateTime.now().year}';
-  String get _seenKey => 'wrapped_seen_${DateTime.now().year}';
 
   bool get _showsAnimatedBanner {
     final years = _years;
     if (!_loaded || years == null) return false;
+    if (WrappedSeenState.instance.isSeen(years.currentYear)) return false;
     if (!widget.seasonalOnly) return true;
     final hasThisYear = years.currentYearPlays >= years.minPlaysThreshold;
-    return hasThisYear && !_seen && !_dismissed;
+    return hasThisYear && !_dismissed;
   }
 
   void _syncAnimation() {
@@ -50,9 +89,16 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     }
   }
 
+  void _onSeenChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _syncAnimation();
+  }
+
   @override
   void initState() {
     super.initState();
+    WrappedSeenState.instance.addListener(_onSeenChanged);
     unawaited(_load());
   }
 
@@ -63,17 +109,26 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   }
 
   Future<void> _load() async {
-    if (widget.seasonalOnly) {
-      if (!isWrappedSeasonNow()) {
-        if (mounted) {
-          setState(() => _loaded = true);
-          _syncAnimation();
-        }
-        return;
+    final currentYear = DateTime.now().year;
+    if (widget.seasonalOnly && !isWrappedSeasonNow()) {
+      if (mounted) {
+        setState(() => _loaded = true);
+        _syncAnimation();
       }
+      return;
+    }
+
+    final seen = await WrappedSeenState.instance.ensureLoaded(currentYear);
+    if (widget.seasonalOnly) {
       final prefs = await SharedPreferences.getInstance();
-      _seen = prefs.getBool(_seenKey) ?? false;
       _dismissed = prefs.getBool(_dismissKey) ?? false;
+    }
+    if (seen || (widget.seasonalOnly && _dismissed)) {
+      if (mounted) {
+        setState(() => _loaded = true);
+        _syncAnimation();
+      }
+      return;
     }
 
     final client = ConnectionService().apiClient;
@@ -86,8 +141,14 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     }
     try {
       final summary = await client.getWrappedYears();
+      if (summary != null) {
+        await WrappedSeenState.instance.ensureLoaded(summary.currentYear);
+      }
       if (mounted) {
-        setState(() { _years = summary; _loaded = true; });
+        setState(() {
+          _years = summary;
+          _loaded = true;
+        });
         _syncAnimation();
       }
     } catch (_) {
@@ -107,11 +168,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   Future<void> _openWrapped() async {
     final years = _years;
     if (years == null) return;
-    if (!_seen && widget.seasonalOnly) {
-      setState(() => _seen = true);
-      _syncAnimation();
-      await (await SharedPreferences.getInstance()).setBool(_seenKey, true);
-    }
+    unawaited(WrappedSeenState.instance.markSeen(years.currentYear));
     if (!mounted) return;
     unawaited(openAriamiWrapped(
       context: context,
@@ -123,6 +180,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
 
   @override
   void dispose() {
+    WrappedSeenState.instance.removeListener(_onSeenChanged);
     _controller.dispose();
     super.dispose();
   }
@@ -132,9 +190,11 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     final years = _years;
     if (!_loaded || years == null) return const SizedBox.shrink();
     final year = years.currentYear;
+    if (WrappedSeenState.instance.isSeen(year)) return const SizedBox.shrink();
     final hasThisYear = years.currentYearPlays >= years.minPlaysThreshold;
-    if (widget.seasonalOnly && !hasThisYear) return const SizedBox.shrink();
-    if (widget.seasonalOnly && (_seen || _dismissed)) return _buildCompactTile(context, year);
+    if (widget.seasonalOnly && (!hasThisYear || _dismissed)) {
+      return const SizedBox.shrink();
+    }
 
     final subtitle = hasThisYear
         ? 'Quizzes, confessions, Genre DNA, Top 5 & IG posters.'
@@ -226,69 +286,6 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildCompactTile(BuildContext context, int year) {
-    final cs = Theme.of(context).colorScheme;
-    Widget ring(double offset, double size, double alpha) => Positioned(
-          right: offset,
-          top: offset,
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              border: Border.all(color: Colors.white.withValues(alpha: alpha), width: 1.2),
-            ),
-          ),
-        );
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-      child: wrappedCol([
-        Text('Recently played', style: WrappedType.heading(20, color: cs.onSurface)),
-        const SizedBox(height: 10),
-        GestureDetector(
-          onTap: _openWrapped,
-          child: SizedBox(
-            width: 140,
-            child: wrappedCol([
-              Container(
-                width: 140,
-                height: 140,
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: _gradientColors,
-                  ),
-                ),
-                child: Stack(
-                  children: [
-                    ring(-24, 98, 0.14),
-                    ring(-12, 72, 0.12),
-                    Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: wrappedCol([
-                        wrappedAppIcon(size: 22, radius: 5),
-                        const Spacer(),
-                        Text('$year', style: WrappedType.poster(46, color: const Color(0xFFD6FF3F))),
-                        Text('WRAPPED', style: WrappedType.heading(12, color: const Color(0xFFFFFAF2))),
-                      ]),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-              wrappedEllipsis('Ariami Wrapped', WrappedType.heading(14.5, color: cs.onSurface)),
-              wrappedEllipsis('$year in review', WrappedType.body(12, color: cs.onSurfaceVariant)),
-            ]),
-          ),
-        ),
-      ]),
     );
   }
 }

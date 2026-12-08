@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../models/api_models.dart';
 import '../../../utils/image_decode.dart';
 import '../../../widgets/common/sleeve_header.dart';
+import '../../../widgets/library/wrapped_playlist_cover.dart';
 import 'artwork_collage.dart';
 import 'fallback_header.dart';
 import 'playlist_cover_art.dart';
@@ -30,6 +31,8 @@ class PlaylistHeader extends StatelessWidget {
   }
 
   Widget _artworkFromSongs() {
+    final wrapped = WrappedPlaylistCover.forPlaylistName(playlist?.name);
+    if (wrapped != null) return wrapped;
     final ids = PlaylistCoverArt.artworkIdsForSongs(songs);
     return ids.isNotEmpty
         ? ArtworkCollage(artworkIds: ids, baseUrl: baseUrl)

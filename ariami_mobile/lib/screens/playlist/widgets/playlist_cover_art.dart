@@ -4,6 +4,7 @@ import '../../../models/api_models.dart';
 import '../../../services/cache/cache_manager.dart';
 import '../../../services/playlist_service.dart';
 import '../../../utils/image_decode.dart';
+import '../../../widgets/library/wrapped_playlist_cover.dart';
 import 'artwork_collage.dart';
 
 class PlaylistCoverArt extends StatelessWidget {
@@ -64,7 +65,10 @@ class PlaylistCoverArt extends StatelessWidget {
     return _collage(context);
   }
 
-  Widget _collage(BuildContext context) => buildArtworkCollageGrid(
+  Widget _collage(BuildContext context) {
+    final wrapped = WrappedPlaylistCover.forPlaylistName(playlist.name);
+    if (wrapped != null) return wrapped;
+    return buildArtworkCollageGrid(
         artworkIds: artworkIds != null
             ? artworkIds!.take(4).toList()
             : _collectIds(playlist.songIds.map((id) => (id, playlist.songAlbumIds[id]))),
@@ -80,6 +84,7 @@ class PlaylistCoverArt extends StatelessWidget {
           );
         },
       );
+  }
 
   Widget _fallbackTile() {
     const colors = [Colors.purple, Colors.blue, Colors.green, Colors.orange, Colors.pink];

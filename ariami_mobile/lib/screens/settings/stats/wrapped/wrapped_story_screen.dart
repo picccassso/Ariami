@@ -17,14 +17,16 @@ import 'wrapped_ui.dart';
 
 Future<void> openAriamiWrapped({
   required BuildContext context,
-  required WrappedYearsSummary yearsSummary,
+  WrappedYearsSummary? yearsSummary,
   WrappedScope initialScope = WrappedScope.year,
   int? initialYear,
 }) =>
     Navigator.of(context, rootNavigator: true).push(
       MaterialPageRoute<void>(
         fullscreenDialog: true,
-        builder: (_) => _MobileWrappedFlowScreen(year: initialYear ?? yearsSummary.currentYear),
+        builder: (_) => _MobileWrappedFlowScreen(
+          year: initialYear ?? yearsSummary?.currentYear ?? DateTime.now().year,
+        ),
       ),
     );
 

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../services/api/connection_service.dart';
 import '../../utils/image_decode.dart';
 import '../common/cached_artwork.dart';
+import 'wrapped_playlist_cover.dart';
 
 class PlaylistArtwork extends StatelessWidget {
   const PlaylistArtwork({
@@ -64,6 +65,8 @@ class PlaylistArtwork extends StatelessWidget {
   }
 
   Widget _buildCollage() {
+    final wrapped = WrappedPlaylistCover.forPlaylistName(playlistName);
+    if (wrapped != null) return wrapped;
     if (albumIds.isEmpty) return _buildFallbackArt();
     if (albumIds.length == 1) return _buildTileImage(albumIds[0]);
     Widget tile(int i) =>

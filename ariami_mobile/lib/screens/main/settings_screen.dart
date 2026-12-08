@@ -21,6 +21,7 @@ import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../widgets/settings/settings_section.dart';
 import '../../widgets/settings/settings_tile.dart';
 import '../curation/curate_library_screen.dart';
+import '../settings/stats/wrapped/wrapped_story_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -337,6 +338,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: 'Streaming stats',
                 tiles: [
                   _navTile(Icons.bar_chart_rounded, 'Listening Statistics', 'View your listening habits', '/stats'),
+                  SettingsTile(
+                    icon: Icons.auto_awesome_rounded,
+                    title: 'Ariami Wrapped',
+                    subtitle: 'View your ${DateTime.now().year} year in review',
+                    onTap: _isOfflineMode
+                        ? null
+                        : () => unawaited(openAriamiWrapped(context: context)),
+                  ),
                   _navTile(Icons.explore_rounded, 'Discover Music', 'Recommendations from your Ariami listening', '/discover'),
                   _navTile(Icons.history_rounded, 'Recently Played', 'Revisit your listening history', '/recently-played'),
                 ],

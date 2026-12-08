@@ -51,15 +51,25 @@ class SettingsRailGroupLabel extends StatelessWidget {
 /// with the open section in ink and marked by a rule on its left edge. The
 /// compact rail keeps the icons, with the name on a tooltip.
 class SettingsRailItem extends StatelessWidget {
-  const SettingsRailItem({
+  SettingsRailItem({
     super.key,
-    required this.section,
+    required SettingsSection section,
     required this.selected,
     required this.compact,
     required this.onTap,
-  });
+  })  : label = section.label,
+        icon = section.icon;
 
-  final SettingsSection section;
+  const SettingsRailItem.action({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.compact,
+    required this.onTap,
+  }) : selected = false;
+
+  final String label;
+  final IconData icon;
   final bool selected;
   final bool compact;
   final VoidCallback onTap;
@@ -68,11 +78,10 @@ class SettingsRailItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final foreground = selected ? colors.textPrimary : colors.textSecondary;
-    final Widget label = compact
+    final Widget content = compact
         ? Tooltip(
-            message: section.label,
-            child:
-                Center(child: Icon(section.icon, size: 18, color: foreground)),
+            message: label,
+            child: Center(child: Icon(icon, size: 18, color: foreground)),
           )
         : AnimatedDefaultTextStyle(
             duration: Motion.fast,
@@ -82,7 +91,7 @@ class SettingsRailItem extends StatelessWidget {
               fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
               color: foreground,
             ),
-            child: Text(section.label, overflow: TextOverflow.ellipsis),
+            child: Text(label, overflow: TextOverflow.ellipsis),
           );
 
     return Semantics(
@@ -104,7 +113,7 @@ class SettingsRailItem extends StatelessWidget {
                 ),
               ),
             ),
-            child: label,
+            child: content,
           ),
         ),
       ),

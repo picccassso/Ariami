@@ -6,6 +6,7 @@ import '../services/connection_controller.dart';
 import '../services/library_controller.dart';
 import '../services/player_api_client.dart';
 import 'artwork.dart';
+import 'wrapped_playlist_cover.dart';
 
 /// Playlist thumbnail. A custom cover photo synced from the account's image
 /// store (picked on the phone) wins; otherwise it mirrors the mobile app:
@@ -55,6 +56,12 @@ class PlaylistArtwork extends StatelessWidget {
 
   Widget _songArtwork(PlayerApiClient? client, List<Track> covers) {
     final radius = BorderRadius.circular(borderRadius);
+    final wrapped = WrappedPlaylistCover.forPlaylistName(
+      playlist.name,
+      size: size,
+      borderRadius: radius,
+    );
+    if (wrapped != null) return wrapped;
 
     if (covers.isEmpty) {
       return _fallback(radius);

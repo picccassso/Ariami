@@ -22,7 +22,7 @@ import 'wrapped_share_dialog.dart';
 
 Future<void> showAriamiWrapped({
   required BuildContext context,
-  required WrappedYearsSummary yearsSummary,
+  WrappedYearsSummary? yearsSummary,
   WrappedScope initialScope = WrappedScope.year,
   int? initialYear,
 }) {
@@ -55,7 +55,7 @@ Future<void> showAriamiWrapped({
             return AnimatedTheme(data: data, child: child!);
           },
           child: _WrappedFlowScreen(
-            year: initialYear ?? yearsSummary.currentYear,
+            year: initialYear ?? yearsSummary?.currentYear ?? DateTime.now().year,
           ),
         ),
       ),

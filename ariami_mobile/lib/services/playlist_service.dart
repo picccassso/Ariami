@@ -352,12 +352,19 @@ class PlaylistService extends ChangeNotifier {
 
   Future<void> restorePlaylistSongs(
     String playlistId,
-    List<String> songIds,
-  ) async {
+    List<String> songIds, {
+    Map<String, String>? songAlbumIds,
+    Map<String, String>? songTitles,
+    Map<String, String>? songArtists,
+  }) async {
     final index = _playlists.indexWhere((p) => p.id == playlistId);
     if (index == -1) return;
-    _playlists[index] = _playlists[index].copyWith(
+    final p = _playlists[index];
+    _playlists[index] = p.copyWith(
       songIds: List<String>.from(songIds),
+      songAlbumIds: songAlbumIds == null ? null : {...p.songAlbumIds, ...songAlbumIds},
+      songTitles: songTitles == null ? null : {...p.songTitles, ...songTitles},
+      songArtists: songArtists == null ? null : {...p.songArtists, ...songArtists},
       modifiedAt: DateTime.now(),
     );
     await _savePlaylists();

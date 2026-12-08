@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -14,6 +16,7 @@ import 'settings/hidden_items_section.dart';
 import 'settings/playback_section.dart';
 import 'settings/settings_rail.dart';
 import 'settings/stats/listening_stats_section.dart';
+import 'settings/stats/wrapped/wrapped_story_overlay.dart';
 
 /// Settings, organised by a navigation rail:
 ///
@@ -206,6 +209,12 @@ class _SettingsViewState extends State<SettingsView> {
         if (showPlayback) item(SettingsSection.playback),
         if (showDownloads) item(SettingsSection.downloads),
         item(SettingsSection.listeningStats),
+        SettingsRailItem.action(
+          label: 'Ariami Wrapped',
+          icon: Icons.auto_awesome_rounded,
+          compact: compact,
+          onTap: () => unawaited(showAriamiWrapped(context: context)),
+        ),
         if (showUpdates) item(SettingsSection.updates),
         item(SettingsSection.account),
         if (showLicense) item(SettingsSection.license),

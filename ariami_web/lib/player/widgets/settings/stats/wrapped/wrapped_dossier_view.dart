@@ -13,6 +13,7 @@ import '../../../../services/player_host.dart';
 import '../../../../theme/player_theme.dart';
 import '../../../artwork.dart';
 import 'wrapped_charts.dart';
+import 'wrapped_entry_banner.dart';
 import 'wrapped_extra_games.dart';
 import 'wrapped_interactive_slides.dart';
 import 'wrapped_palettes.dart';
@@ -72,11 +73,15 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
       vsync: this,
       duration: const Duration(milliseconds: 2200),
     );
-    // Celebratory arrival burst + kick off random Top-10 track on Dossier!
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _triggerConfetti();
-      if (widget.report.isEligible) _startRandomTop10Soundtrack();
+      if (widget.report.isEligible) {
+        _startRandomTop10Soundtrack();
+        final year = widget.report.year ?? DateTime.now().year;
+        unawaited(WrappedSeenState.instance.markSeen(year));
+        unawaited(_autoSaveWrappedPlaylistIfNeeded(year));
+      }
     });
   }
 
@@ -223,12 +228,20 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     );
   }
 
-  Future<void> _saveWrappedPlaylist() async {
-    if (_savingPlaylist) return;
+  Future<void> _autoSaveWrappedPlaylistIfNeeded(int year) async {
+    if (widget.report.playableTopSongIds.isEmpty) return;
+    if (await WrappedSeenState.instance.isPlaylistAutoSaved(year)) return;
+    if (!mounted) return;
+    final saved = await _saveWrappedPlaylist(isAuto: true);
+    if (saved) await WrappedSeenState.instance.markPlaylistAutoSaved(year);
+  }
+
+  Future<bool> _saveWrappedPlaylist({bool isAuto = false}) async {
+    if (_savingPlaylist) return false;
     final ids = widget.report.playableTopSongIds;
     if (ids.isEmpty) {
-      _toast('No playable library tracks found for this period.');
-      return;
+      if (!isAuto) _toast('No playable library tracks found for this period.');
+      return false;
     }
     setState(() => _savingPlaylist = true);
     try {
@@ -243,13 +256,17 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
       }
       if (existing != null) {
         await library.restorePlaylistSongs(existing.id, ids);
-        _toast('Updated "$name" (${ids.length} tracks)');
+        if (!isAuto) _toast('Updated "$name" (${ids.length} tracks)');
       } else {
         await library.createPlaylist(name, initialSongIds: ids);
-        _toast('Saved "$name" (${ids.length} tracks)');
+        _toast(isAuto
+            ? 'Added "$name" to your playlists'
+            : 'Saved "$name" (${ids.length} tracks)');
       }
+      return true;
     } catch (e) {
-      _toast('Could not save playlist: $e');
+      if (!isAuto) _toast('Could not save playlist: $e');
+      return false;
     } finally {
       if (mounted) setState(() => _savingPlaylist = false);
     }
