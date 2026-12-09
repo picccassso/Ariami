@@ -235,6 +235,7 @@ class _TabletNowPlayingPaneState extends State<TabletNowPlayingPane> {
         const SizedBox(height: 6),
         _buildTransportControls(context),
         SizedBox(height: expandArtwork ? 6 : 4),
+        PlayerOutputVolumeSlider(playbackManager: pm, compact: true),
         Center(child: PlayerOutputButton(playbackManager: pm, fallbackLabel: 'Ariami Connect', iconSize: 18)),
       ]),
     );

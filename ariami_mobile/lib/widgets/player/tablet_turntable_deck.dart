@@ -360,6 +360,12 @@ class _TabletTurntableDeckState extends State<TabletTurntableDeck> {
                   ]),
                   Expanded(
                     child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                      Flexible(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 160),
+                          child: PlayerOutputVolumeSlider(playbackManager: pm, compact: true),
+                        ),
+                      ),
                       playerIconBtn(
                         Icons.lyrics_outlined,
                         widget.hasLyrics ? () => _toggleDrawer(_DeckDrawer.lyrics) : null,

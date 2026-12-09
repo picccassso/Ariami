@@ -264,3 +264,113 @@ class _PlayerOutputButtonState extends State<PlayerOutputButton> {
     await _cast.stopDiscovery();
   }
 }
+
+class PlayerOutputVolumeSlider extends StatefulWidget {
+  const PlayerOutputVolumeSlider({
+    super.key,
+    required this.playbackManager,
+    this.compact = false,
+  });
+
+  final PlaybackManager playbackManager;
+  final bool compact;
+
+  @override
+  State<PlayerOutputVolumeSlider> createState() => _PlayerOutputVolumeSliderState();
+}
+
+class _PlayerOutputVolumeSliderState extends State<PlayerOutputVolumeSlider> {
+  double? _dragValue;
+  String? _dragOutputId;
+  double _preMuteVolume = 0.5;
+
+  @override
+  void dispose() {
+    if (_dragOutputId != null) {
+      widget.playbackManager.flushOutputVolume(outputId: _dragOutputId!);
+    }
+    super.dispose();
+  }
+
+  void _toggleMute(String outputId, double current) {
+    final pm = widget.playbackManager;
+    final next = current > 0 ? 0.0 : (_preMuteVolume > 0 ? _preMuteVolume : 0.5);
+    if (current > 0) _preMuteVolume = current;
+    pm.setOutputVolume(next, outputId: outputId);
+    pm.flushOutputVolume(outputId: outputId);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([ChromeCastService(), AriamiConnectController(), widget.playbackManager]),
+        builder: (context, _) {
+          final pm = widget.playbackManager;
+          final outId = pm.volumeOutputId;
+          if (outId == null) return const SizedBox.shrink();
+
+          final activeDrag = _dragOutputId == outId;
+          final value = (activeDrag ? _dragValue : null) ?? pm.outputVolume.clamp(0.0, 1.0);
+          final scheme = Theme.of(context).colorScheme;
+          final compact = widget.compact;
+          final icon = value <= 0
+              ? Icons.volume_off_rounded
+              : (value < 0.5 ? Icons.volume_down_rounded : Icons.volume_up_rounded);
+
+          return Semantics(
+            label: pm.outputVolumeLabel,
+            value: '${(value * 100).round()}%',
+            child: SizedBox(
+              height: compact ? 28 : 34,
+              child: Row(
+                children: [
+                  Tooltip(
+                    message: value <= 0 ? 'Unmute ${pm.outputVolumeLabel}' : 'Mute ${pm.outputVolumeLabel}',
+                    child: InkWell(
+                      key: const ValueKey('output-volume-mute'),
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => _toggleMute(outId, value),
+                      child: SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: Icon(icon, size: 18, color: context.colors.textSecondary),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 3.0,
+                        thumbShape: RoundSliderThumbShape(enabledThumbRadius: compact ? 5.0 : 5.5),
+                        overlayShape: RoundSliderOverlayShape(overlayRadius: compact ? 11.0 : 14.0),
+                        activeTrackColor: scheme.primary,
+                        inactiveTrackColor: context.colors.textSecondary.withValues(alpha: 0.25),
+                        thumbColor: scheme.primary,
+                        overlayColor: scheme.primary.withValues(alpha: 0.18),
+                      ),
+                      child: Slider(
+                        key: const ValueKey('output-volume-slider'),
+                        value: value,
+                        onChanged: (v) {
+                          setState(() {
+                            _dragOutputId = outId;
+                            _dragValue = v;
+                          });
+                          pm.setOutputVolume(v, outputId: outId);
+                        },
+                        onChangeEnd: (_) {
+                          pm.flushOutputVolume(outputId: outId);
+                          setState(() {
+                            _dragValue = null;
+                            _dragOutputId = null;
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+}
