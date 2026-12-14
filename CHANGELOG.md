@@ -6,6 +6,100 @@ Thank you for those that actually support and use this project at all! :D
 
 ---
 
+## 5.5.0
+
+Ariami 5.5.0 introduces Ariami Wrapped, a full tablet redesign, and much broader
+audio format support in Sonic. Wrapped turns your listening year into an
+interactive story, dossier, mini-games, shareable posters and an auto-saved
+playlist. On tablets, Ariami gains a slim navigation rail, a collapsible
+Now Playing inspector and a Turntable Deck full-screen player.
+
+Under the hood, Sonic now decodes M4A, AAC, ALAC, OGG, Opus and AIFF files,
+Windows and Linux playback is hardened against silent stalls, mobile battery
+and GPU usage are cut back, and Ariami Connect gets cleaner failover and real
+device names.
+
+### Highlights
+
+- Added Ariami Wrapped across Mobile and Premium Desktop, with an interactive
+  Genre & Era DNA story, Celebratory Dossier, interactive mini-games, 9:16
+  share cards and an auto-saved Wrapped playlist.
+- Redesigned the tablet layout with a slim 72px navigation rail, a floating
+  slide-over Now Playing inspector, a Turntable Deck landscape player and a
+  compact split-screen portrait player.
+- Expanded Sonic input decoding to support M4A, AAC, ALAC, OGG, Opus and AIFF
+  libraries alongside FLAC, MP3 and WAV.
+- Hardened Windows and Linux libmpv playback against silent stalls and
+  mid-track drops, and auto-skipped unreadable or corrupted tracks without
+  removing them from the queue.
+- Cut mobile battery drain, GPU memory and idle CPU during playback, and kept
+  background playback and Chromecast alive across pauses and track transitions.
+- Fixed Ariami Connect deadlocks, cold-start drops and failover hijacking, and
+  switched Connect to show real host and device names.
+
+### Full changes
+
+#### Ariami Wrapped
+
+- Added Ariami Wrapped with a Genre & Era DNA Story, Celebratory Dossier,
+  unique-track DJ playback and an ambient Dossier soundtrack
+- Added three interactive mini-games, including an opaque scratch-off artist
+  foil card with raw pointer scrubbing
+- Auto-saved the Wrapped playlist with custom cover art, handed off a random
+  Top-10 Dossier track into the queue on exit, and handled January year
+  rollover
+- Added 9:16 Top 5 Instagram posters and share cards that fit the full preview
+  with wrapped card-type chips for mouse access
+- Placed the Wrapped re-entry tile in Mobile's Recently Played section and
+  added replay access in Settings
+
+#### Tablet & mobile UI
+
+- Replaced the wide tablet sidebar with a slim 72px navigation rail featuring a
+  circular download progress indicator
+- Added a collapsible floating slide-over Now Playing inspector with shuffle
+  and repeat controls, swipe-right dismissal into an edge handle, and automatic
+  hiding during library scrolling or deeper navigation
+- Added the Turntable Deck layout for all landscape and split-screen tablet
+  Now Playing views, and a compact split-screen layout for portrait tablets
+- Cleaned up the tablet full player with a full-height right drawer for lyrics
+  and Up next, plus a remote volume slider on tablet player views
+- Defaulted Mobile to a neutral dark theme, tidied up setup screens, and fixed
+  vertical alignment in the mobile mini player and subtitle overflow on narrow
+  tablet album tiles
+
+#### Sonic & server
+
+- Added M4A, AAC, ALAC, OGG, Opus and AIFF input decoding to Sonic
+- Skipped unreadable files during library scans and verified file existence
+  when issuing stream tickets
+- Included Ariami Web in the Docker build context so container image builds
+  bundle the web player cleanly
+
+#### Playback, battery & downloads
+
+- Hardened Windows and Linux libmpv playback against silent stalls and
+  mid-track drops
+- Auto-skipped corrupted tracks without removing them from the queue
+- Kept mobile background playback and Chromecast sessions alive across pauses
+  and track transitions
+- Cut mobile battery drain, GPU memory and idle CPU from idle animations,
+  wakelocks and background polling
+- Added clear full-screen controls and a keyboard shortcut on Premium Desktop
+- Marked downloaded tracks complete only after their companion lyrics are
+  saved, and fixed paused downloads getting stranded after a background handoff
+
+#### Ariami Connect & reconnection
+
+- Fixed an Ariami Connect deadlock, cold-start drop and WebSocket self-recovery
+- Restricted disconnect failover to actively playing queues with a recently
+  controlling device so idle or paused devices do not hijack playback
+- Displayed real host and device names across Premium Desktop, Android and iOS
+  instead of generic labels
+- Hardened mobile auto-reconnect with parallel LAN and Tailscale probing
+
+---
+
 ## 5.4.0
 
 Ariami 5.4.0 is the redesign release. Premium Desktop, Mobile, TV and the CLI
