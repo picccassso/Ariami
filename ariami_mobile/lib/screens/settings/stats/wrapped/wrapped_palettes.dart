@@ -133,13 +133,8 @@ const _monthNames = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
-String formatWrappedDuration(int ms) {
-  final totalMin = (ms / 60000).round();
-  if (totalMin < 60) return '${totalMin}m';
-  final hours = totalMin ~/ 60;
-  final mins = totalMin % 60;
-  return (hours >= 100 || mins == 0) ? '${hours}h' : '${hours}h ${mins}m';
-}
+String formatWrappedDuration(int ms) =>
+    '${formatWrappedNumber((ms / 60000).round())} min';
 
 String formatWrappedHour(int hour) {
   final h = hour % 24;
@@ -162,7 +157,7 @@ String formatWrappedShortDate(String localDay) {
 }
 
 String formatWrappedNumber(int value) =>
-    value.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
+    value.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => '\u00A0');
 
 bool isWrappedSeasonNow([DateTime? now]) {
   final d = now ?? DateTime.now();

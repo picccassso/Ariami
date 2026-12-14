@@ -223,9 +223,9 @@ class WrappedPulseSlide extends StatelessWidget {
 
     final perspectives = [
       ('Full days', '${(hours / 24).toStringAsFixed(1)} days', 'of non-stop music, zero sleep, zero pauses.'),
-      ('Flights', '${math.max(1, (hours / 7.5).round())} flights', 'across the Atlantic with headphones glued on.'),
-      ('Movies', '${math.max(1, (hours / 2.0).round())} movies', 'worth of runtime spent choosing music instead.'),
-      ('Albums', '${math.max(1, (minutes / 42).round())} albums', 'played front to back without skipping.'),
+      ('Flights', '${formatWrappedNumber(math.max(1, (hours / 7.5).round()))} flights', 'across the Atlantic with headphones glued on.'),
+      ('Movies', '${formatWrappedNumber(math.max(1, (hours / 2.0).round()))} movies', 'worth of runtime spent choosing music instead.'),
+      ('Albums', '${formatWrappedNumber(math.max(1, (minutes / 42).round()))} albums', 'played front to back without skipping.'),
     ];
     final wd = pulse.weekdayMs;
     var peakIdx = 0;
@@ -245,10 +245,14 @@ class WrappedPulseSlide extends StatelessWidget {
           Text('You really showed up.', style: WrappedType.heading(15, color: p.accent)),
           const SizedBox(height: 5),
           WrappedCountUp(
-            target: hours >= 1 ? hours.round() : minutes,
-            builder: (val) => Text(
-              hours >= 1 ? '${formatWrappedNumber(val)} HOURS' : '${formatWrappedNumber(val)} MIN',
-              style: WrappedType.poster(70, color: p.ink),
+            target: minutes,
+            builder: (val) => FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '${formatWrappedNumber(val)} MINS',
+                style: WrappedType.poster(70, color: p.ink),
+              ),
             ),
           ),
           Text('${formatWrappedNumber(pulse.totalPlays)} plays across ${pulse.activeDays} active days.',
@@ -299,8 +303,8 @@ class WrappedPulseSlide extends StatelessWidget {
           Row(
             children: [
               for (final (idx, val, label) in [
-                (0, '${pulse.uniqueSongs}', 'Songs'),
-                (1, '${pulse.uniqueArtists}', 'Artists'),
+                (0, formatWrappedNumber(pulse.uniqueSongs), 'Songs'),
+                (1, formatWrappedNumber(pulse.uniqueArtists), 'Artists'),
                 (2, '${pulse.longestStreakDays}d', 'Streak'),
               ]) ...[
                 if (idx > 0) const SizedBox(width: 8),
@@ -572,6 +576,10 @@ class WrappedArtistScratchSlide extends StatefulWidget {
 }
 
 class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
+  static const int _gridCols = 12;
+  static const int _gridRows = 6;
+  static const int _revealCells = 40;
+
   final List<Offset?> _points = [];
   final Set<int> _cells = {};
   bool _revealed = false;
@@ -579,11 +587,31 @@ class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
 
   void _scratch(Offset local, Size boxSize) {
     if (_revealed) return;
+    if (local.dx < 0 ||
+        local.dy < 0 ||
+        local.dx > boxSize.width ||
+        local.dy > boxSize.height) {
+      return;
+    }
+    final prev = _points.isNotEmpty ? _points.last : null;
     _points.add(local);
-    final gx = ((local.dx / boxSize.width) * 8).floor().clamp(0, 7);
-    final gy = ((local.dy / boxSize.height) * 5).floor().clamp(0, 4);
-    if (_cells.add(gy * 8 + gx)) HapticFeedback.selectionClick();
-    if (_cells.length >= 9) {
+    var added = false;
+    void mark(Offset pt) {
+      final gx = ((pt.dx / boxSize.width) * _gridCols).floor().clamp(0, _gridCols - 1);
+      final gy = ((pt.dy / boxSize.height) * _gridRows).floor().clamp(0, _gridRows - 1);
+      if (_cells.add(gy * _gridCols + gx)) added = true;
+    }
+
+    mark(local);
+    if (prev != null) {
+      final dist = (local - prev).distance;
+      final steps = (dist / 12).floor();
+      for (var i = 1; i < steps; i++) {
+        mark(Offset.lerp(prev, local, i / steps)!);
+      }
+    }
+    if (added) HapticFeedback.selectionClick();
+    if (_cells.length >= _revealCells) {
       _revealNow();
     } else {
       setState(() {});
@@ -691,7 +719,7 @@ class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
         Row(
           children: [
             Expanded(
-              child: wrappedProgressBar((_cells.length / 9).clamp(0.0, 1.0),
+              child: wrappedProgressBar((_cells.length / _revealCells).clamp(0.0, 1.0),
                   fill: p.accent, track: p.ink.withValues(alpha: 0.16), height: 5),
             ),
             const SizedBox(width: 10),
@@ -778,7 +806,7 @@ class _MobileScratchFoilPainter extends CustomPainter {
     final strokeEraser = Paint()
       ..blendMode = BlendMode.clear
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 54
+      ..strokeWidth = 36
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     final dotEraser = Paint()..blendMode = BlendMode.clear;
@@ -790,7 +818,7 @@ class _MobileScratchFoilPainter extends CustomPainter {
       if (prev != null) {
         canvas.drawLine(prev, curr, strokeEraser);
       } else {
-        canvas.drawCircle(curr, 27, dotEraser);
+        canvas.drawCircle(curr, 18, dotEraser);
       }
     }
     canvas.restore();
@@ -879,8 +907,6 @@ class _WrappedConfessionsSlideState extends State<WrappedConfessionsSlide> {
   void _selectCard(int next) {
     HapticFeedback.selectionClick();
     setState(() => _idx = next % _cards.length);
-    final track = _cards[_idx].track;
-    if (track != null && track.isPlayable) widget.onPreviewTrack(track);
   }
 
   Widget _trackPill(WrappedPalette p, WrappedTrackRef track, String? tag) => GestureDetector(

@@ -573,6 +573,9 @@ extension AriamiHttpServerListeningStatsMethods on AriamiHttpServer {
                 ? null
                 : genreIndex.albumGenres[song.albumId!]?.firstOrNull);
         result[song.id] = WrappedTrackMeta(
+          songId: song.id,
+          title: song.title,
+          artist: song.artist,
           genre: rawGenre,
           albumId: song.albumId,
           albumTitle: album?.title,
@@ -605,6 +608,9 @@ extension AriamiHttpServerListeningStatsMethods on AriamiHttpServer {
       for (final song in album.songs) {
         final id = generateSongId(song.filePath);
         result[id] = WrappedTrackMeta(
+          songId: id,
+          title: song.title,
+          artist: song.artist,
           genre: song.genre?.trim().isNotEmpty == true ? song.genre : fallbackGenre,
           albumId: album.id,
           albumTitle: album.title,
@@ -617,6 +623,9 @@ extension AriamiHttpServerListeningStatsMethods on AriamiHttpServer {
     for (final song in library.standaloneSongs) {
       final id = generateSongId(song.filePath);
       result[id] = WrappedTrackMeta(
+        songId: id,
+        title: song.title,
+        artist: song.artist,
         genre: song.genre,
         albumYear: song.year,
         isPlayable: true,

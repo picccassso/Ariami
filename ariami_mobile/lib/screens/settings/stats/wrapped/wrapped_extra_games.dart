@@ -59,6 +59,7 @@ class _WrappedShowdownSlideState extends State<WrappedShowdownSlide> {
 
   void _vote(WrappedTrackRef choice) {
     HapticFeedback.mediumImpact();
+    var crowned = false;
     setState(() {
       if (_semi1Winner == null) {
         _semi1Winner = choice;
@@ -66,10 +67,11 @@ class _WrappedShowdownSlideState extends State<WrappedShowdownSlide> {
         _semi2Winner = choice;
       } else if (_champion == null) {
         _champion = choice;
+        crowned = true;
         widget.onResolved();
       }
     });
-    if (choice.isPlayable) widget.onPreviewTrack(choice);
+    if (crowned && choice.isPlayable) widget.onPreviewTrack(choice);
   }
 
   Widget _contenderCard(WrappedPalette p, WrappedTrackRef track) => GestureDetector(

@@ -181,10 +181,13 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     }
     final pick = playable[_rng.nextInt(math.min(playable.length, 30))];
     setState(() => _soundtrackTrack = pick);
-    if (_soundtrack.muted) {
-      unawaited(_soundtrack.toggleMute());
-    }
-    unawaited(_soundtrack.previewTrack(pick.songId, startFromBeginning: true));
+    unawaited(
+      _soundtrack.previewTrack(
+        pick.songId,
+        startFromBeginning: true,
+        unmute: true,
+      ),
+    );
     _triggerConfetti();
     _toast('Now spinning "${pick.title}" — ${pick.artist} (${pick.plays}×)');
   }
@@ -744,10 +747,10 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     final p = report.pulse;
     final items = [
       ('TIME LISTENED', formatWrappedDuration(p.totalListenedMs)),
-      ('PLAYS', '${p.totalPlays}'),
-      ('ARTISTS', '${p.uniqueArtists}'),
-      ('ALBUMS', '${p.uniqueAlbums}'),
-      ('ACTIVE DAYS', '${p.activeDays}'),
+      ('PLAYS', formatWrappedNumber(p.totalPlays)),
+      ('ARTISTS', formatWrappedNumber(p.uniqueArtists)),
+      ('ALBUMS', formatWrappedNumber(p.uniqueAlbums)),
+      ('ACTIVE DAYS', formatWrappedNumber(p.activeDays)),
       ('LONGEST STREAK', '${p.longestStreakDays}d'),
     ];
     return Column(
@@ -771,9 +774,13 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
                   children: [
                     Text(label, style: WrappedType.kicker(colors.textSecondary)),
                     const SizedBox(height: 6),
-                    Text(
-                      value,
-                      style: WrappedType.poster(34, color: colors.textPrimary),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        value,
+                        style: WrappedType.poster(34, color: colors.textPrimary),
+                      ),
                     ),
                   ],
                 ),

@@ -5,11 +5,15 @@ import 'dart:math' as math;
 import 'package:ariami_core/models/listening_stats_models.dart';
 import 'package:ariami_core/models/wrapped_models.dart';
 import 'package:ariami_core/services/stats/credited_artist_splitter.dart';
+import 'package:ariami_core/services/stats/song_rollup_merger.dart';
 import 'package:ariami_core/services/stats/stats_local_day.dart';
 import 'package:ariami_core/services/stats/wrapped/genre_taxonomy.dart';
 
 class WrappedTrackMeta {
   const WrappedTrackMeta({
+    this.songId,
+    this.title,
+    this.artist,
     this.genre,
     this.albumId,
     this.albumTitle,
@@ -18,6 +22,9 @@ class WrappedTrackMeta {
     this.isPlayable = false,
   });
 
+  final String? songId;
+  final String? title;
+  final String? artist;
   final String? genre;
   final String? albumId;
   final String? albumTitle;
@@ -115,6 +122,21 @@ class WrappedCalculator {
     String? prevArtist;
     int? prevPlayOccurredAt;
 
+    final metaByCanonicalKey = <String, ({String songId, WrappedTrackMeta meta})>{};
+    for (final entry in trackMetaById.entries) {
+      final m = entry.value;
+      final key = canonicalTrackKey(m.title, m.artist, splitter: _splitter);
+      if (key == null) continue;
+      final existing = metaByCanonicalKey[key];
+      final mHasAlbum = m.albumId?.isNotEmpty == true;
+      final eHasAlbum = existing?.meta.albumId?.isNotEmpty == true;
+      if (existing == null ||
+          (m.isPlayable && !existing.meta.isPlayable) ||
+          (mHasAlbum && !eHasAlbum)) {
+        metaByCanonicalKey[key] = (songId: m.songId ?? entry.key, meta: m);
+      }
+    }
+
     for (final event in events) {
       if (event.eventId.startsWith('baseline:')) continue;
       if (!includeImported && event.eventId.startsWith('spotify:')) continue;
@@ -132,16 +154,6 @@ class WrappedCalculator {
       ).add(Duration(minutes: event.tzOffsetMinutes));
       final localDay = statsLocalDay(event.occurredAtMs, event.tzOffsetMinutes);
 
-      final meta = trackMetaById[event.songId];
-      final resolvedGenres = GenreTaxonomy.resolveAll(meta?.genre);
-      final primaryGenre = resolvedGenres.isNotEmpty ? resolvedGenres.first : null;
-      final albumYear = _validYear(meta?.albumYear);
-      final albumId = (event.albumId?.isNotEmpty == true)
-          ? event.albumId
-          : meta?.albumId;
-      final albumTitle = (event.album?.isNotEmpty == true)
-          ? event.album
-          : meta?.albumTitle;
       final title = event.songTitle?.trim().isNotEmpty == true
           ? event.songTitle!.trim()
           : 'Unknown Track';
@@ -150,6 +162,31 @@ class WrappedCalculator {
           : (event.albumArtist?.trim().isNotEmpty == true
               ? event.albumArtist!.trim()
               : 'Unknown Artist');
+
+      var meta = trackMetaById[event.songId];
+      var effectiveSongId = event.songId;
+      if (meta == null) {
+        final key = canonicalTrackKey(
+          event.songTitle,
+          event.songArtist ?? event.albumArtist,
+          splitter: _splitter,
+        );
+        final matched = key == null ? null : metaByCanonicalKey[key];
+        if (matched != null) {
+          meta = matched.meta;
+          effectiveSongId = matched.songId;
+        }
+      }
+
+      final resolvedGenres = GenreTaxonomy.resolveAll(meta?.genre);
+      final primaryGenre = resolvedGenres.isNotEmpty ? resolvedGenres.first : null;
+      final albumYear = _validYear(meta?.albumYear);
+      final albumId = (meta?.albumId?.isNotEmpty == true)
+          ? meta!.albumId
+          : (event.albumId?.isNotEmpty == true ? event.albumId : null);
+      final albumTitle = (meta?.albumTitle?.isNotEmpty == true)
+          ? meta!.albumTitle
+          : (event.album?.isNotEmpty == true ? event.album : null);
       final isPlayable = meta?.isPlayable ?? false;
 
       if (plays > 0 && primaryGenre != null) genreTaggedPlays += plays;
@@ -157,9 +194,9 @@ class WrappedCalculator {
 
       // Song rollup
       final songAcc = songs.putIfAbsent(
-        event.songId,
+        effectiveSongId,
         () => _SongAcc(
-          songId: event.songId,
+          songId: effectiveSongId,
           title: title,
           artist: artistDisplay,
           albumId: albumId,
@@ -169,20 +206,29 @@ class WrappedCalculator {
           isPlayable: isPlayable,
         ),
       );
-      songAcc.add(plays: plays, ms: ms, month: local.month);
+      songAcc.add(
+        plays: plays,
+        ms: ms,
+        month: local.month,
+        albumId: albumId,
+        album: albumTitle,
+        genre: primaryGenre?.subGenre,
+        year: albumYear,
+        isPlayable: isPlayable,
+      );
 
       if (plays > 0) {
-        final dayMap = songDayPlays.putIfAbsent(event.songId, () => {});
+        final dayMap = songDayPlays.putIfAbsent(effectiveSongId, () => {});
         dayMap.update(localDay, (v) => v + plays, ifAbsent: () => plays);
         if (firstSongOccurredAt == null ||
             event.occurredAtMs < firstSongOccurredAt) {
           firstSongOccurredAt = event.occurredAtMs;
-          firstSongId = event.songId;
+          firstSongId = effectiveSongId;
           firstSongDay = localDay;
         }
         if (local.hour < 5) {
           lateNightSongPlays.update(
-            event.songId,
+            effectiveSongId,
             (v) => v + plays,
             ifAbsent: () => plays,
           );
@@ -222,7 +268,7 @@ class WrappedCalculator {
           ms: ms,
           month: local.month,
           genre: primaryGenre?.subGenre,
-          songId: event.songId,
+          songId: effectiveSongId,
           songTitle: title,
           albumId: albumId,
         );
@@ -247,7 +293,7 @@ class WrappedCalculator {
         albumAcc.add(
           plays: plays,
           ms: ms,
-          songId: event.songId,
+          songId: effectiveSongId,
           genre: primaryGenre?.subGenre,
         );
       }
@@ -257,7 +303,7 @@ class WrappedCalculator {
       dayAcc.add(
         plays: plays,
         ms: ms,
-        songId: event.songId,
+        songId: effectiveSongId,
         artist: effectiveCredits.first.display,
         genre: primaryGenre?.subGenre,
       );
@@ -286,7 +332,7 @@ class WrappedCalculator {
             plays: plays,
             ms: ms,
             artist: effectiveCredits.first.display,
-            songId: event.songId,
+            songId: effectiveSongId,
           );
           if (seenFamilies.add(g.family)) {
             final famAcc = families.putIfAbsent(
@@ -298,7 +344,7 @@ class WrappedCalculator {
               ms: ms,
               subGenre: g.subGenre,
               artist: effectiveCredits.first.display,
-              songId: event.songId,
+              songId: effectiveSongId,
             );
           }
         }
@@ -348,7 +394,7 @@ class WrappedCalculator {
         family: primaryGenre?.family,
         subGenre: primaryGenre?.subGenre,
         artist: effectiveCredits.first.display,
-        songId: event.songId,
+        songId: effectiveSongId,
       );
 
       if (scope == WrappedScope.year) {
@@ -363,7 +409,7 @@ class WrappedCalculator {
           family: primaryGenre?.family,
           subGenre: primaryGenre?.subGenre,
           artist: effectiveCredits.first.display,
-          songId: event.songId,
+          songId: effectiveSongId,
         );
       }
 
@@ -378,7 +424,7 @@ class WrappedCalculator {
         family: primaryGenre?.family,
         genre: primaryGenre?.subGenre,
         artist: effectiveCredits.first.display,
-        songId: event.songId,
+        songId: effectiveSongId,
       );
 
       final isWeekend =
@@ -1062,18 +1108,44 @@ class _SongAcc {
   final String songId;
   final String title;
   final String artist;
-  final String? albumId;
-  final String? album;
-  final String? genre;
-  final int? year;
-  final bool isPlayable;
+  String? albumId;
+  String? album;
+  String? genre;
+  int? year;
+  bool isPlayable;
   int plays = 0;
   int ms = 0;
   final Map<int, int> monthMs = {};
 
-  void add({required int plays, required int ms, required int month}) {
+  void add({
+    required int plays,
+    required int ms,
+    required int month,
+    String? albumId,
+    String? album,
+    String? genre,
+    int? year,
+    bool isPlayable = false,
+  }) {
     this.plays += plays;
     this.ms += ms;
+    if ((this.albumId == null || this.albumId!.isEmpty) &&
+        albumId != null &&
+        albumId.isNotEmpty) {
+      this.albumId = albumId;
+    }
+    if ((this.album == null || this.album!.isEmpty) &&
+        album != null &&
+        album.isNotEmpty) {
+      this.album = album;
+    }
+    if ((this.genre == null || this.genre!.isEmpty) &&
+        genre != null &&
+        genre.isNotEmpty) {
+      this.genre = genre;
+    }
+    this.year ??= year;
+    if (isPlayable) this.isPlayable = true;
     final w = ms > 0 ? ms : plays * 180000;
     monthMs.update(month, (v) => v + w, ifAbsent: () => w);
   }

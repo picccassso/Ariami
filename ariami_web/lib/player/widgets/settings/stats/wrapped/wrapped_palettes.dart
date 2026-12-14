@@ -204,11 +204,7 @@ class WrappedType {
 
 String formatWrappedDuration(int ms) {
   final totalMin = (ms / 60000).round();
-  if (totalMin < 60) return '${totalMin}m';
-  final hours = totalMin ~/ 60;
-  final mins = totalMin % 60;
-  if (hours >= 100 || mins == 0) return '${hours}h';
-  return '${hours}h ${mins}m';
+  return '${formatWrappedNumber(totalMin)} min';
 }
 
 String formatWrappedHour(int hour) {
@@ -248,7 +244,7 @@ String formatWrappedNumber(int value) {
   final s = value.toString();
   final buf = StringBuffer();
   for (var i = 0; i < s.length; i++) {
-    if (i > 0 && (s.length - i) % 3 == 0) buf.write(',');
+    if (i > 0 && (s.length - i) % 3 == 0) buf.write('\u00A0');
     buf.write(s[i]);
   }
   return buf.toString();

@@ -17,7 +17,23 @@ Widget wrappedAppIcon({double size = 16, double radius = 4}) => ClipRRect(
     );
 
 Widget wrappedTrackArtwork(WrappedTrackRef track, {double size = 42, double radius = 4}) {
+  final hasAlbum = track.albumId != null && track.albumId!.isNotEmpty;
   final art = resolveSongArtwork(songId: track.songId, albumId: track.albumId);
+  final songFallback = hasAlbum && track.songId.isNotEmpty
+      ? () {
+          final fallbackArt = resolveSongArtwork(songId: track.songId);
+          return CachedArtwork(
+            albumId: fallbackArt.cacheId,
+            artworkUrl: fallbackArt.url,
+            width: size,
+            height: size,
+            borderRadius: BorderRadius.circular(radius),
+            sizeHint: ArtworkSizeHint.thumbnail,
+            fallbackIcon: Icons.music_note_rounded,
+            fallbackIconSize: size * 0.5,
+          );
+        }()
+      : null;
   return CachedArtwork(
     albumId: art.cacheId,
     artworkUrl: art.url,
@@ -25,6 +41,7 @@ Widget wrappedTrackArtwork(WrappedTrackRef track, {double size = 42, double radi
     height: size,
     borderRadius: BorderRadius.circular(radius),
     sizeHint: ArtworkSizeHint.thumbnail,
+    fallback: songFallback,
     fallbackIcon: Icons.music_note_rounded,
     fallbackIconSize: size * 0.5,
   );

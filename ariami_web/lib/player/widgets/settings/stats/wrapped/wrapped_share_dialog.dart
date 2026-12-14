@@ -130,201 +130,455 @@ class _WrappedShareDialogState extends State<_WrappedShareDialog> {
     }
   }
 
+  Widget _sectionLabel(String text, PlayerColors colors, {String? trailing}) =>
+      Row(
+        children: [
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.4,
+              color: colors.textSecondary,
+            ),
+          ),
+          if (trailing != null) ...[
+            const Spacer(),
+            Text(
+              trailing,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: colors.textPrimary.withValues(alpha: 0.78),
+              ),
+            ),
+          ],
+        ],
+      );
+
+  Widget _buildKindGrid(PlayerColors colors) {
+    final kinds = _availableKinds;
+    final rows = <Widget>[];
+    for (var i = 0; i < kinds.length; i += 2) {
+      final left = kinds[i];
+      final right = i + 1 < kinds.length ? kinds[i + 1] : null;
+      if (rows.isNotEmpty) rows.add(const SizedBox(height: 6));
+      rows.add(
+        Row(
+          children: [
+            Expanded(child: _kindTile(left, colors)),
+            const SizedBox(width: 6),
+            Expanded(
+              child: right != null
+                  ? _kindTile(right, colors)
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ),
+      );
+    }
+    return Column(children: rows);
+  }
+
+  Widget _kindTile(WrappedShareCardKind kind, PlayerColors colors) {
+    final selected = _kind == kind;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: () => setState(() => _kind = kind),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected
+                ? colors.textPrimary
+                : colors.surfaceHigh.withValues(alpha: 0.7),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: selected ? colors.textPrimary : colors.border,
+            ),
+          ),
+          child: Text(
+            kind.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? colors.popover : colors.textPrimary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPaletteRow(PlayerColors colors) => Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          for (final p in WrappedPalettes.all)
+            Tooltip(
+              message: p.name,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => setState(() => _palette = p),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    width: 28,
+                    height: 28,
+                    padding: const EdgeInsets.all(2.5),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: _palette.id == p.id
+                            ? colors.textPrimary
+                            : Colors.transparent,
+                        width: 2,
+                      ),
+                    ),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: p.gradient,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: colors.border.withValues(alpha: 0.6),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+
+  Widget _buildFormatToggle() => SizedBox(
+        width: double.infinity,
+        child: SegmentedButton<bool>(
+          segments: const [
+            ButtonSegment(value: false, label: Text('Poster')),
+            ButtonSegment(value: true, label: Text('Story 9:16')),
+          ],
+          selected: {_storyFormat},
+          showSelectedIcon: false,
+          style: SegmentedButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          ),
+          onSelectionChanged: (v) => setState(() => _storyFormat = v.first),
+        ),
+      );
+
+  Widget _buildPreviewStage(PlayerColors colors, {bool showClose = false}) =>
+      Stack(
+        children: [
+          Positioned.fill(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 260),
+              decoration: BoxDecoration(
+                color: colors.base,
+                gradient: RadialGradient(
+                  center: Alignment.center,
+                  radius: 0.95,
+                  colors: [
+                    _palette.bgEnd.withValues(alpha: 0.24),
+                    colors.base,
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Center(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                28,
+                showClose ? 44 : 20,
+                28,
+                showClose ? 28 : 20,
+              ),
+              child: FittedBox(
+                fit: BoxFit.contain,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(_storyFormat ? 22 : 16),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.45),
+                        blurRadius: 36,
+                        offset: const Offset(0, 18),
+                      ),
+                    ],
+                  ),
+                  child: RepaintBoundary(
+                    key: _boundaryKey,
+                    child: WrappedShareCard(
+                      report: widget.report,
+                      kind: _kind,
+                      palette: _palette,
+                      client: widget.client,
+                      storyFormat: _storyFormat,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (showClose)
+            Positioned(
+              top: 10,
+              right: 10,
+              child: IconButton(
+                onPressed: () => Navigator.of(context).pop(),
+                tooltip: 'Close',
+                style: IconButton.styleFrom(
+                  backgroundColor: colors.popover.withValues(alpha: 0.65),
+                  foregroundColor: colors.textPrimary,
+                ),
+                icon: const Icon(Icons.close_rounded, size: 19),
+              ),
+            ),
+        ],
+      );
+
+  Widget _buildActions({required bool stacked}) {
+    final handler = widget.shareHandler;
+    final canSave = handler?.supportsSave ?? false;
+    final canCopy = handler?.supportsCopy ?? false;
+    final canShare = handler?.supportsShare ?? false;
+
+    final saveBtn = canSave
+        ? FilledButton.icon(
+            onPressed: _busy
+                ? null
+                : () => _runAction((png) async {
+                      final saved = await handler!.savePng(png, _filename());
+                      if (saved) _toast('Saved ${_filename()}');
+                    }),
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+            ),
+            icon: const Icon(Icons.download_rounded, size: 16),
+            label: const Text('Save PNG'),
+          )
+        : null;
+
+    final copyBtn = canCopy
+        ? OutlinedButton.icon(
+            onPressed: _busy
+                ? null
+                : () => _runAction((png) async {
+                      final ok = await handler!.copyPng(png);
+                      _toast(ok ? 'Copied poster to clipboard' : 'Copy failed');
+                    }),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 11),
+            ),
+            icon: const Icon(Icons.copy_rounded, size: 15),
+            label: const Text('Copy'),
+          )
+        : null;
+
+    final shareBtn = canShare
+        ? FilledButton.tonalIcon(
+            key: _shareBtnKey,
+            onPressed: _busy
+                ? null
+                : () => _runAction((png) async {
+                      final box = (_shareBtnKey.currentContext
+                              ?.findRenderObject() ??
+                          context.findRenderObject()) as RenderBox?;
+                      final origin = box == null
+                          ? null
+                          : box.localToGlobal(Offset.zero) & box.size;
+                      await handler!.sharePng(
+                        png,
+                        _filename(),
+                        sharePositionOrigin: origin,
+                      );
+                    }),
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 11),
+            ),
+            icon: const Icon(Icons.ios_share_rounded, size: 15),
+            label: const Text('Share'),
+          )
+        : null;
+
+    if (stacked) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (saveBtn != null) saveBtn,
+          if (copyBtn != null || shareBtn != null) ...[
+            if (saveBtn != null) const SizedBox(height: 8),
+            Row(
+              children: [
+                if (copyBtn != null) Expanded(child: copyBtn),
+                if (copyBtn != null && shareBtn != null)
+                  const SizedBox(width: 8),
+                if (shareBtn != null) Expanded(child: shareBtn),
+              ],
+            ),
+          ],
+        ],
+      );
+    }
+
+    return Row(
+      children: [
+        if (copyBtn != null) Expanded(child: copyBtn),
+        if (copyBtn != null && saveBtn != null) const SizedBox(width: 8),
+        if (saveBtn != null) Expanded(child: saveBtn),
+        if (shareBtn != null) ...[
+          if (copyBtn != null || saveBtn != null) const SizedBox(width: 8),
+          Expanded(child: shareBtn),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final handler = widget.shareHandler;
-    final screenH = MediaQuery.sizeOf(context).height;
-    final maxH = (screenH * 0.90).clamp(520.0, 840.0);
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 780;
+    final maxH = (size.height * 0.88).clamp(520.0, 760.0);
 
     return Dialog(
       backgroundColor: colors.popover,
       surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(PlayerTheme.panelRadius),
         side: BorderSide(color: colors.border),
       ),
       clipBehavior: Clip.antiAlias,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 560, maxHeight: maxH),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+      child: wide
+          ? ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: 920, maxHeight: maxH),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    'Share Wrapped Cards',
-                    style: PlayerTheme.heading(18, color: colors.textPrimary),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final k in _availableKinds)
-                      ChoiceChip(
-                        label: Text(k.label),
-                        selected: _kind == k,
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        onSelected: (_) => setState(() => _kind = k),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: [
-                  Text('Palette:', style: TextStyle(fontSize: 12, color: colors.textSecondary)),
-                  const SizedBox(width: 8),
-                  for (final p in WrappedPalettes.all)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: Tooltip(
-                        message: p.name,
-                        child: MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: GestureDetector(
-                            onTap: () => setState(() => _palette = p),
-                            child: Container(
-                              width: 22,
-                              height: 22,
-                              decoration: BoxDecoration(
-                                gradient: p.gradient,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: _palette.id == p.id ? colors.textPrimary : colors.border,
-                                  width: _palette.id == p.id ? 2.5 : 1,
+                  SizedBox(
+                    width: 316,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Share Wrapped Cards',
+                                style: PlayerTheme.heading(
+                                  18,
+                                  color: colors.textPrimary,
                                 ),
                               ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Pick a chapter, palette & format',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Divider(height: 1, color: colors.border),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _sectionLabel('CARD', colors),
+                                const SizedBox(height: 8),
+                                _buildKindGrid(colors),
+                                const SizedBox(height: 18),
+                                _sectionLabel(
+                                  'PALETTE',
+                                  colors,
+                                  trailing: _palette.name,
+                                ),
+                                const SizedBox(height: 10),
+                                _buildPaletteRow(colors),
+                                const SizedBox(height: 18),
+                                _sectionLabel('FORMAT', colors),
+                                const SizedBox(height: 8),
+                                _buildFormatToggle(),
+                              ],
                             ),
                           ),
                         ),
-                      ),
+                        Divider(height: 1, color: colors.border),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
+                          child: _buildActions(stacked: true),
+                        ),
+                      ],
                     ),
-                  const Spacer(),
-                  SegmentedButton<bool>(
-                    segments: const [
-                      ButtonSegment(value: false, label: Text('Poster')),
-                      ButtonSegment(value: true, label: Text('Story 9:16')),
-                    ],
-                    selected: {_storyFormat},
-                    showSelectedIcon: false,
-                    style: SegmentedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      textStyle: const TextStyle(fontSize: 11.5),
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                    ),
-                    onSelectionChanged: (v) =>
-                        setState(() => _storyFormat = v.first),
+                  ),
+                  VerticalDivider(width: 1, color: colors.border),
+                  Expanded(
+                    child: _buildPreviewStage(colors, showClose: true),
                   ),
                 ],
               ),
-            ),
-            const SizedBox(height: 12),
-            // Fit the entire Poster or 9:16 Story cleanly inside the dialog
-            // while keeping RepaintBoundary at full native export resolution.
-            Flexible(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Center(
-                  child: FittedBox(
-                    fit: BoxFit.contain,
-                    child: RepaintBoundary(
-                      key: _boundaryKey,
-                      child: WrappedShareCard(
-                        report: widget.report,
-                        kind: _kind,
-                        palette: _palette,
-                        client: widget.client,
-                        storyFormat: _storyFormat,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-              child: Row(
+            )
+          : ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: 520, maxHeight: maxH),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (handler?.supportsCopy ?? false)
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _busy
-                            ? null
-                            : () => _runAction((png) async {
-                                  final ok = await handler!.copyPng(png);
-                                  _toast(ok ? 'Copied poster to clipboard' : 'Copy failed');
-                                }),
-                        icon: const Icon(Icons.copy_rounded, size: 16),
-                        label: const Text('Copy'),
-                      ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          'Share Wrapped Cards',
+                          style: PlayerTheme.heading(
+                            17,
+                            color: colors.textPrimary,
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                        ),
+                      ],
                     ),
-                  if ((handler?.supportsCopy ?? false) &&
-                      (handler?.supportsSave ?? false))
-                    const SizedBox(width: 8),
-                  if (handler?.supportsSave ?? false)
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: _busy
-                            ? null
-                            : () => _runAction((png) async {
-                                  final saved = await handler!.savePng(png, _filename());
-                                  if (saved) _toast('Saved ${_filename()}');
-                                }),
-                        icon: const Icon(Icons.download_rounded, size: 16),
-                        label: const Text('Save PNG'),
-                      ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    child: _buildKindGrid(colors),
+                  ),
+                  const SizedBox(height: 10),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    child: Row(
+                      children: [
+                        Expanded(child: _buildPaletteRow(colors)),
+                        const SizedBox(width: 12),
+                        SizedBox(width: 158, child: _buildFormatToggle()),
+                      ],
                     ),
-                  if ((handler?.supportsShare ?? false)) ...[
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        key: _shareBtnKey,
-                        onPressed: _busy
-                            ? null
-                            : () => _runAction((png) async {
-                                  final box = (_shareBtnKey.currentContext
-                                          ?.findRenderObject() ??
-                                      context.findRenderObject()) as RenderBox?;
-                                  final origin = box == null
-                                      ? null
-                                      : box.localToGlobal(Offset.zero) & box.size;
-                                  await handler!.sharePng(
-                                    png,
-                                    _filename(),
-                                    sharePositionOrigin: origin,
-                                  );
-                                }),
-                        icon: const Icon(Icons.ios_share_rounded, size: 16),
-                        label: const Text('Share'),
-                      ),
-                    ),
-                  ],
+                  ),
+                  const SizedBox(height: 12),
+                  Flexible(child: _buildPreviewStage(colors)),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
+                    child: _buildActions(stacked: false),
+                  ),
                 ],
               ),
             ),
-          ],
-        ),
-      ),
     );
   }
 }

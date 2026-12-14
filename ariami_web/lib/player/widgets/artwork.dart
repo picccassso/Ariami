@@ -91,7 +91,11 @@ class _ArtworkState extends State<Artwork> {
     final medium = !thumbnail && cacheWidth <= 640;
     final albumId = widget.albumId;
     if (albumId != null && albumId.isNotEmpty) {
-      return c.albumArtworkUrl(albumId, thumbnail: thumbnail, medium: medium);
+      final albumUrl =
+          c.albumArtworkUrl(albumId, thumbnail: thumbnail, medium: medium);
+      if (!ArtworkImageProvider.isKnownMissing(albumUrl)) {
+        return albumUrl;
+      }
     }
     final songId = widget.songId;
     if (songId != null && songId.isNotEmpty) {

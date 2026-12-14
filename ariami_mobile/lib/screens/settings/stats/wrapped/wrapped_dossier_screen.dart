@@ -125,8 +125,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     }
     final pick = playable[_rng.nextInt(math.min(playable.length, 30))];
     setState(() => _soundtrackTrack = pick);
-    if (_soundtrack.muted) unawaited(_soundtrack.toggleMute());
-    unawaited(_soundtrack.previewTrack(pick.songId, startFromBeginning: true));
+    unawaited(_soundtrack.previewTrack(pick.songId, startFromBeginning: true, unmute: true));
     _triggerConfetti();
     _toast('Now spinning "${pick.title}" — ${pick.artist} (${pick.plays}×)');
   }
@@ -473,8 +472,8 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
     final p = report.pulse;
     final items = [
       ('TIME', formatWrappedDuration(p.totalListenedMs)),
-      ('PLAYS', '${p.totalPlays}'),
-      ('ARTISTS', '${p.uniqueArtists}'),
+      ('PLAYS', formatWrappedNumber(p.totalPlays)),
+      ('ARTISTS', formatWrappedNumber(p.uniqueArtists)),
       ('STREAK', '${p.longestStreakDays}d'),
     ];
     return Column(
@@ -490,7 +489,11 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
                   child: wrappedCol([
                     Text(items[i].$1, style: WrappedType.kicker(cs.onSurfaceVariant)),
                     const SizedBox(height: 4),
-                    Text(items[i].$2, style: WrappedType.poster(28, color: cs.onSurface)),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(items[i].$2, style: WrappedType.poster(28, color: cs.onSurface)),
+                    ),
                   ]),
                 ),
               ),

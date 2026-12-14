@@ -13,7 +13,8 @@ String? resolveAlbumArtworkUrl({required String albumId, String? coverArt}) {
   String? albumId,
 }) {
   final baseUrl = ConnectionService().apiClient?.baseUrl;
-  return albumId != null
+  final hasAlbum = albumId != null && albumId.isNotEmpty;
+  return hasAlbum
       ? (
           cacheId: albumId,
           url: baseUrl != null ? '$baseUrl/artwork/$albumId' : null,

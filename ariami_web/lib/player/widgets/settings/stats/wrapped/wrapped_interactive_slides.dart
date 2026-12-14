@@ -419,17 +419,17 @@ class _WrappedPulseSlideState extends State<WrappedPulseSlide> {
       ),
       (
         'Flights',
-        '${math.max(1, (hours / 7.5).round())} flights',
+        '${formatWrappedNumber(math.max(1, (hours / 7.5).round()))} flights',
         'across the Atlantic with headphones glued on.',
       ),
       (
         'Movies',
-        '${math.max(1, (hours / 2.0).round())} movies',
+        '${formatWrappedNumber(math.max(1, (hours / 2.0).round()))} movies',
         'worth of runtime spent choosing music instead.',
       ),
       (
         'Albums',
-        '${math.max(1, (minutes / 42).round())} albums',
+        '${formatWrappedNumber(math.max(1, (minutes / 42).round()))} albums',
         'played front to back without skipping.',
       ),
     ];
@@ -464,12 +464,14 @@ class _WrappedPulseSlideState extends State<WrappedPulseSlide> {
             Text('You really showed up.', style: WrappedType.heading(16, color: p.accent)),
             const SizedBox(height: 6),
             WrappedCountUp(
-              target: hours >= 1 ? hours.round() : minutes,
-              builder: (val) => Text(
-                hours >= 1
-                    ? '${formatWrappedNumber(val)} HOURS'
-                    : '${formatWrappedNumber(val)} MIN',
-                style: WrappedType.poster(80, color: p.ink),
+              target: minutes,
+              builder: (val) => FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '${formatWrappedNumber(val)} MINS',
+                  style: WrappedType.poster(80, color: p.ink),
+                ),
               ),
             ),
             Text(
@@ -546,11 +548,11 @@ class _WrappedPulseSlideState extends State<WrappedPulseSlide> {
             Row(
               children: [
                 Expanded(
-                  child: _miniStat(p, '${pulse.uniqueSongs}', 'Songs'),
+                  child: _miniStat(p, formatWrappedNumber(pulse.uniqueSongs), 'Songs'),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: _miniStat(p, '${pulse.uniqueArtists}', 'Artists'),
+                  child: _miniStat(p, formatWrappedNumber(pulse.uniqueArtists), 'Artists'),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -1062,21 +1064,42 @@ class WrappedArtistScratchSlide extends StatefulWidget {
 }
 
 class _WrappedArtistScratchSlideState extends State<WrappedArtistScratchSlide> {
+  static const int _gridCols = 12;
+  static const int _gridRows = 6;
+  static const int _revealCells = 42;
+
   final List<Offset?> _scratchStrokes = [];
   final Set<int> _cells = {};
   bool _revealed = false;
   int _selectedArtist = 0;
 
-  double get _progress => (_cells.length / 10).clamp(0.0, 1.0);
+  double get _progress => (_cells.length / _revealCells).clamp(0.0, 1.0);
 
   void _addScratch(Offset local, Size boxSize) {
     if (_revealed) return;
+    if (local.dx < 0 ||
+        local.dy < 0 ||
+        local.dx > boxSize.width ||
+        local.dy > boxSize.height) {
+      return;
+    }
+    final prev = _scratchStrokes.isNotEmpty ? _scratchStrokes.last : null;
     _scratchStrokes.add(local);
-    // Mark a 3x3 cell brush footprint so smooth swipes register reliably.
-    final cx = ((local.dx / boxSize.width) * 8).floor().clamp(0, 7);
-    final cy = ((local.dy / boxSize.height) * 5).floor().clamp(0, 4);
-    _cells.add(cy * 8 + cx);
-    if (_cells.length >= 10) {
+    void mark(Offset pt) {
+      final cx = ((pt.dx / boxSize.width) * _gridCols).floor().clamp(0, _gridCols - 1);
+      final cy = ((pt.dy / boxSize.height) * _gridRows).floor().clamp(0, _gridRows - 1);
+      _cells.add(cy * _gridCols + cx);
+    }
+
+    mark(local);
+    if (prev != null) {
+      final dist = (local - prev).distance;
+      final steps = (dist / 12).floor();
+      for (var i = 1; i < steps; i++) {
+        mark(Offset.lerp(prev, local, i / steps)!);
+      }
+    }
+    if (_cells.length >= _revealCells) {
       _revealNow();
     } else {
       setState(() {});
@@ -1362,11 +1385,10 @@ class _ScratchFoilPainter extends CustomPainter {
       );
     }
 
-    // Smooth continuous thick brush strokes
     final strokeEraser = Paint()
       ..blendMode = BlendMode.clear
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 56
+      ..strokeWidth = 36
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
     final dotEraser = Paint()
@@ -1380,7 +1402,7 @@ class _ScratchFoilPainter extends CustomPainter {
       if (prev != null) {
         canvas.drawLine(prev, curr, strokeEraser);
       } else {
-        canvas.drawCircle(curr, 28, dotEraser);
+        canvas.drawCircle(curr, 18, dotEraser);
       }
     }
     canvas.restore();
@@ -1502,10 +1524,6 @@ class _WrappedConfessionsSlideState extends State<WrappedConfessionsSlide> {
 
   void _selectCard(int next) {
     setState(() => _idx = next % _cards.length);
-    final track = _cards[_idx].track;
-    if (track != null && track.isPlayable) {
-      widget.onPreviewTrack(track);
-    }
   }
 
   @override
