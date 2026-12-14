@@ -1177,6 +1177,7 @@ void main() {
       _registerDevice(hub, candidate, 'candidate');
       _registerDevice(hub, owner, 'owner');
       hub.handle(owner, _stateMessage(activate: true));
+      _sendPauseCommand(hub, candidate, 'recent-command');
 
       hub.unregister(owner);
       clock.elapse(Duration.zero);
@@ -1211,57 +1212,62 @@ void main() {
     });
 
     test(
-        '[connected_candidate_inherits_playing] a connected fallback resumes '
-        'the playing session', () {
+        '[paused_owner_settles_ownerless] a paused owner disconnecting does '
+        'not transfer ownership to another device', () {
       final clock = _FakeClock();
       final hub = AriamiConnectHub(
         now: clock.now,
         timerFactory: clock.createTimer,
       );
       addTearDown(hub.dispose);
-      final older = _FakeChannel();
-      final newer = _FakeChannel();
+      final controller = _FakeChannel();
+      final idle = _FakeChannel();
       final owner = _FakeChannel();
-      _registerDevice(hub, older, 'older');
-      clock.elapse(const Duration(seconds: 1));
-      _registerDevice(hub, newer, 'newer');
+      _registerDevice(hub, controller, 'controller');
+      _registerDevice(hub, idle, 'idle');
       _registerDevice(hub, owner, 'owner');
-      hub.handle(owner, _stateMessage(activate: true));
+      hub.handle(owner, _stateMessage(activate: true, isPlaying: false));
+      _sendPauseCommand(hub, controller, 'recent-command');
 
       hub.unregister(owner);
       clock.elapse(Duration.zero);
 
-      expect(_transferPrepares(older), isEmpty);
-      final prepare = _transferPrepares(newer).single;
-      expect(prepare.data?['snapshot']['isPlaying'], isTrue);
+      expect(_transferPrepares(controller), isEmpty);
+      expect(_transferPrepares(idle), isEmpty);
+      expect(
+        _lastMessage(idle, AriamiConnectMessageType.devices)
+            .data?['activeDeviceId'],
+        isNull,
+      );
     });
 
     test(
-        '[previous_player_is_preferred] the previous playback device beats '
-        'connection recency', () {
+        '[idle_peers_do_not_inherit_playing] unattended peers without recent '
+        'control do not take over when a playing owner disconnects', () {
       final clock = _FakeClock();
       final hub = AriamiConnectHub(
         now: clock.now,
         timerFactory: clock.createTimer,
       );
       addTearDown(hub.dispose);
-      final previous = _FakeChannel();
-      final newer = _FakeChannel();
+      final idle = _FakeChannel();
       final owner = _FakeChannel();
-      _registerDevice(hub, previous, 'previous');
-      hub.handle(previous, _stateMessage(activate: true));
-      clock.elapse(const Duration(seconds: 1));
-      _registerDevice(hub, newer, 'newer');
+      _registerDevice(hub, idle, 'idle');
       _registerDevice(hub, owner, 'owner');
-      hub.handle(owner, _stateMessage(activate: true, ownerEpoch: 1));
+      hub.handle(owner, _stateMessage(activate: true, isPlaying: true));
 
       hub.unregister(owner);
       clock.elapse(Duration.zero);
 
-      expect(_transferPrepares(newer), isEmpty);
-      final prepare = _transferPrepares(previous).single;
-      expect(prepare.data?['targetDeviceId'], 'previous');
-      expect(prepare.data?['snapshot']['isPlaying'], isTrue);
+      expect(_transferPrepares(idle), isEmpty);
+      final settledState = _lastMessage(idle, AriamiConnectMessageType.state);
+      expect(settledState.data?['activeDeviceId'], isNull);
+      expect(settledState.data?['snapshot']['isPlaying'], isFalse);
+      expect(
+        _lastMessage(idle, AriamiConnectMessageType.devices)
+            .data?['activeDeviceId'],
+        isNull,
+      );
     });
 
     test(
@@ -1380,10 +1386,12 @@ void main() {
       final second = _FakeChannel();
       final owner = _FakeChannel();
       _registerDevice(hub, first, 'first');
-      clock.elapse(const Duration(seconds: 1));
       _registerDevice(hub, second, 'second');
       _registerDevice(hub, owner, 'owner');
       hub.handle(owner, _stateMessage(activate: true));
+      _sendPauseCommand(hub, first, 'first-command');
+      clock.elapse(const Duration(seconds: 1));
+      _sendPauseCommand(hub, second, 'second-command');
 
       hub.unregister(owner);
       clock.elapse(Duration.zero);
@@ -1449,6 +1457,7 @@ void main() {
       _registerDevice(hub, candidate, 'candidate');
       _registerDevice(hub, owner, 'owner');
       hub.handle(owner, _stateMessage(activate: true));
+      _sendPauseCommand(hub, candidate, 'recent-command');
 
       hub.unregister(owner);
       clock.elapse(Duration.zero);

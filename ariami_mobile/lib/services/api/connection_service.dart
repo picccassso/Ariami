@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:ariami_core/models/connect_models.dart';
 import 'package:ariami_core/models/music_availability.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../models/api_models.dart';
@@ -35,6 +37,7 @@ class ConnectionService {
   factory ConnectionService() => _instance;
 
   static const _uuid = Uuid();
+  static const _deviceInfoChannel = MethodChannel('ariami/device_info');
   static const _restoreAttemptWatchdog = Duration(seconds: 12);
   static const _restoreProbeTimeout = Duration(seconds: 4);
   static const _preferredEndpointGrace = Duration(milliseconds: 200);
@@ -121,11 +124,28 @@ class ConnectionService {
   bool get didLastRestoreFailForAuth => _stateManager.didLastRestoreFailForAuth;
   bool get hasServerInfo => _stateManager.hasServerInfo;
 
-  Future<String> getCurrentDeviceName() async => Platform.isAndroid
-      ? 'Android Device'
-      : Platform.isIOS
-          ? 'iOS Device'
-          : 'Mobile Device';
+  String? _cachedDeviceName;
+
+  Future<String> getCurrentDeviceName() async {
+    final cached = _cachedDeviceName;
+    if (cached != null) return cached;
+    String? resolved;
+    try {
+      resolved = normalizeDeviceDisplayName(
+        await _deviceInfoChannel.invokeMethod<String>('getDeviceName'),
+      );
+    } catch (_) {
+      resolved = null;
+    }
+    final name = resolved ??
+        (Platform.isAndroid
+            ? 'Android Device'
+            : Platform.isIOS
+                ? 'iOS Device'
+                : 'Mobile Device');
+    _cachedDeviceName = name;
+    return name;
+  }
 
   Future<String> getCurrentDeviceId() async {
     var deviceId = await _persistenceManager.loadDeviceId();

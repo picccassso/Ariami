@@ -583,7 +583,8 @@ void main() {
       );
     });
 
-    test('slice 9: a connected peer immediately resumes the playing session',
+    test(
+        'slice 9: a recent controller immediately resumes the playing session',
         () async {
       final hub = AriamiConnectHub();
       addTearDown(hub.dispose);
@@ -592,6 +593,17 @@ void main() {
       _register(hub, candidate, 'candidate');
       _register(hub, owner, 'owner');
       hub.handle(owner, _state(activate: true, isPlaying: true));
+      hub.handle(
+        candidate,
+        WsMessage(
+          type: AriamiConnectMessageType.command,
+          data: const <String, dynamic>{
+            'commandId': 'slice-9-recent',
+            'command': AriamiConnectCommand.setVolume,
+            'arguments': <String, dynamic>{'volume': 0.8},
+          },
+        ),
+      );
 
       hub.unregister(owner);
       await Future<void>.delayed(const Duration(milliseconds: 10));

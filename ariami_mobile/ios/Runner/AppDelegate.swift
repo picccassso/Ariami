@@ -11,6 +11,17 @@ import UIKit
     GeneratedPluginRegistrant.register(with: self)
     if let controller = window?.rootViewController as? FlutterViewController {
       NativeDownloadBridge.shared.register(messenger: controller.binaryMessenger)
+      let deviceInfoChannel = FlutterMethodChannel(
+        name: "ariami/device_info",
+        binaryMessenger: controller.binaryMessenger
+      )
+      deviceInfoChannel.setMethodCallHandler { call, result in
+        if call.method == "getDeviceName" {
+          result(UIDevice.current.name)
+        } else {
+          result(FlutterMethodNotImplemented)
+        }
+      }
     }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }

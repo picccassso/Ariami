@@ -665,6 +665,7 @@ void main() {
   test('connected replacement continues the song when the player disconnects',
       () async {
     var tvPlaying = true;
+    var tvHandledControl = false;
     final tv = AriamiConnectClient(
       deviceId: 'tv',
       deviceName: 'Ariami TV',
@@ -683,7 +684,7 @@ void main() {
         volume: 1,
       ),
       applySnapshot: (_) async {},
-      handleCommand: (_, __) async {},
+      handleCommand: (_, __) async => tvHandledControl = true,
       pauseForTransfer: () async => tvPlaying = false,
     );
     clients.add(tv);
@@ -734,6 +735,8 @@ void main() {
     await waitFor(() =>
         phone.activeDeviceId == 'tv' &&
         phone.remoteSnapshot?.currentTrackId == 'song-b');
+    phone.sendCommand(AriamiConnectCommand.setVolume, const {'volume': 0.8});
+    await waitFor(() => tvHandledControl);
 
     // Freeze Connect publishing before the local engine pauses. The hub must
     // retain the last playing snapshot and continue it on the phone, while the

@@ -347,8 +347,8 @@
       "probes": [
         "immediate_failover_policy",
         "recent_controller_inherits_playing",
-        "connected_candidate_inherits_playing",
-        "previous_player_is_preferred",
+        "paused_owner_settles_ownerless",
+        "idle_peers_do_not_inherit_playing",
         "failed_failover_tries_next",
         "failover_exhaustion_settles_paused",
         "former_owner_reconnects_paused",
@@ -364,12 +364,12 @@
           "probe": "recent_controller_inherits_playing"
         },
         {
-          "name": "a connected fallback does not resume playing",
-          "probe": "connected_candidate_inherits_playing"
+          "name": "a paused owner transfers ownership when it disconnects",
+          "probe": "paused_owner_settles_ownerless"
         },
         {
-          "name": "connection recency outranks the previous playback device",
-          "probe": "previous_player_is_preferred"
+          "name": "an idle peer without recent control takes over playing state",
+          "probe": "idle_peers_do_not_inherit_playing"
         },
         {
           "name": "failed candidate prevents trying the next candidate",

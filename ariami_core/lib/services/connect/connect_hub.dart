@@ -196,8 +196,7 @@ class AriamiConnectHub {
               'A device disconnected during handoff.');
         }
       }
-      if (session?.activeDeviceId == peer.deviceId &&
-          session?.snapshot?.queue.isNotEmpty == true) {
+      if (session?.activeDeviceId == peer.deviceId) {
         _scheduleDisconnectFailover(peer.userId, peer.deviceId, session!);
       } else {
         _broadcastDevices(peer.userId);
@@ -318,34 +317,29 @@ class AriamiConnectHub {
     session.lastControlAtByDevice.removeWhere(
       (_, issuedAt) => !_isRecentControl(issuedAt, now),
     );
-    final candidates = _peers.entries
-        .where((entry) =>
-            entry.value.userId == userId &&
-            entry.value.canPlay &&
-            entry.value.deviceId != sourceDeviceId)
-        .map((entry) => _FailoverCandidate(
-              deviceId: entry.value.deviceId,
-              connectedAt: entry.value.connectedAt,
-              lastControlAt:
-                  session.lastControlAtByDevice[entry.value.deviceId],
-            ))
-        .toList(growable: false)
-      ..sort((a, b) {
-        final aRecent = a.lastControlAt != null;
-        final bRecent = b.lastControlAt != null;
-        if (aRecent != bRecent) return aRecent ? -1 : 1;
-        if (aRecent) {
-          final commandOrder = b.lastControlAt!.compareTo(a.lastControlAt!);
-          if (commandOrder != 0) return commandOrder;
-        }
-        final aPrevious = a.deviceId == session.previousActiveDeviceId;
-        final bPrevious = b.deviceId == session.previousActiveDeviceId;
-        if (aPrevious != bPrevious) return aPrevious ? -1 : 1;
-        final connectionOrder = b.connectedAt.compareTo(a.connectedAt);
-        return connectionOrder != 0
-            ? connectionOrder
-            : a.deviceId.compareTo(b.deviceId);
-      });
+    final shouldFailover = session.snapshot?.isPlaying == true &&
+        session.snapshot?.queue.isNotEmpty == true;
+    final candidates = shouldFailover
+        ? (_peers.entries
+            .where((entry) =>
+                entry.value.userId == userId &&
+                entry.value.canPlay &&
+                entry.value.deviceId != sourceDeviceId &&
+                session.lastControlAtByDevice
+                    .containsKey(entry.value.deviceId))
+            .map((entry) => _FailoverCandidate(
+                  deviceId: entry.value.deviceId,
+                  lastControlAt:
+                      session.lastControlAtByDevice[entry.value.deviceId]!,
+                ))
+            .toList(growable: false)
+          ..sort((a, b) {
+            final commandOrder = b.lastControlAt.compareTo(a.lastControlAt);
+            return commandOrder != 0
+                ? commandOrder
+                : a.deviceId.compareTo(b.deviceId);
+          }))
+        : const <_FailoverCandidate>[];
     session.failover = _PendingFailover(
       sourceDeviceId: sourceDeviceId,
       remainingCandidates: List<_FailoverCandidate>.of(candidates),
@@ -1564,9 +1558,6 @@ class AriamiConnectHub {
     final previousDeviceId = session.activeDeviceId;
     if (previousDeviceId == nextDeviceId) return;
 
-    if (nextDeviceId != null && previousDeviceId != null) {
-      session.previousActiveDeviceId = previousDeviceId;
-    }
     session.activeDeviceId = nextDeviceId;
     session.ownerEpoch++;
     session.semanticGeneration++;
@@ -1843,7 +1834,6 @@ class _ConnectPeer {
 
 class _ConnectSession {
   String? activeDeviceId;
-  String? previousActiveDeviceId;
   int ownerEpoch = 0;
   final Map<String, DateTime> lastControlAtByDevice = {};
   _ConnectQueueData? queue;
@@ -1874,13 +1864,11 @@ class _PendingFailover {
 class _FailoverCandidate {
   const _FailoverCandidate({
     required this.deviceId,
-    required this.connectedAt,
     required this.lastControlAt,
   });
 
   final String deviceId;
-  final DateTime connectedAt;
-  final DateTime? lastControlAt;
+  final DateTime lastControlAt;
 }
 
 class _ConnectQueueData {
