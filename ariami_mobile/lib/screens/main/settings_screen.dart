@@ -21,6 +21,7 @@ import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
 import '../../widgets/settings/settings_section.dart';
 import '../../widgets/settings/settings_tile.dart';
 import '../curation/curate_library_screen.dart';
+import '../settings/stats/wrapped/wrapped_palettes.dart';
 import '../settings/stats/wrapped/wrapped_story_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -341,7 +342,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   SettingsTile(
                     icon: Icons.auto_awesome_rounded,
                     title: 'Ariami Wrapped',
-                    subtitle: 'View your ${DateTime.now().year} year in review',
+                    subtitle: isWrappedSeasonNow()
+                        ? 'View your ${wrappedTargetYear()} year in review'
+                        : 'Preview your ${wrappedTargetYear()} listening year so far',
                     onTap: _isOfflineMode
                         ? null
                         : () => unawaited(openAriamiWrapped(context: context)),

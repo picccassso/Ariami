@@ -449,6 +449,7 @@ extension _ListeningStatsQueries on ListeningStatsStore {
 
     final nowYear = DateTime.now().year;
     final availableYears = <int>[];
+    final playsByYear = <int, int>{};
     var currentYearPlays = 0;
     var allTimePlays = 0;
     for (final row in rows) {
@@ -456,6 +457,7 @@ extension _ListeningStatsQueries on ListeningStatsStore {
       final plays = row['plays'] as int? ?? 0;
       if (yr == null || yr < 1970 || yr > 2100) continue;
       availableYears.add(yr);
+      playsByYear[yr] = plays;
       allTimePlays += plays;
       if (yr == nowYear) currentYearPlays = plays;
     }
@@ -466,6 +468,7 @@ extension _ListeningStatsQueries on ListeningStatsStore {
       currentYearPlays: currentYearPlays,
       allTimePlays: allTimePlays,
       hasSpotifyImport: hasSpotifyImport,
+      playsByYear: playsByYear,
     );
   }
 

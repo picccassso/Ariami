@@ -190,7 +190,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
       if (!isAuto) {
         _toast('${existing != null ? 'Updated' : 'Saved'} "$name" (${ids.length} tracks)');
       } else if (existing == null) {
-        _toast('Added "$name" to your playlists');
+        _toast('Added "$name" to your playlists · Revisit Wrapped anytime in Stats');
       }
       return true;
     } catch (e) {

@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../services/connection_controller.dart';
+import '../../../../theme/player_theme.dart';
 import 'wrapped_palettes.dart';
 import 'wrapped_story_overlay.dart';
 
@@ -70,8 +71,8 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   bool _dismissed = false;
   bool _hovered = false;
 
-  String get _dismissKey =>
-      'wrapped_home_banner_dismissed_${DateTime.now().year}';
+  int get _targetYear => wrappedTargetYear();
+  String get _dismissKey => 'wrapped_home_banner_dismissed_$_targetYear';
 
   @override
   void initState() {
@@ -87,9 +88,9 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   bool get _showsBanner {
     final years = _years;
     if (!_loaded || _dismissed || years == null) return false;
-    if (WrappedSeenState.instance.isSeen(years.currentYear)) return false;
+    if (WrappedSeenState.instance.isSeen(_targetYear)) return false;
     if (widget.seasonalOnly) {
-      return years.currentYearPlays >= years.minPlaysThreshold;
+      return years.playsForYear(_targetYear) >= years.minPlaysThreshold;
     }
     return true;
   }
@@ -117,7 +118,7 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   }
 
   Future<void> _load() async {
-    final currentYear = DateTime.now().year;
+    final targetYear = _targetYear;
     if (widget.seasonalOnly && !isWrappedSeasonNow()) {
       if (mounted) {
         setState(() => _loaded = true);
@@ -125,12 +126,18 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
       }
       return;
     }
-    final seen = await WrappedSeenState.instance.ensureLoaded(currentYear);
+    final seen = await WrappedSeenState.instance.ensureLoaded(targetYear);
     if (widget.seasonalOnly) {
       final prefs = await SharedPreferences.getInstance();
       _dismissed = prefs.getBool(_dismissKey) ?? false;
-    }
-    if (seen || (widget.seasonalOnly && _dismissed)) {
+      if (seen || _dismissed) {
+        if (mounted) {
+          setState(() => _loaded = true);
+          _syncAnimation();
+        }
+        return;
+      }
+    } else if (seen) {
       if (mounted) {
         setState(() => _loaded = true);
         _syncAnimation();
@@ -147,9 +154,6 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
     }
     try {
       final summary = await client.getWrappedYears();
-      if (summary != null) {
-        await WrappedSeenState.instance.ensureLoaded(summary.currentYear);
-      }
       if (!mounted) return;
       setState(() {
         _years = summary;
@@ -172,15 +176,72 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   }
 
   void _openWrapped() {
-    final years = _years;
-    if (years == null) return;
-    unawaited(WrappedSeenState.instance.markSeen(years.currentYear));
     unawaited(
       showAriamiWrapped(
         context: context,
-        yearsSummary: years,
+        yearsSummary: _years,
         initialScope: WrappedScope.year,
-        initialYear: years.currentYear,
+        initialYear: _targetYear,
+      ),
+    );
+  }
+
+  Widget _buildCompactCard(BuildContext context, int year) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: _openWrapped,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          margin: const EdgeInsets.only(bottom: 18),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+          decoration: BoxDecoration(
+            color: _hovered ? colors.surfaceHover : colors.surfaceHigh,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: colors.border),
+          ),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: Image.asset(
+                  'assets/Ariami_icon.png',
+                  width: 28,
+                  height: 28,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$year Ariami Wrapped',
+                      style: PlayerTheme.heading(15, color: colors.textPrimary),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      isWrappedSeasonNow()
+                          ? 'Rewatch your story, share posters & playlist'
+                          : 'Revisit your $year Wrapped or replay the story',
+                      style: TextStyle(fontSize: 12.5, color: colors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Open',
+                style: PlayerTheme.heading(13, color: colors.textSecondary),
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right_rounded, size: 18, color: colors.textSecondary),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -195,19 +256,23 @@ class _WrappedEntryBannerState extends State<WrappedEntryBanner>
   @override
   Widget build(BuildContext context) {
     if (!_loaded || _dismissed) return const SizedBox.shrink();
+    final displayYear = _targetYear;
+    if (WrappedSeenState.instance.isSeen(displayYear)) {
+      if (widget.seasonalOnly || context.watch<ConnectionController>().client == null) {
+        return const SizedBox.shrink();
+      }
+      return _buildCompactCard(context, displayYear);
+    }
     final years = _years;
     if (years == null) return const SizedBox.shrink();
-    final displayYear = years.currentYear;
-    if (WrappedSeenState.instance.isSeen(displayYear)) {
-      return const SizedBox.shrink();
-    }
-    final hasThisYear = years.currentYearPlays >= years.minPlaysThreshold;
+    final targetPlays = years.playsForYear(displayYear);
+    final hasThisYear = targetPlays >= years.minPlaysThreshold;
     if (widget.seasonalOnly && !hasThisYear) {
       return const SizedBox.shrink();
     }
     final subtitle = hasThisYear
         ? 'Quizzes, listening confessions, Genre DNA, Top 5 & Instagram-ready posters.'
-        : 'Listen to ${math.max(1, years.minPlaysThreshold - years.currentYearPlays)} more tracks to unlock your $displayYear Ariami Wrapped.';
+        : 'Listen to ${math.max(1, years.minPlaysThreshold - targetPlays)} more tracks to unlock your $displayYear Ariami Wrapped.';
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,

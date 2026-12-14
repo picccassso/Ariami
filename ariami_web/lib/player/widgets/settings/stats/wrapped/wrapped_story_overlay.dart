@@ -13,6 +13,7 @@ import '../../../../services/player_host.dart';
 import '../../../../services/theme_controller.dart';
 import '../../../artwork.dart';
 import 'wrapped_dossier_view.dart';
+import 'wrapped_entry_banner.dart';
 import 'wrapped_extra_games.dart';
 import 'wrapped_interactive_slides.dart';
 import 'wrapped_palettes.dart';
@@ -57,7 +58,7 @@ Future<void> showAriamiWrapped({
             return AnimatedTheme(data: data, child: child!);
           },
           child: _WrappedFlowScreen(
-            year: initialYear ?? yearsSummary?.currentYear ?? DateTime.now().year,
+            year: initialYear ?? wrappedTargetYear(),
           ),
         ),
       ),
@@ -107,7 +108,7 @@ class _WrappedFlowScreenState extends State<_WrappedFlowScreen> {
       return;
     }
     try {
-      // Current year only + always include Spotify + Ariami combined.
+      final seen = await WrappedSeenState.instance.ensureLoaded(widget.year);
       final report = await client.getWrappedReport(
         scope: WrappedScope.year,
         year: widget.year,
@@ -120,7 +121,7 @@ class _WrappedFlowScreenState extends State<_WrappedFlowScreen> {
         if (report == null) {
           _error = 'Your server needs an update to support Ariami Wrapped.';
         } else {
-          _storyMode = report.isEligible;
+          _storyMode = report.isEligible && !seen;
         }
       });
     } catch (e) {

@@ -18,6 +18,7 @@ class WrappedYearsSummary {
     required this.currentYearPlays,
     required this.allTimePlays,
     required this.hasSpotifyImport,
+    this.playsByYear = const {},
     this.minPlaysThreshold = 15,
   });
 
@@ -26,7 +27,15 @@ class WrappedYearsSummary {
   final int currentYearPlays;
   final int allTimePlays;
   final bool hasSpotifyImport;
+  final Map<int, int> playsByYear;
   final int minPlaysThreshold;
+
+  int playsForYear(int year) {
+    final exact = playsByYear[year];
+    if (exact != null) return exact;
+    if (year == currentYear) return currentYearPlays;
+    return availableYears.contains(year) ? minPlaysThreshold : 0;
+  }
 
   bool get hasAnyEligible =>
       availableYears.isNotEmpty &&
@@ -38,21 +47,35 @@ class WrappedYearsSummary {
         'currentYearPlays': currentYearPlays,
         'allTimePlays': allTimePlays,
         'hasSpotifyImport': hasSpotifyImport,
+        'playsByYear': {
+          for (final entry in playsByYear.entries) '${entry.key}': entry.value,
+        },
         'minPlaysThreshold': minPlaysThreshold,
       };
 
-  factory WrappedYearsSummary.fromJson(Map<String, dynamic> json) =>
-      WrappedYearsSummary(
-        availableYears: (json['availableYears'] as List<dynamic>? ?? const [])
-            .whereType<num>()
-            .map((n) => n.toInt())
-            .toList(),
-        currentYear: (json['currentYear'] as num?)?.toInt() ?? DateTime.now().year,
-        currentYearPlays: (json['currentYearPlays'] as num?)?.toInt() ?? 0,
-        allTimePlays: (json['allTimePlays'] as num?)?.toInt() ?? 0,
-        hasSpotifyImport: json['hasSpotifyImport'] == true,
-        minPlaysThreshold: (json['minPlaysThreshold'] as num?)?.toInt() ?? 15,
-      );
+  factory WrappedYearsSummary.fromJson(Map<String, dynamic> json) {
+    final rawPlaysByYear = json['playsByYear'];
+    final playsByYear = <int, int>{};
+    if (rawPlaysByYear is Map) {
+      for (final entry in rawPlaysByYear.entries) {
+        final yr = int.tryParse(entry.key.toString());
+        final plays = (entry.value as num?)?.toInt();
+        if (yr != null && plays != null) playsByYear[yr] = plays;
+      }
+    }
+    return WrappedYearsSummary(
+      availableYears: (json['availableYears'] as List<dynamic>? ?? const [])
+          .whereType<num>()
+          .map((n) => n.toInt())
+          .toList(),
+      currentYear: (json['currentYear'] as num?)?.toInt() ?? DateTime.now().year,
+      currentYearPlays: (json['currentYearPlays'] as num?)?.toInt() ?? 0,
+      allTimePlays: (json['allTimePlays'] as num?)?.toInt() ?? 0,
+      hasSpotifyImport: json['hasSpotifyImport'] == true,
+      playsByYear: playsByYear,
+      minPlaysThreshold: (json['minPlaysThreshold'] as num?)?.toInt() ?? 15,
+    );
+  }
 }
 
 class WrappedTrackRef {

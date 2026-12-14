@@ -8,6 +8,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../../services/api/connection_service.dart';
 import '../../../../services/playback_manager.dart';
 import 'wrapped_dossier_screen.dart';
+import 'wrapped_entry_banner.dart';
 import 'wrapped_extra_games.dart';
 import 'wrapped_interactive_slides.dart';
 import 'wrapped_palettes.dart';
@@ -35,7 +36,7 @@ Future<void> openAriamiWrapped({
     MaterialPageRoute<void>(
       fullscreenDialog: true,
       builder: (_) => _MobileWrappedFlowScreen(
-        year: initialYear ?? yearsSummary?.currentYear ?? DateTime.now().year,
+        year: initialYear ?? wrappedTargetYear(),
       ),
     ),
   );
@@ -77,6 +78,7 @@ class _MobileWrappedFlowScreenState extends State<_MobileWrappedFlowScreen> {
       return;
     }
     try {
+      final seen = await WrappedSeenState.instance.ensureLoaded(widget.year);
       final report = await client.getWrappedReport(
           scope: WrappedScope.year, year: widget.year, includeImported: true);
       if (!mounted) return;
@@ -86,7 +88,7 @@ class _MobileWrappedFlowScreenState extends State<_MobileWrappedFlowScreen> {
         if (report == null) {
           _error = 'Your server needs an update to support Ariami Wrapped.';
         } else {
-          _storyMode = report.isEligible;
+          _storyMode = report.isEligible && !seen;
         }
       });
     } catch (e) {

@@ -263,7 +263,7 @@ class _WrappedDossierViewState extends State<WrappedDossierView>
       } else {
         await library.createPlaylist(name, initialSongIds: ids);
         _toast(isAuto
-            ? 'Added "$name" to your playlists'
+            ? 'Added "$name" to your playlists · Revisit Wrapped anytime in Stats'
             : 'Saved "$name" (${ids.length} tracks)');
       }
       return true;

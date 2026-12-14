@@ -161,5 +161,10 @@ String formatWrappedNumber(int value) =>
 
 bool isWrappedSeasonNow([DateTime? now]) {
   final d = now ?? DateTime.now();
-  return d.month == 12 || (d.month == 1 && d.day <= 15);
+  return d.month == 12 || d.month == 1;
+}
+
+int wrappedTargetYear([DateTime? now]) {
+  final d = now ?? DateTime.now();
+  return d.month == 1 ? d.year - 1 : d.year;
 }
