@@ -74,9 +74,9 @@ validated like a queue track: at most 20 fields and a non-empty `id`.
 - **`clear_queue`** removes every entry except the currently playing track,
   atomically. Use it instead of N sequential `remove_queue_index` calls; those
   race against the owner's own position ticks.
-- **`set_volume`** is only advertised by desktop among the first-party clients.
-  There is a `supportedWithoutVolume` set for engines with no programmatic
-  volume control.
+- **`set_volume`** is advertised by desktop and web clients (engines with
+  programmatic volume control). There is a `supportedWithoutVolume` set for
+  engines without programmatic volume control.
 
 There is **no** takeover command and no handoff command. Takeover is publishing
 with `activate: true`; handoff is the `connect_transfer` message. See

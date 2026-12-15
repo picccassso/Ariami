@@ -2,8 +2,8 @@
 
 ## In one line
 
-Ariami Desktop is the **GUI music streaming server** for Ariami. Its own
-package description in `ariami_desktop/pubspec.yaml` says so:
+Ariami Desktop is the **GUI music streaming server** for Ariami. Its package
+description in `ariami_desktop/pubspec.yaml` states its role:
 
 ```yaml
 name: ariami_desktop
@@ -11,143 +11,151 @@ description: "Ariami Desktop - Music streaming server with GUI"
 version: 5.5.0+17
 ```
 
-The app runs the Ariami server on your computer and gives you a graphical way
-to configure it, watch it, and administer it. The listening interface (a "now
-playing" screen, a queue, a library browser) lives in the client apps, which
-connect to this server over the network.
+The app runs the Ariami server on your computer and gives you a graphical
+console to set it up, monitor activity, and administer users and library
+settings. Playback happens in the Ariami client apps (mobile, web, desktop
+player, or TV), which connect to this server over your local network or
+Tailscale.
 
-## Who it's for
+## Who it is for
 
-Anyone who wants to self-host a music library and stream it to their phone
-without touching a command line. It targets the same self-hosting audience as
-the headless `ariami_cli` server, and adds a native desktop app with a setup
-wizard, a dashboard, a system-tray presence
-(`ariami_desktop/lib/services/system_tray_service.dart`), and a window that
-can stay resident in the background.
+Anyone who wants to self-host a local music library and stream it to their
+devices through a native desktop app. It serves the same self-hosting role as
+the headless `ariami_cli` server, paired with a graphical setup wizard, a
+four-tab admin dashboard, a system-tray icon
+(`ariami_desktop/lib/services/system_tray_service.dart`), and background
+operation when the window is hidden.
 
-Concretely, that's someone who:
+Concretely, it fits someone who:
 
-- Has a folder of music files (MP3/FLAC/etc.) they own and want to stream
-  themselves rather than pay for a cloud subscription.
-- Has a "home computer" (Mac, Windows PC, or Linux box) that can stay on, or
-  is willing to leave running while they listen from their phone.
-- Wants a graphical setup wizard, a dashboard, and a tray icon rather than
-  managing a background daemon by hand.
+- Keeps a folder of music files (MP3, FLAC, M4A, Opus, and similar formats)
+  on a Mac, Windows PC, or Linux machine.
+- Leaves that computer running while listening from a phone, browser, or other
+  client.
+- Prefers a native window and tray icon over running a terminal daemon.
 
 ## What it does
 
 Reading `ariami_desktop/lib/main.dart` and the screens under
-`ariami_desktop/lib/screens/`, the app's job is, in order:
+`ariami_desktop/lib/screens/`, the app handles four core responsibilities:
 
-1. **First-run setup wizard** (only shown once, gated by
-   `DesktopStateService.isSetupComplete()` in
+1. **First-run setup wizard** (shown until
+   `DesktopStateService.markSetupComplete()` runs in
    `ariami_desktop/lib/services/desktop_state_service.dart`):
    - `welcome_screen.dart`: introduction.
-   - `tailscale_check_screen.dart`: optional check for a Tailscale install,
-     for remote access later.
-   - `folder_selection_screen.dart`: pick the folder to scan for music,
-     using `file_picker`.
-   - `scanning_screen.dart`: runs the library scan via
+   - `tailscale_check_screen.dart`: optional check for a local Tailscale
+     install for remote access.
+   - `folder_selection_screen.dart`: native folder picker (`file_picker`).
+   - `scanning_screen.dart`: runs the initial library scan via
      `AriamiHttpServer.libraryManager.scanMusicFolder(...)` (from
      `ariami_core`) and reports files scanned, albums, songs, and skipped
      files.
    - `owner_setup_screen.dart`: creates the first ("owner"/admin) account.
    - `connection_screen.dart`: starts the HTTP server and shows a QR code
-     (via `qr_flutter`) plus a manual invite code for pairing a client.
-2. **Dashboard** (`dashboard_screen.dart`, after setup): a four-tab admin
-   console (Overview, Activity, Users, Server), described in
-   [FEATURES.md](FEATURES.md).
-3. **Runs the actual server in-process.** The app embeds
-   `AriamiHttpServer` from `ariami_core` (see the `ariami_core` dependency
-   pinned by relative path in `ariami_desktop/pubspec.yaml`:
-   `ariami_core: { path: ../ariami_core }`) directly inside the Flutter
-   process, so the server starts and stops with the app. Quitting from the
-   tray, or choosing Quit in the window-close dialog, stops the server;
-   hiding the window to the tray leaves it running.
-4. **Stays resident via the system tray** so the server keeps running while
-   the window is hidden (`ariami_desktop/lib/services/system_tray_service.dart`,
-   `ariami_desktop/lib/main.dart` window-close interception).
+     (`qr_flutter`) plus a one-time manual invite code for pairing a client.
+2. **Admin dashboard** (`dashboard_screen.dart`, after setup): a four-tab
+   console (Overview, Activity, Users, Server) covering status, library
+   statistics, playlist suggestions, Spotify history import, live download and
+   transcode activity, connected devices, user management, per-user library
+   curation, network aliases, and server reset. See [FEATURES.md](FEATURES.md).
+3. **In-process server engine.** The app embeds `AriamiHttpServer` from
+   `ariami_core` (pinned by relative path in `ariami_desktop/pubspec.yaml`:
+   `ariami_core: { path: ../ariami_core }`) directly in the Flutter process, so
+   the server starts and stops with the app. It also serves the bundled Ariami
+   Web player at `/play/` when web assets are present.
+4. **Resident background operation.** Closing the window prompts you to either
+   minimise to the system tray (keeping the server running) or quit completely
+   (`ariami_desktop/lib/main.dart` and
+   `ariami_desktop/lib/services/system_tray_service.dart`). On macOS, the app
+   also prevents App Nap while the server is running
+   (`ariami_desktop/macos/Runner/AppDelegate.swift`).
 
 ## How it relates to `ariami_core`
 
 `ariami_desktop` is a thin GUI shell around `ariami_core`. The HTTP server
-(`AriamiHttpServer`), library scanning, auth (`AuthService`), transcoding
-(`TranscodingService`), artwork (`ArtworkService`), download-limit policy,
-port-fallback policy (`ServerPortPolicy`), and reset logic (`ResetService`)
-are implemented once in `ariami_core`. Desktop-specific services under
-`ariami_desktop/lib/services/` wire them up and display them, for example:
+(`AriamiHttpServer`), library scanning and playlist detection, authentication
+(`AuthService`), per-user library curation (`UserLibraryCurationStore`),
+transcoding (`TranscodingService`), artwork processing (`ArtworkService`),
+web player asset resolution (`WebPlayerAssetsResolver`), port fallback
+(`ServerPortPolicy`), and reset logic (`ResetService`) live once in
+`ariami_core`. Desktop-specific services under `ariami_desktop/lib/services/`
+wire them up and expose them in the UI:
 
 - `server_initialization_service.dart` configures the library cache, feature
-  flags, transcoding/artwork services, and starts the listener.
+  flags, transcoding and artwork services, web player assets, auth callbacks,
+  and port fallback listener.
 - `desktop_server_lifecycle_service.dart` resolves the network address (LAN
-  or Tailscale) and starts the server.
-- `desktop_state_service.dart` is the desktop-specific persistence layer
-  (`shared_preferences` + files under the platform's application-support
-  directory) that `ariami_core`'s generic services read and write through.
-- `desktop_download_limits_service.dart` resolves the per-platform download
+  or Tailscale) and launches the server.
+- `desktop_state_service.dart` persists desktop settings via
+  `shared_preferences` and resolves paths under the platform's application
+  support directory.
+- `desktop_download_limits_service.dart` applies per-platform download
   concurrency and queue limits (higher on macOS, and with higher per-user
   concurrency on Raspberry Pi 5).
-- `desktop_transcode_slots_service.dart` persists the host's optional
+- `desktop_transcode_slots_service.dart` persists an optional custom
   transcode-slot override.
 - `desktop_tailscale_service.dart` detects a local Tailscale install and IP
-  by shelling out to the `tailscale` CLI or scanning network interfaces.
-  It is desktop-only because it deals with local processes and paths.
+  via the `tailscale` CLI or OS network interfaces.
+- `dashboard_data_service.dart` and `dashboard_admin_api_service.dart` power
+  the dashboard's live tables and owner-authenticated admin actions.
+- `spotify_import_service.dart`, `desktop_reset_service.dart`,
+  `autostart_service.dart`, `system_tray_service.dart`, and
+  `update_check_service.dart` provide desktop workflows around the core server.
 
-This mirrors what `ariami_cli` does for headless hosts (see the repo root
-`README.md` and `GUIDE.md`): both packages are front ends over the same
-`ariami_core` server engine, with different presentation layers (native
-desktop UI here, a browser-based setup wizard for the CLI).
+This mirrors `ariami_cli` for headless hosts (see the repository root
+[README.md](../../README.md) and [GUIDE.md](../../GUIDE.md)): both are front
+ends over the same `ariami_core` engine with different presentation layers.
 
-## How it relates to the mobile client
+## How it relates to client apps
 
-Ariami Desktop pairs with the Ariami mobile app, which handles all listening
-and playback:
+Ariami Desktop pairs with Ariami client apps that handle playback:
 
-- The connection screen (`ariami_desktop/lib/screens/connection_screen.dart`)
-  generates a QR code containing the server's address(es) and a short-lived
-  registration token (`AriamiHttpServer.getServerInfo(includeRegistrationToken: true)`),
-  which the mobile app scans to register or log in.
-- A manual invite code (`AriamiHttpServer.createInviteCode()`) is offered as
-  a fallback for phones that can't scan a QR code.
-- Device/session management for connected phones (kick a device, see
-  connected clients, manage accounts) happens from the desktop dashboard,
-  documented in [FEATURES.md](FEATURES.md).
+- **Mobile pairing:** the connection screen
+  (`ariami_desktop/lib/screens/connection_screen.dart`) renders a QR code with
+  the server's addresses and a short-lived registration token
+  (`AriamiHttpServer.getServerInfo(includeRegistrationToken: true)`), plus a
+  manual invite code (`AriamiHttpServer.createInviteCode()`) for manual entry.
+- **Browser playback:** when `ariami_web` assets are bundled (as in official
+  releases) or built alongside the repo, the embedded server hosts the web
+  player at `http://<host>:<port>/play/` and the Overview tab displays an
+  **Open Web Player** button.
+- **Account and device control:** kicking connected devices, creating or
+  removing accounts, resetting passwords, and curating each user's visible
+  library all happen from the desktop dashboard. See
+  [FEATURES.md](FEATURES.md).
 
 ## Desktop platforms it builds for
 
-Confirmed by the presence of platform runner projects in the package:
+Confirmed by the platform runner projects in this package:
 
 | Platform | Evidence |
 | --- | --- |
-| **macOS** | `ariami_desktop/macos/Runner/`: `Info.plist`, `Release.entitlements`, `DebugProfile.entitlements`; bundle id `com.example.ariamiDesktop` and app name `Ariami-Desktop` from `ariami_desktop/macos/Runner/Configs/AppInfo.xcconfig` |
+| **macOS** | `ariami_desktop/macos/Runner/`: `Info.plist`, `Release.entitlements`, `DebugProfile.entitlements`; bundle ID `com.example.ariamiDesktop` and app name `Ariami-Desktop` in `ariami_desktop/macos/Runner/Configs/AppInfo.xcconfig` |
 | **Windows** | `ariami_desktop/windows/runner/`: `CMakeLists.txt`, `Runner.rc`, `resource.h`, `main.cpp` |
 | **Linux** | `ariami_desktop/linux/runner/`: `CMakeLists.txt`, `main.cc`; top-level `ariami_desktop/linux/CMakeLists.txt` requires `gtk+-3.0` via `pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)` |
 
-Standard build commands, from the existing `ariami_desktop/README.md` and
-verified against `ariami_desktop/linux/CMakeLists.txt` and the platform
-folders:
+Standard build commands:
 
 ```bash
 cd ariami_desktop
 flutter pub get
-flutter run -d macos        # or linux/windows
-flutter build macos         # or linux/windows
+flutter run -d macos            # or linux / windows
+flutter build macos --release   # or linux / windows
 ```
 
-See [BUILDING.md](BUILDING.md) for prerequisites and platform-specific
-details, including the Rust-based Sonic transcoder library (required for
-macOS builds and optional on Linux and Windows).
+See [BUILDING.md](BUILDING.md) for prerequisites and platform details,
+including the Rust-based Sonic transcoder library (required for macOS builds
+and optional on Linux and Windows) and web player bundling.
 
 ## Version note
 
-`ariami_desktop/pubspec.yaml` pins `version: 5.5.0+17`. The sibling packages
-`ariami_core` and `ariami_cli` both carry `5.5.0`, and `ariami_mobile`
-carries `5.5.0+17`. Every Ariami component shares one version number, so a
-package version that disagrees with its siblings should be treated as a
-mistake rather than an expected difference.
+`ariami_desktop/pubspec.yaml` sets `version: 5.5.0+17`. Sibling packages
+`ariami_core`, `ariami_cli`, and `ariami_web` carry `5.5.0`, and
+`ariami_mobile` carries `5.5.0+17`. Every Ariami component shares one version
+line.
 
 The in-app "Update available" banner on the Overview tab
 (`ariami_desktop/lib/widgets/dashboard/dashboard_overview_tab.dart`) displays
-`kAriamiVersion` from `ariami_core/lib/app_version.dart`, **not** the
-`ariami_desktop` package version above. The two agree today (`5.5.0`), but
-they are still separate sources, so a version bump has to touch both.
+`kAriamiVersion` from `ariami_core/lib/app_version.dart` rather than the
+`ariami_desktop/pubspec.yaml` version string. Both are currently `5.5.0`, and
+both must be updated together on a version bump.

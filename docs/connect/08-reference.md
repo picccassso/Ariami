@@ -14,6 +14,7 @@
 | Global string max | 2048 |
 | Max `commandId` length | 128 |
 | Max `sourceId` length | 512 |
+| Max `castDeviceName` length | 256 |
 | Max device display name | 40 |
 | JSON max depth / map keys / key length | 7 / 32 / 64 |
 | `positionMs`, `durationMs` | 0 … 86400000 (24 h) |
@@ -72,8 +73,8 @@
 
 **Protocol versions:** `2`, `3`. Advertised in preference order `[3, 2]`.
 
-**`clientType` (wire):** `desktop`, `mobile`, `tv`. Nothing else joins the hub.
-(`dashboard` exists for presence only.)
+**`clientType` (wire):** `desktop`, `mobile`, `tv`, `web`. Nothing else joins
+the hub. (`dashboard` exists for presence only.)
 
 **Repeat modes:** `off`, `all`, `one`.
 
@@ -127,7 +128,7 @@ current contract.
 | `INVALID_PAYLOAD` | E | Shape guard failed (depth, size, key count). Fix the payload |
 | `INVALID_MESSAGE` | E | Non-text frame or unparseable JSON. The socket stays open |
 | `UNSUPPORTED_MESSAGE` | E | Unknown `connect_*` type, or `connect_queue` on v2 |
-| `INVALID_STATE` | E | `connect_state` failed validation |
+| `INVALID_STATE` | E | `connect_state` failed validation (including unnegotiated `castDeviceName`) |
 | `INVALID_QUEUE` | E | `connect_queue` failed validation |
 | `INVALID_NAME` | E | Rename normalised to empty |
 | `MESSAGE_TOO_LARGE` | E/C | Frame over 8 MiB. Split the work |
@@ -175,15 +176,15 @@ the WebSocket, and as `?streamToken=` on media.
 
 | Endpoint | Notes |
 |---|---|
-| `POST /api/stream-ticket` | `{songId, quality}` → `{streamToken, expiresAt}`. 410 `SONG_NOT_FOUND` |
-| `GET /api/stream/<songId>?streamToken=` | Range-capable. `quality` must match the ticket, omitted for high |
+| `POST /api/stream-ticket` | `{songId, quality, format?}` → `{streamToken, expiresAt, sourceBitrateKbps?, sourceFormat?}`. 410 `SONG_NOT_FOUND` |
+| `GET /api/stream/<songId>?streamToken=` | Range-capable. `quality` must match the ticket (omitted for high); optional `format=aac\|m4a` |
 | `POST /api/download-ticket` | Flat 2 h ticket |
 | `GET /api/download/<songId>?downloadToken=` | |
 | `GET /api/artwork/<albumId>?size=` | Bearer or matching streamToken |
 | `GET /api/song-artwork/<songId>` | Same |
 | `POST /api/stream-warmup` | Optional; up to 3 song ids |
 
-### Library (v2, gated behind a server setting that defaults off)
+### Library (v2, enabled by default in server env config `ARIAMI_ENABLE_V2_API`)
 
 | Endpoint | Notes |
 |---|---|
@@ -209,9 +210,11 @@ fallback.
 
 ### CORS
 
-Origin-echo only, for loopback or the same host:port. No credentials, no exposed
-headers. Write a native or server-side client: **cross-origin browser clients
-are effectively unsupported**.
+Origin-echo only for loopback (`localhost`, `127.0.0.1`, `::1`) or the same
+`host:port` as the server (which covers the server-hosted `ariami_web` player).
+Exposes `Content-Length, Content-Range, Accept-Ranges`, with no credentials.
+**Cross-origin browser clients from other hosts are unsupported**: host on the
+same origin or write a native or server-side client.
 
 ---
 
@@ -228,6 +231,7 @@ are effectively unsupported**.
 | Route table | `ariami_core/lib/services/server/http_server_parts/router_registration_part.dart` |
 | Stream ticket TTL and scoping | `ariami_core/lib/services/server/stream_tracker.dart` |
 | Session tokens | `ariami_core/lib/services/auth/session_store.dart` |
+| Device name persistence | `ariami_core/lib/services/server/device_name_store.dart` |
 | Cross-client contract fixture | `ariami_core/test/fixtures/connect/v2_contract.json` |
 | Fault coverage matrix | `ariami_core/test/fixtures/connect/fault_matrix.json` |
 | P0 traffic measurements | `ariami_core/test/fixtures/connect/p0_measurements.json` |

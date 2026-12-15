@@ -249,13 +249,18 @@ Timeout is 30 seconds.
 When the owner's socket goes, the hub fails over **immediately**, with no grace
 period.
 
-1. As soon as the socket loss is confirmed, connected playback candidates are
-   tried in a deterministic order.
-2. Ranking: devices that sent a command or requested a handoff within the last
-   **120 seconds**, most recent first; then the previous playback device; then
-   the most recently connected eligible client; then device id ascending.
-3. The replacement inherits playing state, queue, track and position, through
-   the same prepare/commit flow. A failed preparation advances to the next
+1. Failover only runs if the session was actively playing (`isPlaying: true`)
+   with a non-empty queue. If playback was already paused or empty, the session
+   settles ownerless without disturbing other devices.
+2. Eligible candidates are connected, playback-capable (`canPlay: true`) peers
+   that sent an accepted command or requested a handoff within the last **120
+   seconds**, ranked by most recent control activity first, then `deviceId`
+   ascending. Idle peers that did not recently control playback are not
+   candidates.
+3. The replacement inherits playing state, queue, track and position through the
+   same prepare/commit flow. A candidate that fails preparation, or cannot
+   accept an active cast session (`preserve_cast_handoff` missing while
+   `castDeviceName` is set), is skipped and failover advances to the next
    candidate.
 4. If every candidate fails or none exist, the session settles **paused** and
    ownerless.

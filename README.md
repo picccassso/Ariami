@@ -23,14 +23,14 @@
 Ariami turns a folder of music files on your computer into a personal streaming service for
 your household. Point the server at the audio files you already own, and it reads their tags to
 build your library. From there, you can stream or download your music using the mobile, tablet,
-desktop, and TV apps, either at home over Wi-Fi or away from home with
+web, desktop, and TV apps, either at home over Wi-Fi or away from home with
 [Tailscale](https://tailscale.com/download).
 
 Everything runs on your own machine, including user accounts, playlists, and listening history,
 and you don't need to set up port forwarding or a reverse proxy to use it.
 
 ```
-   your music folder  ─→  Ariami server  ─→  Mobile · Desktop Player · TV
+   your music folder  ─→  Ariami server  ─→  Mobile · Web · Desktop Player · TV
    (MP3, FLAC, M4A…)      (scan, stream,      (stream, download,
                            transcode, sync)     play offline)
 
@@ -77,10 +77,11 @@ from your desktop.
 - When controlling another device, your app mirrors its queue and playback state. Play/pause,
   skip, seek, volume, shuffle, and repeat act as remote controls.
 - Edit the active player's queue remotely (reorder, add, remove, or clear tracks).
-- If the active player disconnects, playback hands off automatically. You can also rename any
-  of your devices.
-- Works over LAN and Tailscale together, so a TV on your home network and a phone on mobile
-  data still share the same session.
+- If the active player disconnects mid-playback, playback hands off cleanly to a controlling
+  device without idle or paused devices hijacking your session. Devices show their real names
+  out of the box, and you can rename any of them.
+- Works across Mobile, Web, Desktop Player, and TV over LAN and Tailscale together, so a TV on
+  your home network and a phone on mobile data still share the same session.
 
 Whichever device is playing streams audio directly from the server, while your other devices
 just send playback and queue commands through the server. See
@@ -166,10 +167,11 @@ just send playback and queue commands through the server. See
 
 </details>
 <details>
-<summary><strong>Tablet layout</strong> (9 screenshots, same app with sidebar and docked player)</summary>
+<summary><strong>Tablet layout</strong> (9 screenshots, same app with navigation rail and tablet player)</summary>
 
-The mobile app expands into a tablet layout with a sidebar and a docked now-playing card, on
-both iPad and Android tablets.
+The mobile app expands into a dedicated tablet layout on both iPad and Android tablets, with a
+slim 72px navigation rail, a collapsible slide-over Now Playing inspector, and a Turntable Deck
+landscape player (plus a compact split-screen portrait player).
 
 #### Library and search
 
@@ -227,6 +229,7 @@ All three are free, run the same server core, and have the same admin features.
 | App | Platforms | Availability |
 | --- | --- | --- |
 | **Mobile** | Android, iOS (phones and tablets) | Free. iOS/iPadOS is on the [App Store](https://apps.apple.com/us/app/ariami/id6789298823). Android APK is in [releases](https://github.com/picccassso/Ariami/releases) (Play Store release in progress). |
+| **Web (Ariami Web)** | Any modern desktop or mobile browser | Free and built in. Served right from your server at `/play/` by the Desktop Server, CLI, and Docker image — nothing extra to install. Includes equalizer, visualizer, Media Session controls, Ariami Connect, lyrics search, and Ariami Wrapped. See [web docs](ariami_web/docs/README.md). |
 | **Desktop Player** | macOS, Windows, Linux | One-time purchase from [ariami.xyz](https://ariami.xyz/). Standalone desktop player, separate from the Desktop Server above. |
 | **TV** | Fire TV, Android TV | One-time licence from [ariami.xyz](https://ariami.xyz/). Free download on the [Amazon Appstore](https://www.amazon.com/gp/mas/dl/android?asin=B0GZFT53WL) for Fire TV. For Android TV, sideload the APK from [releases](https://github.com/picccassso/Ariami/releases) (Play Store release in progress). Works over LAN only by design. |
 
@@ -248,8 +251,9 @@ either one on its own.
 4. **Pair a device.** Scan the QR code from the server dashboard, or type in the server address
    and invite code. See the [mobile setup guide](ariami_mobile/docs/SETUP.md) for details on
    invite expiry and accounts.
-5. **Start listening.** Sign in with the same account on your other devices and use Ariami
-   Connect to switch playback between them.
+5. **Start listening.** Sign in with the same account on your other devices — or open
+   `http://<server>:8080/play/` in any browser for Ariami Web — and use Ariami Connect to
+   switch playback between them.
 
 Out of the box, Ariami works over your local home network. If you also want to listen away from
 home, install [Tailscale](https://tailscale.com/download) on the server and your devices. The
@@ -271,9 +275,14 @@ external metadata services.
 
 The server watches your music folder in real time, so newly added, edited, or removed files show
 up on connected clients right away without needing a full rescan. Unchanged files are skipped
-via a metadata cache, and clients keep a local copy of the catalogue so they only need to sync
-changes. Search works the same across all apps and handles transliteration and wrong keyboard
-layouts, so typos or different scripts still find what you're looking for.
+via a metadata cache, unreadable files are skipped cleanly, and clients keep a local copy of the
+catalogue so they only need to sync changes.
+
+Each account can keep the full catalogue or switch to a **per-user curated library**, choosing
+its own artists, albums, server playlists, and songs. Synced and plain lyrics (from `.lrc` /
+`.txt` sidecars or embedded tags) are indexed too — search works the same across all apps and
+handles lyrics search, transliteration, and wrong keyboard layouts so typos or different scripts
+still find what you're looking for.
 
 Details: [core docs](ariami_core/docs/README.md) ·
 [playlist detection](ariami_core/PLAYLIST_DETECTION.md)
@@ -282,10 +291,12 @@ Details: [core docs](ariami_core/docs/README.md) ·
 <details>
 <summary><strong>Playback, downloads and offline</strong></summary>
 
-Supports background playback with OS and lock-screen media controls, gapless playback, queue
-editing, shuffle, repeat, and an equalizer with built-in and custom presets. If you replace
-your queue by accident, there's an undo button, and you can choose whether "Play next" tracks
-stack in the order you tapped them.
+Supports background playback with OS and lock-screen media controls, gapless playback, synced
+and plain lyrics (with tap-to-seek and offline availability alongside downloads), queue ("Up
+next") editing, shuffle, repeat, and an equalizer with built-in and custom presets. If you
+replace your queue by accident, there's an undo button, you can choose whether "Play next"
+tracks stack in the order you tapped them, and corrupted or unreadable tracks are auto-skipped
+without dropping them from your queue.
 
 You can download individual tracks, albums, playlists, or your entire library for offline use
 at Original, High, Medium, or Low quality. Apps fall back to offline mode automatically if you
@@ -293,12 +304,13 @@ lose connection (or you can toggle it manually). Streaming and download quality 
 separately based on whether you're on Wi-Fi or mobile data, and streamed tracks are cached along
 the way.
 
-On the server, transcoding is handled by Sonic (MP3/WAV/FLAC → Opus/AAC/M4A/MP3) with per-user
-concurrency limits so one big download job doesn't slow down everyone else. Both the Mobile app
-and Desktop Player can cast to Chromecast, and you can control a Desktop cast from your phone
-over Ariami Connect.
+On the server, transcoding is handled by Sonic (`MP3`, `WAV`, `FLAC`, `M4A`, `AAC`, `ALAC`,
+`OGG`, `Opus`, `AIFF` → `Opus`/`AAC`/`M4A`/`MP3`) with per-user concurrency limits so one big
+download job doesn't slow down everyone else. Both the Mobile app and Desktop Player can cast to
+Chromecast, and you can control a Desktop cast from your phone over Ariami Connect.
 
 Details: [mobile features](ariami_mobile/docs/FEATURES.md) ·
+[web features](ariami_web/docs/FEATURES.md) ·
 [desktop features](ariami_desktop/docs/FEATURES.md)
 
 </details>
@@ -347,12 +359,17 @@ screen unless the owner enables it.
 
 </details>
 <details>
-<summary><strong>Listening stats</strong></summary>
+<summary><strong>Listening stats and Ariami Wrapped</strong></summary>
 
-Listening stats are tracked per account, so plays from your phone, desktop, and TV all count
-toward the same history. You can view top tracks, artists, and albums by play count or time
-listened, filtered by day, week, month, year, or all-time. Featured artists are credited
-individually, and you get daily listening averages along with a profile summary.
+Listening stats are tracked per account, so plays from your phone, web player, desktop, and TV
+all count toward the same history. You can view top tracks, artists, and albums by play count or
+time listened, filtered by day, week, month, year, or all-time, export shareable Listening Stats
+image cards, and check daily listening averages with featured artists credited individually.
+
+**Ariami Wrapped** turns your listening year into an interactive Genre & Era DNA story, a
+Celebratory Dossier with ambient soundtrack, four interactive mini-games (including a
+scratch-off artist foil card), 9:16 shareable posters, and an auto-saved Wrapped playlist — all
+computed from your own self-hosted listening history.
 
 If you're moving over from Spotify, you can import your Spotify listening history and match it
 against your local library. Playlists and stats can also be exported as JSON.
@@ -366,14 +383,17 @@ Details: [listening stats](ariami_core/docs/LISTENING_STATS.md)
 Both the Desktop Server app and the CLI's web dashboard show server status, library size,
 connected clients, registered users, active download queues, and live transcoding jobs.
 
-From the dashboard, the server owner can add or remove users, reset passwords, kick devices,
-create pairing QR/invite codes, trigger library rescans, run Spotify imports, and start, stop,
-or restart the CLI server. You can also set custom endpoint aliases, mask IPs in the UI, and
-turn on start-at-login.
+From the dashboard, the server owner can add or remove users, curate per-user libraries, reset
+passwords, kick devices, create pairing QR/invite codes, trigger library rescans, upload music
+files or folders straight into the library (CLI dashboard), run Spotify imports, and start,
+stop, or restart the CLI server. You can also set custom endpoint aliases, mask IPs in the UI,
+and turn on start-at-login.
 
 **Ariami never deletes files from your music folder.** A setup reset only clears pairing and
-setup state, while a factory reset wipes Ariami's own database, accounts, stats, playlists, and
-cache (both require typing `RESET` to confirm).
+setup state, while a factory reset wipes the catalogue database, per-user library curation,
+accounts, sessions, setup state, and caches (both require typing `RESET` to confirm). Separate
+per-account stores such as listening stats and playlist edits live beside the catalogue and
+survive a factory reset unless you delete the server data directory.
 
 Details: [RESET.md](RESET.md) · [CLI configuration](ariami_cli/docs/CONFIGURATION.md)
 
@@ -381,8 +401,9 @@ Details: [RESET.md](RESET.md) · [CLI configuration](ariami_cli/docs/CONFIGURATI
 <details>
 <summary><strong>Sonic transcoder benchmarks (Raspberry Pi 5)</strong></summary>
 
-Sonic was built specifically for Ariami's audio transcoding (MP3/WAV/FLAC → Opus/AAC/M4A/MP3).
-FFmpeg is still used separately for resizing album art.
+Sonic was built specifically for Ariami's audio transcoding (`MP3`, `WAV`, `FLAC`, `M4A`, `AAC`,
+`ALAC`, `OGG`, `Opus`, `AIFF` → `Opus`/`AAC`/`M4A`/`MP3`). FFmpeg is still used separately for
+resizing album art.
 
 Test setup: Raspberry Pi 5 over Ethernet with the active cooler on. Average temperature during
 heavy Sonic transcoding was around 68 °C.
@@ -401,8 +422,8 @@ heavy Sonic transcoding was around 68 °C.
 
 ## Pricing and licensing
 
-- **Ariami Core, all servers (Desktop Server, CLI, Docker), and the mobile app are free**, and
-  the code in this repo is MIT licensed.
+- **Ariami Core, all servers (Desktop Server, CLI, Docker), Ariami Web, and the mobile app are
+  free**, and the code in this repo is MIT licensed.
 - **The Desktop Player and the TV app are one-time purchases.** You can buy them individually
   or as a bundle at [ariami.xyz](https://ariami.xyz/), where current prices are listed. Store
   downloads themselves are free (for example, the Fire TV app downloads for free from the Amazon
@@ -423,20 +444,20 @@ apps don't include any ads, analytics, or tracking. See [PRIVACY.md](PRIVACY.md)
 | **Ariami Connect** (protocol, commands, third-party clients) | [docs/connect/](docs/connect/README.md) |
 | **Core** (architecture, HTTP/WebSocket API, custom song tags, persistence, stats, testing) | [ariami_core/docs/](ariami_core/docs/README.md) · [custom song tags](ariami_core/docs/SONG_ATTRIBUTES.md) |
 | **Mobile** (overview, features, setup, architecture, building) | [ariami_mobile/docs/](ariami_mobile/docs/README.md) |
+| **Web** (browser player at `/play/`, features, architecture, building) | [ariami_web/docs/](ariami_web/docs/README.md) |
 | **Desktop Server** (overview, features, architecture, building) | [ariami_desktop/docs/](ariami_desktop/docs/README.md) |
 | **CLI** (installation, configuration, command reference, FAQ) | [ariami_cli/docs/](ariami_cli/docs/README.md) · [Docker](ariami_cli/docker/DOCKER.md) · [headless](ariami_cli/HEADLESS.md) |
-| **Architecture** | [core](ariami_core/docs/ARCHITECTURE.md) · [mobile](ariami_mobile/docs/ARCHITECTURE.md) · [desktop](ariami_desktop/docs/ARCHITECTURE.md) · [Connect topology](docs/connect/01-architecture.md) |
-| **Troubleshooting** | [mobile](ariami_mobile/docs/TROUBLESHOOTING.md) · [desktop](ariami_desktop/docs/TROUBLESHOOTING.md) · [CLI](ariami_cli/docs/TROUBLESHOOTING.md) · [Connect gotchas](docs/connect/07-gotchas.md) |
-| **Building from source** | [GUIDE.md](GUIDE.md) · [mobile](ariami_mobile/docs/BUILDING.md) · [desktop](ariami_desktop/docs/BUILDING.md) |
+| **Architecture** | [core](ariami_core/docs/ARCHITECTURE.md) · [mobile](ariami_mobile/docs/ARCHITECTURE.md) · [web](ariami_web/docs/ARCHITECTURE.md) · [desktop](ariami_desktop/docs/ARCHITECTURE.md) · [Connect topology](docs/connect/01-architecture.md) |
+| **Troubleshooting** | [mobile](ariami_mobile/docs/TROUBLESHOOTING.md) · [web](ariami_web/docs/TROUBLESHOOTING.md) · [desktop](ariami_desktop/docs/TROUBLESHOOTING.md) · [CLI](ariami_cli/docs/TROUBLESHOOTING.md) · [Connect gotchas](docs/connect/07-gotchas.md) |
+| **Building from source** | [GUIDE.md](GUIDE.md) · [mobile](ariami_mobile/docs/BUILDING.md) · [web](ariami_web/docs/BUILDING.md) · [desktop](ariami_desktop/docs/BUILDING.md) |
 | **Other** | [CHANGELOG.md](CHANGELOG.md) · [RESET.md](RESET.md) · [PRIVACY.md](PRIVACY.md) · [AI.md](AI.md) |
 
 ---
 
 ## Roadmap
 
-- Role-based access control for families, with per-user song and album filtering.
-- Per-user libraries. Right now everyone on a server shares the same library, with no way to
-  separate or hide content per person.
+- Role-based access control for families, building on per-user curated libraries with
+  admin-enforced content permissions.
 - More stats imports. Spotify history import is already in; YouTube Music and Apple Music are
   next once I have real listening data exports to test against.
 - Ariami for tvOS (Apple TV) is something I'm happy to look into if there's enough interest.
@@ -455,12 +476,14 @@ the full developer setup.
 - [`ariami_desktop/`](ariami_desktop/README.md): Desktop Server
 - [`ariami_cli/`](ariami_cli/README.md): CLI server for Raspberry Pi / Linux
 - [`ariami_mobile/`](ariami_mobile/README.md): Mobile client
+- [`ariami_web/`](ariami_web/README.md): Browser player (served at `/play/`)
 - [`ariami_core/`](ariami_core/README.md): Shared core library
 
 **Requirements:** Dart SDK ^3.5.0 (compiling the CLI binary with `dart build cli` requires Dart
-3.9+) and Flutter (latest stable works fine locally; release builds use Flutter 3.44.0). You
-only need a Rust toolchain if you're building [Sonic](sonic/) from source; without it the server
-still runs, just without quality transcoding. FFmpeg is optional and used for resizing artwork.
+3.9+) and Flutter (latest stable works fine locally; release builds use Flutter 3.44.6 and the
+Docker image pins 3.44.0). You only need a Rust toolchain if you're building [Sonic](sonic/)
+from source; without it the server still runs, just without quality transcoding. FFmpeg is
+optional and used for resizing artwork.
 
 **iOS:** Ariami is on the [App Store](https://apps.apple.com/us/app/ariami/id6789298823), so
 you only need to build it yourself if you're working on the code (`flutter build ios`, requires

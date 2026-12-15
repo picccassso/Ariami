@@ -1,134 +1,88 @@
 # Client architecture and protocol
 
-A short technical note on how Ariami Mobile is put together and how it talks
-to the server, for readers who want to go deeper than the troubleshooting
-guide. Most of it is drawn from `lib/services/api/` and
-`lib/services/api/connection/`; the playback and persistence notes come from
-the files named in each section.
+Technical overview of how `ariami_mobile` (v5.5.0) is structured and how it communicates with an Ariami server, grounded in `lib/services/` and `lib/database/`.
 
 ## Shared core
 
-The mobile app depends on `ariami_core` (`path: ../ariami_core` in
-`pubspec.yaml`), the same package used by the other Ariami clients, for
-protocol models and shared logic. Examples: `ServerOrigin` normalization
-(`package:ariami_core/models/server_origin.dart`, used by the QR/manual
-address parsers), the Ariami Connect client
-(`package:ariami_core/services/connect/connect_client.dart`), and the
-listening-event counting rules used by the stats service
-(`package:ariami_core/ariami_core.dart` exports `ListeningEventTracker`).
-The mobile-specific code in `lib/` is the Flutter UI, platform integration
-(audio, downloads, permissions), and local persistence (SQLite, secure
-storage) built on top of that shared core.
+The mobile app depends on `ariami_core` (`path: ../ariami_core` in `pubspec.yaml`) for shared protocol models and domain logic:
+
+- `ServerOrigin` normalisation (`package:ariami_core/models/server_origin.dart`) used by QR and manual address parsers.
+- The Ariami Connect protocol client (`package:ariami_core/services/connect/connect_client.dart`) and device-name normalisation (`normalizeDeviceDisplayName`).
+- Listening-event counting rules (`ListeningEventTracker`), Wrapped report models (`wrapped_models.dart`), lyrics models (`lyrics_models.dart`), library curation models (`library_curation.dart`), and Last.fm/MusicBrainz discovery clients.
+
+The code under `ariami_mobile/lib/` builds the Flutter UI, native platform bridges (audio, background downloads, Cast, device info), and local persistence on top of `ariami_core`.
 
 ## HTTP API
 
-All requests go through `ApiClient` (`lib/services/api/api_client.dart`),
-which targets `<baseUrl>/api` where `baseUrl` is either `http://<host>:<port>`
-or an explicit HTTPS `publicOrigin` (`lib/models/server_info.dart`). The
-default per-request timeout is **10 seconds**; connection-restore attempts
-after an app restart use a tighter **3-second** timeout so a dead saved
-server doesn't block startup
-(`lib/services/api/connection/connection_lifecycle_manager.dart`).
+All HTTP requests go through `ApiClient` (`lib/services/api/api_client.dart`), targeting `<baseUrl>/api` where `baseUrl` is `http://<host>:<port>` or an explicit HTTPS `publicOrigin` (`lib/models/server_info.dart`). The default request timeout is **10 seconds**; connection-restore probes use a **4-second** timeout inside a **12-second** overall restore watchdog (`lib/services/api/connection_service.dart`).
 
-Endpoints called by the client (grep `lib/services/api/api_client.dart` for
-the full request bodies):
+Endpoints called by the client:
 
-- **Connection lifecycle**: `/ping`, `/connect`, `/disconnect`,
-  `/server-info/aliases`
-- **Auth**: `/auth/register`, `/auth/login`, `/auth/logout`, `/me`,
-  `/me/avatar`
-- **Discovery**: `/server-info` (public, unauthenticated, used during
-  setup before a session exists)
-- **Library (legacy)**: `/albums`, `/albums/{id}`, `/songs`, `/songs/{id}`
-- **Library sync (v2)**: `/v2/bootstrap`, `/v2/albums`, `/v2/songs`,
-  `/v2/playlists`, `/v2/changes` (cursor-paged bootstrap plus delta sync)
-- **Playback**: `/stream-ticket` (short-lived token exchange before
-  streaming), `/stream-warmup`, `/stream/{songId}` (the actual audio bytes),
-  `/download-ticket`, `/download/{songId}`
-- **Playlists and pins**: `/pins`, `/pins/import`, `/playlists/edits`,
-  `/playlists/{id}/edit`, `/playlists/{id}/image`
+- **Connection lifecycle**: `/ping`, `/connect`, `/disconnect`, `/server-info/aliases`
+- **Discovery**: `/server-info` (public, unauthenticated, used during setup and periodic endpoint refreshes)
+- **Auth and profile**: `/auth/register`, `/auth/login`, `/auth/logout`, `/me`, `/me/avatar`
+- **Library (legacy fallback)**: `/albums`, `/albums/{id}`, `/songs`
+- **Library sync (v2)**: `/v2/bootstrap`, `/v2/changes` (cursor-paged bootstrap plus token-based delta sync)
+- **Library curation**: `/v2/curation` (`GET` / `PUT`)
+- **Lyrics**: `/lyrics/{songId}`
+- **Playback and downloads**: `/stream-ticket`, `/stream-warmup`, `/stream/{songId}`, `/download-ticket`, `/download/{songId}`
+- **Download jobs (v2)**: `/v2/download-jobs`, `/v2/download-jobs/{id}`, `/v2/download-jobs/{id}/items`, `/v2/download-jobs/{id}/cancel`
+- **Playlists and pins**: `/pins`, `/pins/{type}/{targetId}`, `/pins/import`, `/playlists/edits`, `/playlists/{id}/edit`, `/playlists/{id}/image`
 - **Artist images**: `/v2/artists/images`, `/artists/{name}/image`
-- **Listening stats**: `/v2/listening/events`, `/v2/listening/summary`,
-  `/v2/listening/day`, `/v2/listening/period`, `/v2/listening/artists`,
-  `/v2/listening/albums`, `/v2/listening/reset`
-- **Download jobs**: `/v2/download-jobs`, `/v2/download-jobs/{id}`,
-  `/v2/download-jobs/{id}/items`, `/v2/download-jobs/{id}/cancel`
-- **Misc**: `/license` (relays a TV licence file to the server),
-  `/music-discovery/config` (household Last.fm key)
+- **Listening stats and Wrapped**: `/v2/listening/events`, `/v2/listening/summary`, `/v2/listening/day`, `/v2/listening/period`, `/v2/listening/artists`, `/v2/listening/reset`, `/v2/listening/wrapped/years`, `/v2/listening/wrapped`
+- **Discovery and misc**: `/music-discovery/config`, `/music-discovery/wishlist`, `/license`
 
-Authenticated requests carry `Authorization: Bearer <sessionToken>`
-(`AuthManager.authHeaders` in
-`lib/services/api/connection/auth_manager.dart`); the token is persisted in
-`flutter_secure_storage`, not `SharedPreferences`.
+Authenticated requests send `Authorization: Bearer <sessionToken>` (`AuthManager.authHeaders` in `lib/services/api/connection/auth_manager.dart`). Session tokens are stored in `flutter_secure_storage`.
 
-## Real-time updates
+## Real-time updates and library sync
 
-`WebSocketService` (`lib/services/api/websocket_service.dart`) connects to
-`<wsUrl>/api/ws` (`wsUrl` derived from `baseUrl` via
-`websocketOriginFor()` in `ariami_core`) and pushes library changes,
-playlist edits, pin changes, artist-image changes, and v2 sync-token
-advances (`WsMessageType` in `lib/models/websocket_models.dart`). The v2
-sync engine also polls `/v2/changes` every 30 seconds
-(`lib/services/sync/library_sync_engine.dart`), so a missed notification
-self-heals. The socket pings every 30 seconds and reconnects 5 seconds
-after any unexpected drop. A close code of `4001` or `4002` is treated
-specially as a server-driven session invalidation (forced sign-out) rather
-than a network error, and skips the reconnect loop in favour of routing
-straight to sign-in.
+Two complementary channels keep the client current:
 
-## Connection module breakdown
+- **`WebSocketService`** (`lib/services/api/websocket_service.dart`) connects to `<wsUrl>/api/ws` (`wsUrl` derived via `websocketOriginFor()` in `ariami_core`). It pushes library changes, playlist edits, pin updates, artist-image changes, and v2 sync-token advances (`lib/models/websocket_models.dart`). It pings every **30 seconds** and reconnects **5 seconds** after unexpected drops. Close codes `4001` and `4002` indicate server-side session invalidation (forced sign-out), skipping reconnect and routing directly to sign-in.
+- **`LibrarySyncEngine`** (`lib/services/sync/library_sync_engine.dart`) runs cursor-paged `/v2/bootstrap` into SQLite and polls `/v2/changes` every **2 minutes** while the app is in the foreground (pausing polling in the background via `setPollingEnabled(false)` to save battery). When library changes land, it also triggers `DownloadManager().syncDownloadedLyrics()` so downloaded tracks pick up new lyrics.
 
-`ConnectionService` (`lib/services/api/connection_service.dart`) is a facade
-over several single-responsibility modules under
-`lib/services/api/connection/`, per its own header comment:
+## Connection management and endpoint resolution
 
-- `ConnectionStateManager`: core state and streams
-- `AuthManager`: session token storage/retrieval and session-expiry events
-- `ServerInfoManager`: server metadata and LAN/Tailscale endpoint resolution
-- `ConnectionLifecycleManager`: connect/disconnect/restore-on-launch logic
-- `HeartbeatManager`: 30s health-check ping, 3-failure tolerance before
-  declaring the connection lost, and the auto-reconnect loop while offline
-- `WebSocketHandler`: wraps `WebSocketService` for the connection layer
-- `DeviceInfoManager`: persistent device ID/name sent on every `/connect`
-- `ConnectionPersistenceManager`: `SharedPreferences` (server info) +
-  `flutter_secure_storage` (session token)
-- `EndpointSwitchHandler`: reacts to `EndpointResolver` telling it the
-  active LAN/Tailscale address should change, verifying reachability before
-  committing to the switch and rolling back on failure
+`ConnectionService` (`lib/services/api/connection_service.dart`) coordinates connection lifecycle, heartbeat, reconnect backoff, endpoint switching, and native device identity, delegating focused state to four helper modules under `lib/services/api/connection/`:
 
-`EndpointResolver` (`lib/services/api/endpoint_resolver.dart`) is what
-actually decides LAN vs. Tailscale: it re-probes the configured LAN address
-with a 500ms TCP connect every 15 seconds (and on every network-type
-change), preferring it whenever reachable and falling back to the
-Tailscale/primary address otherwise. A server configured with an explicit
-HTTPS `publicOrigin` is exempted from this switching entirely: that trust
-boundary is fixed once established
-(`ServerInfoManager.resolvePreferredServerInfo`).
+- `AuthManager`: session token persistence and session-expiry notifications
+- `ConnectionPersistenceManager`: `SharedPreferences` (server info, device ID) and `flutter_secure_storage` (session token)
+- `ConnectionStateManager`: connection status streams and restore-failure tracking
+- `ServerInfoManager`: server metadata hydration and LAN/Tailscale/publicOrigin resolution
 
-## Local persistence
+Key runtime behaviours:
 
-- **`sqflite`**: the local library-sync store (`lib/database/`), download
-  queue state, cache index, and listening stats.
-- **`SharedPreferences`**: most non-secret preferences (quality settings,
-  offline-mode flag, cache limit, and so on) via a small synchronous wrapper
-  (`lib/utils/shared_preferences_cache.dart`) that's pre-loaded at startup
-  to avoid first-frame flicker.
-- **`flutter_secure_storage`**: session token and other auth secrets only.
+- **Real device names**: `ConnectionService.getCurrentDeviceName()` invokes the native `ariami/device_info` `MethodChannel` (`MainActivity.kt` on Android reads `Settings.Global.DEVICE_NAME` then `Build.MODEL`; `AppDelegate.swift` on iOS reads `UIDevice.current.name`) and normalises it via `ariami_core`.
+- **Parallel reconnect probing**: `_findReachableAriamiEndpoint()` probes LAN, primary, and Tailscale candidates in parallel (4s timeout per probe) with a 200ms grace period so a slightly slower LAN response still wins over Tailscale.
+- **Heartbeat and backoff**: pings every **30 seconds** while connected (tolerating 3 consecutive failures before declaring auto-offline). While offline, reconnect retries back off progressively: **5s, 5s, 10s, 15s, 30s**, resetting immediately on foreground resume or network-change events.
+- **Endpoint switching**: `EndpointResolver` (`lib/services/api/endpoint_resolver.dart`) probes the configured LAN address with an **800ms** TCP connect every **60 seconds** while foregrounded and on network-type changes, preferring LAN whenever reachable and pausing polling in the background. An explicit HTTPS `publicOrigin` is exempted from switching so the TLS trust boundary stays intact (`ServerInfoManager.resolvePreferredServerInfo`).
+
+## Ariami Connect controller
+
+`AriamiConnectController` (`lib/services/ariami_connect_controller.dart`) wraps `AriamiConnectClient` from `ariami_core` as `clientType: 'mobile'`:
+
+- Bridges local playback snapshots, transfer handoffs, remote playback mirroring, and remote volume commands with `PlaybackManager`.
+- Advertises `AriamiConnectFeature.preserveCastHandoff` and forwards server notifications (such as `listeningStatsUpdated` and `artistImagesChanged`).
+- Runs a foreground stale-socket watchdog every **15 seconds** (probing if remote playing state goes stale for **30 seconds** or the socket drops) and pauses the timer while backgrounded.
+- On clean exit or disconnect, relinquishes active playback via `relinquishPlayback()` for clean failover.
 
 ## Playback pipeline
 
-`PlaybackManager` (`lib/services/playback_manager.dart`, split into
-`lib/services/playback_manager_streaming_impl.dart`,
-`lib/services/playback_manager_queue_impl.dart`,
-`lib/services/playback_manager_casting_impl.dart`,
-`lib/services/playback_manager_connect_impl.dart`,
-`lib/services/playback_manager_lifecycle_impl.dart`, and
-`lib/services/playback_manager_persistence_impl.dart`) decides *where* audio
-for the current song comes from: server stream, downloaded file, cache, or (for
-remote playback) Chromecast/Ariami Connect. It resolves the URL and hands it
-to `AudioPlayerService`, which wraps `AriamiAudioHandler`
-(`lib/services/audio/audio_handler.dart`), and that handler wraps
-`just_audio` + `audio_service` for actual playback, media-session
-integration, and lock-screen controls. See
-`docs/TROUBLESHOOTING.md` → "Playback stalls or won't start" for the
-concrete stream-vs-fallback decision logic and timeout.
+`PlaybackManager` (`lib/services/playback_manager.dart`) is split across four `part` files:
+
+- `playback_manager_streaming_impl.dart`: source selection (stream, local download, cache), 8-second stream-start stall fallback, next-track warmup, and background caching
+- `playback_manager_queue_impl.dart`: queue mutations, shuffle/repeat, Play Next stacking, and undoable queue replacement
+- `playback_manager_casting_impl.dart`: Google Cast sync, media notification mode, and `CastPlaybackWatchdog` recovery
+- `playback_manager_connect_impl.dart`: Connect snapshot building, applying remote snapshots, and handling remote commands
+
+Audio URLs and local files flow into `AudioPlayerService` (`lib/services/audio/audio_player_service.dart`), which drives `AriamiAudioHandler` (`lib/services/audio/audio_handler.dart`) built on `just_audio` + `audio_service`. Concurrent media requests are coordinated by `MediaRequestScheduler` (`lib/services/media/media_request_scheduler.dart`).
+
+## Local persistence
+
+- **SQLite (`sqflite`)** under `lib/database/`:
+  - `library_sync_database*.dart`: v2 synced albums, songs, playlists, and sync cursors
+  - `download_database.dart`: download queue tasks and download preferences
+  - `cache_database.dart`: LRU stream-cache index and size cap
+  - `stats_database.dart`: local listening stats and play history
+- **`SharedPreferences`**: non-secret preferences (quality, offline mode, theme, search mode, Wrapped seen flags) accessed via a startup-preloaded cache (`lib/utils/shared_preferences_cache.dart`).
+- **`flutter_secure_storage`**: session tokens and auth secrets.

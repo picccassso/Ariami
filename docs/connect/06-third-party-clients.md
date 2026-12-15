@@ -41,9 +41,9 @@ ws://<host>:8080/api/ws
                            "sessionToken":"<token>","clientType":"desktop"}}
 ```
 
-`clientType` must still be one of `desktop` / `mobile` / `tv` even for a pure
-controller, because the hub only registers those three. `canPlay: false` is what
-keeps you out of the device picker.
+`clientType` must still be one of `desktop` / `mobile` / `tv` / `web` even for a
+pure controller, because the hub only registers those four. `canPlay: false` is
+what keeps you out of the device picker.
 
 ### 3. Ping every 20 seconds
 
@@ -162,22 +162,22 @@ Connect gives you song ids, not URLs. For each track:
 
 ```
 POST /api/stream-ticket
-{"songId":"<id>","quality":"high"}
-→ {"streamToken":"<64 hex>","expiresAt":"..."}
+{"songId":"<id>","quality":"high","format":"m4a"}
+→ {"streamToken":"<64 hex>","expiresAt":"...","sourceBitrateKbps":...,"sourceFormat":"..."}
 
-GET /api/stream/<songId>?streamToken=<token>[&quality=medium|low]
+GET /api/stream/<songId>?streamToken=<token>[&quality=medium|low][&format=aac|m4a]
 ```
 
 - The ticket TTL is `max(duration + 10min, 20min)` capped at 2 hours, so a
   normal track gets **20 minutes**, not 2 hours. (The flat 2 h is the *download*
   ticket.)
-- A ticket is bound to one `songId` at one quality and to the issuing session,
-  which revokes it at logout. Connect payloads never carry tickets, so every
-  device mints its own.
+- A ticket is bound to one `songId`, one `quality`, one optional `format`
+  (`aac` or `m4a`), and the issuing session, which revokes it at logout. Connect
+  payloads never carry tickets, so every device mints its own.
 - `410 SONG_NOT_FOUND` means the library no longer has it. Skip the track, don't
   stall.
 - Range requests are supported for seeking. `high` returns the original file;
-  `medium` / `low` return transcoded AAC at 128 / 64 kbps.
+  `medium` / `low` return transcoded audio at 128 / 64 kbps (`aac` or `m4a`).
 - The `quality` query parameter must match the quality the ticket was issued for
   (omit it for `high`), or the stream is refused.
 - Artwork: `GET /api/artwork/<albumId>?size=thumbnail|full`. Accepts a bearer
@@ -199,8 +199,10 @@ Bootstrap returns albums, songs and playlists (playlists carry `songIds`), plus
 a `syncToken` for incremental sync. `GET /api/albums` and `GET /api/songs` are
 empty v1 stubs, so don't use them. `GET /api/albums/<albumId>` is real.
 
-The v2 API is gated behind a server setting that defaults to **off**. Handle its
-absence.
+The v2 API is enabled by default in CLI and desktop server hosts
+(`ARIAMI_ENABLE_V2_API=true`), though operators can disable it (and the
+low-level `AriamiFeatureFlags` constructor defaults to `false`). Handle its
+absence cleanly.
 
 > **v2 bootstrap trap:** resume from the **minimum** `syncToken` across all
 > bootstrap pages, not the last page's. Using the last page's silently strands
@@ -242,7 +244,7 @@ Work through it: it is a test plan written for you.
 ## Checklist before you ship
 
 - [ ] `connect_hello` before `identify`, every reconnect
-- [ ] `clientType` is `desktop`, `mobile` or `tv`
+- [ ] `clientType` is `desktop`, `mobile`, `tv` or `web`
 - [ ] `deviceId` is stable across launches
 - [ ] Ping every 20 s; watchdog replaces the socket after 60 s of silence
 - [ ] Backoff `1,2,4,8,16,30`; reset only after 60 s of *received traffic*

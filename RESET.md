@@ -13,8 +13,9 @@ Two scopes are offered everywhere:
   details and the transcode-slots override. It keeps the catalogue database and
   accounts, so the library does not need rescanning.
 - **Factory reset** removes the catalogue database (the scanned library),
-  accounts, sessions, setup state and the artwork and transcoded caches, and
-  disables start-on-boot.
+  per-user library curation (`user_library_curation.db`), accounts, sessions,
+  setup state and the artwork and transcoded caches, and disables
+  start-on-boot.
 
 Your original music files stay untouched in both scopes.
 
@@ -111,11 +112,11 @@ The server keeps its data outside your music folder, so deleting the data
 folder never touches your music.
 
 Well-known files inside it include `users.json`, `sessions.json`,
-`catalog.db`, `metadata_cache.json`, `music_discovery.json`,
-`listening_stats.db`, `pinned_items.db`, `hidden_items.db`,
-`playlist_edits.db`, `playlist_images.db`, `artist_images.db`,
-`device_names.json`, `client_license.txt`, `artwork_cache/` and
-`transcoded_cache/`.
+`catalog.db`, `user_library_curation.db`, `metadata_cache.json`,
+`music_discovery.json`, `listening_stats.db`, `pinned_items.db`,
+`hidden_items.db`, `playlist_edits.db`, `playlist_images.db`,
+`artist_images.db`, `device_names.json`, `client_license.txt`,
+`artwork_cache/` and `transcoded_cache/`.
 
 **Note:** deleting `users.json` permanently removes all registered accounts. On
 the next server start Ariami acts like a fresh installation, and the first
@@ -136,8 +137,12 @@ rm -f "$HOME/Library/Application Support/com.example.ariamiDesktop/users.json"
 
 ---
 
-## Mobile clients
+## Mobile and Web clients
 
-Session data is on the device (secure storage). Use in-app logout or clear app
-data. The desktop `defaults` commands above do not touch it. Clearing app data
-also removes the local library copy and any downloaded tracks.
+- **Mobile:** session data is on the device (secure storage). Use in-app logout
+  or clear app data. The desktop `defaults` commands above do not touch it.
+  Clearing app data also removes the local library copy and any downloaded
+  tracks.
+- **Ariami Web (`/play/`):** session state, preferences, and cached
+  library/artwork live in browser storage (`localStorage` and IndexedDB). Sign
+  out in the web player or clear site data for your server's origin.

@@ -1,24 +1,21 @@
 # Ariami CLI Docker
 
-This image packages the Ariami CLI as a headless music server. The container
-runs the HTTP server in the foreground with `--server-mode`, which is the right
-shape for Docker process supervision.
+This image packages Ariami CLI as a headless music server along with the web dashboard, the bundled Ariami Web player (`/play/`), Sonic transcoding, and FFmpeg for artwork thumbnails. The container runs the HTTP server in the foreground with `--server-mode`, matching Docker process supervision.
 
 ## Build
 
-Run this from the repository root. Quote the path if your checkout lives in a
-directory with spaces:
+Run this from the repository root:
 
 ```bash
-cd "/path/to/Ariami Test Desktop"
+cd /path/to/Ariami
 docker build -f ariami_cli/docker/Dockerfile -t ariami-cli .
 ```
 
-## Run on a Linux server (recommended: zero config)
+Prebuilt multi-platform images (`linux/amd64` and `linux/arm64`) are also published to `ghcr.io/picccassso/ariami-cli`.
 
-On Linux (Raspberry Pi, NAS, homelab), use host networking. Ariami then
-detects the machine's real LAN and Tailscale addresses automatically —
-setup URLs and the mobile QR code work with no environment variables:
+## Run on a Linux Server (Recommended: Zero Config)
+
+On Linux (Raspberry Pi, NAS, homelab), use host networking. Ariami detects the machine's real LAN and Tailscale addresses automatically, so setup URLs and the mobile QR code work with no extra environment variables:
 
 ```bash
 docker run -d \
@@ -29,13 +26,9 @@ docker run -d \
   ariami-cli
 ```
 
-With `--network host` the server listens on port 8080 directly; no `-p`
-mapping is needed or used. Host networking also lets the server answer
-LAN auto-discovery (UDP beacon on 45420 + mDNS), so clients like the TV
-app find it instantly without scanning.
+With `--network host`, the server listens on port `8080` directly (no `-p` mapping is needed). Host networking also lets the server answer LAN auto-discovery (UDP beacon on `45420` + mDNS on `5353`), so client apps on the LAN find it immediately.
 
-To use another host-network port, set `ARIAMI_PORT`. Discovery announces the
-configured port, and the container healthcheck follows it automatically:
+To use another host-network port, set `ARIAMI_PORT`. Discovery announces the configured port, and the container healthcheck follows it automatically:
 
 ```bash
 docker run -d \
@@ -48,16 +41,11 @@ docker run -d \
   ariami-cli
 ```
 
-The advertised hostname is optional. Omit it to let Ariami advertise the
-detected LAN/Tailscale addresses while still using port 2000. Keep it when a
-stable DNS name should be primary in QR codes and setup URLs; non-overridden
-LAN/Tailscale endpoints continue to refresh normally.
+`ARIAMI_ADVERTISED_HOST` is optional. Omit it to let Ariami advertise the detected LAN/Tailscale addresses on port `2000`, or set it when you want a stable DNS name as the primary address in QR codes and setup URLs (non-overridden LAN/Tailscale endpoints continue to refresh normally).
 
-## Run on Docker Desktop (Mac/Windows)
+## Run on Docker Desktop (macOS / Windows)
 
-Docker Desktop containers cannot see the machine's real network (host
-networking only exposes the internal VM), so map the port and tell Ariami
-which addresses to advertise:
+Docker Desktop containers run inside a Linux VM and only see the VM's internal network, so publish the port and tell Ariami which host addresses to advertise:
 
 ```bash
 docker run -d \
@@ -70,31 +58,15 @@ docker run -d \
   ariami-cli
 ```
 
-Set `ARIAMI_ADVERTISED_LAN_HOST` to the host machine's LAN IP for same-network
-devices. Set `ARIAMI_ADVERTISED_TAILSCALE_HOST` to the host machine's Tailscale
-IP for remote devices that have Tailscale enabled. The setup URLs, server info,
-and mobile QR code will advertise both reachable hosts instead of the
-container's internal Docker address, and the mobile app automatically picks a
-reachable one.
+Set `ARIAMI_ADVERTISED_LAN_HOST` to the host machine's LAN IP for same-network devices. Set `ARIAMI_ADVERTISED_TAILSCALE_HOST` to the host machine's Tailscale IP for remote devices on the same tailnet. Setup URLs, `/api/server-info`, and the mobile QR code advertise both reachable hosts, and client apps automatically pick one they can reach.
 
-`ARIAMI_ADVERTISED_HOST` remains available as a primary/LAN shorthand for
-older setups. Prefer the explicit LAN and Tailscale variables when you want
-to control both connection paths independently.
+`ARIAMI_ADVERTISED_HOST` remains available as a primary/LAN shorthand for older setups. Prefer the explicit LAN and Tailscale variables when you want to control both paths independently.
 
-Note on auto-discovery: broadcast and multicast traffic does not cross
-Docker's bridge network, so with port mapping the server cannot answer
-UDP/mDNS discovery probes. Clients still find it automatically — the TV
-app falls back to scanning ports 8080–8099 on its own subnet — as long as
-the mapped port stays within that range. On Linux, prefer host networking
-for instant discovery. Ariami prints a best-effort startup hint when it
-recognizes a typical Docker bridge address.
+Note on auto-discovery: broadcast and multicast traffic cannot cross Docker's bridge network, so port-mapped containers cannot answer UDP/mDNS discovery probes. Clients on the same subnet can still discover the server via subnet port scanning as long as the mapped port stays within `8080` to `8099`. On Linux, prefer host networking for instant discovery. Ariami prints a best-effort startup hint when it sees a typical Docker bridge address (`172.16.0.0/12`).
 
-## Publishing on a different host port
+## Publishing on a Different Host Port
 
-Ariami advertises the port it binds *inside* the container. If you publish it
-on a different host port — `-p 2000:8080` — setup URLs and the mobile QR code
-would still say `8080`, which is not where clients can reach it. Set
-`ARIAMI_ADVERTISED_PORT` to the host-side port:
+Ariami advertises the port it binds inside the container. If you publish it on a different host port (for example `-p 2000:8080`), set `ARIAMI_ADVERTISED_PORT` to the host-side port so setup URLs and QR codes match what clients reach:
 
 ```bash
 docker run -d \
@@ -107,83 +79,60 @@ docker run -d \
   ariami-cli
 ```
 
-Only the advertised port changes; the container still binds 8080, so the
-healthcheck and the right-hand side of any `-p` mapping keep referring to
-8080. Values that are not a port number between 1 and 65535 are ignored with
-a warning at startup, and Ariami falls back to advertising the bound port.
+Only the advertised port changes; the container still binds `8080`, so the healthcheck and the right-hand side of `-p` keep using `8080`. Values outside `1` to `65535` are ignored with a startup warning, falling back to the bound port.
 
-Alternatively, make the container bind the custom port too:
+Alternatively, bind the custom port inside the container too:
 
 ```bash
 -e ARIAMI_PORT=2000 -p 2000:2000
 ```
 
-In bridge mode, the right-hand/container side of the mapping must match
-`ARIAMI_PORT`. A mismatched mapping such as `-e ARIAMI_PORT=2000 -p 8080:8080`
-can report healthy because the internal healthcheck follows port 2000, while
-the published port forwards to an unused container port.
+In bridge mode, the right-hand (container) port in `-p` must match `ARIAMI_PORT`. A mismatched mapping such as `-e ARIAMI_PORT=2000 -p 8080:8080` reports healthy (because the internal healthcheck queries port `2000`) while the published port forwards to an unused container port.
 
-Note that the TV app's discovery fallback only scans ports 8080–8099, so a
-host port outside that range means TV clients need the server entered
-manually. Keeping the published port inside 8080–8099 avoids that.
+Keep the published port inside `8080` to `8099` if you want subnet port-scan discovery fallback to find the server automatically; outside that range, clients need the server address entered manually.
 
-## First-run setup
+## First-Run Setup & Web Player
 
-Open `http://<host>:<port>` and complete the first-run wizard (`8080` unless
-`ARIAMI_PORT` or a host-side port mapping changes it). Choose `/music` as the
-music folder.
+Open `http://<host>:<port>` and complete the first-run wizard (`8080` unless `ARIAMI_PORT` or a host-side mapping changes it). Choose `/music` as the music folder, wait for the initial scan, and create the owner account using the one-time setup code shown in `docker logs ariami`.
 
-When the wizard reaches the final setup transition, Ariami completes setup in
-place. The server keeps running in the foreground under Docker supervision
-instead of daemonizing inside the container.
+When the wizard reaches its final transition step, Ariami completes setup in place and stays running in the foreground under Docker supervision.
 
-## Data
+Once setup is done, the bundled Ariami Web player is available at `http://<host>:<port>/play/` and from the **Open Web Player** button in the dashboard header.
 
-Ariami stores its container state in `/data` through `ARIAMI_DATA_DIR`. Keep
-that volume when upgrading or recreating the container. Music files are read
-from `/music`; the example above mounts them read-only.
+## Data & Music Mounts
 
-## Security notes
+Ariami stores its state in `/data` via `ARIAMI_DATA_DIR=/data` (baked into the image). Keep that volume when upgrading or recreating the container.
 
-The container runs as the unprivileged `ariami` user (uid 10001), not root.
-Only `/data` is writable; the application files and `/music` are read-only
-for it. Two consequences for mounts:
+Music files are read from `/music`. Mounting `/music:ro` (read-only) is recommended if you manage your library outside Ariami. If you want to use the dashboard's **Upload music** feature to upload files from a browser into your library, mount `/music` read-write and ensure it is writable by uid `10001`.
 
-- A named `/data` volume (as in the examples) inherits the right ownership
-  automatically. If you bind-mount a host directory to `/data` instead, make
-  it writable by uid 10001, e.g. `chown -R 10001 /path/to/data`.
-- The music bind mount must be readable by uid 10001 (world-readable files
-  are fine, which is the common case). Keep it read-only (`:ro`) as shown.
+## Security Notes
 
-Keep Ariami on your LAN or VPN, and do not port-forward it to the public
-internet.
+The container runs as the unprivileged `ariami` user (uid `10001`). Only `/data` is writable by default; `/opt/ariami` and a `:ro` `/music` mount stay read-only.
 
-For a deliberately public review/demo server, put a maintained HTTPS reverse
-proxy in front of the container and publish port 8080 on loopback only (for
-example, `127.0.0.1:8080:8080`). Configure both:
+- A named `/data` volume (as in the examples above) receives the right ownership automatically. If you bind-mount a host directory to `/data`, make it writable by uid `10001`: `chown -R 10001 /path/to/data`.
+- The `/music` bind mount must be readable by uid `10001` (world-readable files work out of the box). Keep it `:ro` unless you want browser uploads.
+
+Keep Ariami on your LAN or VPN, and avoid port-forwarding it to the public internet.
+
+For a deliberately public deployment, put a maintained HTTPS reverse proxy in front of the container and publish port `8080` on loopback only (for example `127.0.0.1:8080:8080`). Set both:
 
 ```bash
 -e ARIAMI_PUBLIC_ORIGIN=https://review.ariami.xyz \
 -e ARIAMI_TRUST_PROXY_HEADERS=1
 ```
 
-The public origin must be HTTPS and contain no path, query, fragment, or
-credentials. Do not expose the container's HTTP port through the cloud
-firewall; only the reverse proxy's HTTPS port should be internet-reachable. The
-proxy must overwrite, not merely append to, any client-supplied
-`X-Forwarded-For` header before proxying to Ariami.
+`ARIAMI_PUBLIC_ORIGIN` must be HTTPS with no path, query, fragment, or credentials. Keep the container's HTTP port blocked at the firewall so only the reverse proxy's HTTPS port is internet-reachable, and configure the proxy to overwrite (not append to) any client-supplied `X-Forwarded-For` header.
 
 ## Commands
 
-Because the image entrypoint is the Ariami binary, one-off commands can be run
-by passing the subcommand after the image name:
+Because the image entrypoint is `/opt/ariami/bin/ariami_cli`, one-off commands run by passing arguments after the image name:
 
 ```bash
 docker run --rm -v ariami-data:/data ariami-cli --version
 docker run --rm -v ariami-data:/data ariami-cli status
 ```
 
-For a running container:
+For an already-running container:
 
 ```bash
 docker exec ariami /opt/ariami/bin/ariami_cli status
@@ -192,30 +141,26 @@ docker exec ariami /opt/ariami/bin/ariami_cli stop
 docker stop ariami
 ```
 
-Use `docker stop` for normal container shutdown. The `ariami_cli stop` command
-is available too, but it is mainly intended for daemonized non-container
-installs.
+Use `docker stop` for normal container shutdown. `ariami_cli stop` is also available, though it is primarily meant for daemonized non-container installs.
 
 ## Healthcheck
 
-The image includes a Docker healthcheck that calls the bound `ARIAMI_PORT`,
-defaulting to:
+The image includes a Docker healthcheck targeting the bound `ARIAMI_PORT`, defaulting to:
 
-```bash
+```text
 http://127.0.0.1:8080/api/ping
 ```
 
-Inspect it with:
+Inspect container health with:
 
 ```bash
 docker ps
 docker inspect --format '{{.State.Health.Status}}' ariami
 ```
 
-## Update without losing data
+## Update Without Losing Data
 
-Keep `/data` mounted at the same named volume or host directory, update the
-image tag in Compose, then recreate only Ariami:
+Keep `/data` mounted at the same named volume or host directory, update the image tag in Compose, then recreate only Ariami:
 
 ```bash
 docker compose pull ariami
@@ -223,18 +168,14 @@ docker compose up -d --no-deps ariami
 docker compose logs --tail=100 ariami
 ```
 
-Compose preserves the mounted data while replacing the container. Back up
-`/data` before an upgrade, use immutable image tags, and never run
-`docker compose down -v` unless you deliberately want to delete named-volume
-data.
+Compose preserves the mounted data while replacing the container. Back up `/data` before upgrading, pin immutable image tags, and avoid `docker compose down -v` unless you intend to delete named-volume data.
 
 ## Compose
 
-From `ariami_cli/docker`, edit the `./music:/music:ro` bind mount in
-`docker-compose.yml` so it points at your real music folder, then run:
+From `ariami_cli/docker`, edit the `./music:/music:ro` bind mount in [docker-compose.yml](docker-compose.yml) to point at your music folder, then run:
 
 ```bash
-cd "ariami_cli/docker"
+cd ariami_cli/docker
 docker compose up -d --build
 docker compose logs -f
 ```

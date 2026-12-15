@@ -1,59 +1,55 @@
 # Ariami Mobile
 
-Mobile client for Ariami. Streams music from Ariami Desktop, CLI, or Docker servers.
+Mobile client for Ariami (iOS and Android). Streams and downloads music from an Ariami Desktop, CLI, or Docker server over your local network, Tailscale, or an HTTPS public origin.
 
 ## Features
 
-- Stream and download music for offline playback, with a manual offline mode and automatic auto-offline on connection loss
-- Background playback with lock screen controls, and gapless playback between tracks
-- Queue management, shuffle, repeat, and play next
-- 5-band equalizer with nine built-in presets and your own saved curves (native on both Android and iOS)
-- Google Cast (Chromecast) and **Ariami Connect** (playback transfer/mirroring between your own signed-in clients)
-- Playlist creation and management, including server-synced playlists with non-destructive edits
-- Search across albums, songs, and playlists
-- Artist pages with custom artist photos that sync to your account
-- Pin favourite albums and playlists, and keep a Liked Songs playlist
-- QR code scanning for easy server connection, with manual address entry and invite codes as a fallback
-- User authentication (login/register) when the server has auth enabled
-- Automatic quality switching based on network type (WiFi vs mobile data)
-- Option to prefer local/cached files when connected to the server
-- Listening stats for songs, albums, and artists, synced to your account
-- Theming: system/light/dark, preset or custom accent colours, and cover-art-derived colours
-- Backup and restore of playlists and stats to a JSON file
-- Ariami TV licence activation (Android only)
+- Stream and download music for offline playback, with HTTP range resume, manual offline mode, and automatic auto-offline on connection loss
+- Background playback with lock-screen controls, gapless transitions, and a 5-band native graphic equalizer on both Android and iOS
+- Synced and plain lyrics with in-player display, offline lyrics caching, lyrics search, and Instrumental (`INST`) badges
+- Queue management, shuffle, repeat, swipe-to-queue, and stackable Play Next
+- Google Cast (Chromecast) and **Ariami Connect** for cross-device playback transfer, mirroring, remote volume control, and automatic disconnect failover using real device names
+- Adaptive tablet layout with a floating slide-over Now Playing pane and a landscape Turntable Deck with full-height lyrics and queue drawers
+- Per-user library curation (**Curate My Library**) to choose specific artists, albums, playlists, and songs from a shared server catalog
+- Playlist creation and management, server-synced playlists with non-destructive edits, and synced custom playlist cover art
+- Search across albums, songs, playlists, and lyrics, with optional Spotify Mode (instant search focus) and configurable recent-search history
+- Artist pages with synced custom artist photos, genre filters, pinned items, and a Liked Songs playlist
+- Listening statistics with period breakdowns and shareable image cards, plus **Ariami Wrapped** (interactive year-in-review story, Dossier, mini-games, poster share cards, and an auto-saved playlist)
+- Optional Last.fm music discovery with wishlist feeds (Lidarr and plain text) and webhook support
+- QR code pairing with manual address entry and invite codes, plus multi-user login and session management
+- Network-aware streaming quality (Wi-Fi vs. mobile data), separate download quality presets, and an option to prefer local/cached files when online
+- Neutral dark/light/system themes, custom accent colours, cover-art-derived colours, and JSON backup/restore for playlists and stats
 
 ## Building
 
-Build from inside a full checkout of the monorepo: this package depends on
-`ariami_core` by relative path and will not resolve on its own.
+Build from inside a full checkout of the Ariami monorepo: this package depends on `ariami_core` by relative path (`../ariami_core`) and requires the rest of the workspace to resolve.
 
 ```bash
 cd ariami_mobile
 flutter pub get
-flutter run                 # Development
-flutter build apk           # Android
-flutter build appbundle     # Android (Play Store)
-flutter build ios           # iOS
+flutter run                     # Development (debug build)
+flutter build apk --debug       # Android debug APK
+flutter build ios               # iOS (requires Xcode signing setup)
 ```
 
-`flutter pub get` also picks up the two vendored forks in `third_party/`: a
-`just_audio` fork that adds the iOS/macOS equalizer, and a
-`flutter_chrome_cast` fork that accepts receiver audio tracks without a
-`trackContentType`. See [docs/BUILDING.md](docs/BUILDING.md) for
-prerequisites and signing notes.
+Android release builds (`flutter build apk --release`, `flutter build appbundle --release`) require release signing environment variables configured in Gradle so unsigned or debug-signed release binaries are never produced by accident. `flutter pub get` also pulls in the two vendored forks under `third_party/` (`just_audio` for the native iOS/macOS equalizer and `flutter_chrome_cast` for receiver compatibility). See [docs/BUILDING.md](docs/BUILDING.md) for prerequisites, signing setup, and build options.
 
 ## Usage
 
 1. Launch the app and tap through the welcome and network-check screens
 2. Scan the QR code from your Ariami server, or enter its address manually
-3. If auth is required, create an account or log in
-4. Grant notification and storage permissions when prompted (both skippable)
-5. Browse and stream your music library
+3. If auth is required, create an account or sign in
+4. Grant notification and storage permissions when prompted (both can be skipped)
+5. Choose whether to include the full server catalog or curate your personal library
+6. Browse, stream, and download your music library
 
 ## Documentation
 
-Deeper docs live in [`docs/`](docs/README.md): an
-[overview](docs/OVERVIEW.md), a [feature walkthrough](docs/FEATURES.md), a
-[first-run setup guide](docs/SETUP.md), [architecture
-notes](docs/ARCHITECTURE.md), [build instructions](docs/BUILDING.md), and a
-detailed [troubleshooting guide](docs/TROUBLESHOOTING.md).
+Deeper docs live in [`docs/`](docs/README.md):
+
+- [Overview](docs/OVERVIEW.md): what Ariami Mobile is and how it connects to your server
+- [Setup](docs/SETUP.md): step-by-step first-run walkthrough
+- [Features](docs/FEATURES.md): feature tour grounded in `lib/`
+- [Architecture](docs/ARCHITECTURE.md): HTTP API, WebSocket/sync engine, Connect, playback pipeline, and local storage
+- [Building](docs/BUILDING.md): prerequisites, vendored forks, and Android/iOS signing
+- [Troubleshooting](docs/TROUBLESHOOTING.md): symptom-by-symptom diagnostics and app reset steps

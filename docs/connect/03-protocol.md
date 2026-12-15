@@ -364,8 +364,9 @@ Control characters become spaces, whitespace runs collapse, trimmed, capped at
 40 characters. If nothing visible remains you get `INVALID_NAME`.
 
 There is **no success ack**. Every peer sharing that `(userId, deviceId)` is
-renamed and a `connect_devices` broadcast follows; that broadcast is your
-confirmation.
+renamed, the server persists the custom name in `device_names.json` (and updates
+presence/session records), and a `connect_devices` broadcast follows; that
+broadcast is your confirmation.
 
 ---
 

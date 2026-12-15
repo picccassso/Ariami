@@ -40,8 +40,9 @@ id means a reconnect cleanly displaces your own ghost socket. A randomised id
 per launch means ghost devices pile up in everyone's device picker.
 
 `deviceName` is your suggested display name, capped at 40 visible characters.
-A rename stored server-side wins over it, so read your own name back out of the
-hub's device list rather than assuming the server kept your suggestion.
+A rename stored server-side wins over it (persisted in `device_names.json`
+across reconnects and restarts), so read your own name back out of the hub's
+device list rather than assuming the server kept your suggestion.
 
 ## 3. Open the socket
 
@@ -107,9 +108,9 @@ intersection in the welcome. Peers that negotiate it may exchange
 `castDeviceName` in snapshots, which lets a Cast session move between devices
 without restarting.
 
-**`clientType` must be `desktop`, `mobile`, or `tv`.** Anything else (including
-absent) registers you for presence but never joins the Connect hub: you will
-sit there waiting for a `connect_welcome` that never arrives.
+**`clientType` must be `desktop`, `mobile`, `tv`, or `web`.** Anything else
+(including absent) registers you for presence but never joins the Connect hub:
+you will sit there waiting for a `connect_welcome` that never arrives.
 
 If the server has no registered users yet (first-run bootstrap), the token is
 not required and peers register under a legacy user scope.

@@ -1,12 +1,14 @@
 # Ariami Privacy Policy
 
-**Effective date:** 28 September 2026
+**Effective date:** 15 December 2026
 
 This Privacy Policy applies to **Ariami Mobile** on Android and iOS and
 **Ariami TV** on Android TV and Fire TV (together, the **Apps**), published by
 Ariami. It applies regardless of whether an App is obtained through Google
 Play, the Apple App Store, the Amazon Appstore, or another official Ariami
-distribution channel.
+distribution channel. (If you also use **Ariami Web** in your browser, it is
+served directly by your own Ariami server and follows the same self-hosted
+model.)
 
 ## Our privacy commitment
 
@@ -34,10 +36,13 @@ below: licence activation, music discovery, and casting.
 ### Account and authentication information
 
 When you register or sign in, the App sends your username, password, an
-app-generated device identifier, and a generic device label to your chosen
-Ariami server. The server stores a securely hashed version of the password and
-uses session tokens to keep you signed in. Session tokens are stored using
-secure device storage where the platform supports it.
+app-generated device identifier, and a device name (your device's model or
+display name, falling back to a generic label such as `Android Device`,
+`iOS Device`, or `Ariami TV`) to your chosen Ariami server so your server
+dashboard and Ariami Connect can identify your devices. The server stores a
+securely hashed version of the password and uses session tokens to keep you
+signed in. Session tokens are stored using secure device storage where the
+platform supports it.
 
 This information is controlled by the person who operates that Ariami server.
 It is not sent to or stored by the Ariami developer.
@@ -47,10 +52,12 @@ It is not sent to or stored by the Ariami developer.
 Your chosen Ariami server may process and provide the Apps with:
 
 - audio files and streams;
-- song, artist, album, and playlist metadata;
+- song, artist, album, playlist, and lyrics metadata;
 - cover art and profile images;
-- pins, playlist edits, and other library preferences; and
-- listening history, playback state, and connected-device status.
+- per-user library curation, pins, hidden items, playlist edits, and other
+  library preferences; and
+- listening history, Ariami Wrapped summaries computed locally from your own
+  listening history, playback state, and connected-device status.
 
 The Apps may cache some of this information locally to support playback,
 downloads, artwork, preferences, and offline use. It is not sent to the Ariami
@@ -70,9 +77,10 @@ codes are processed for pairing and camera images are not uploaded to the
 Ariami developer.
 
 Ariami Mobile may also access files or media that you explicitly choose for
-features such as importing, exporting, downloading, or selecting artwork. This
-content is processed on your device or exchanged with your chosen Ariami
-server. It is not uploaded to the Ariami developer.
+features such as importing, exporting, downloading, sharing generated stats or
+Wrapped cards, or selecting artwork. This content is processed on your device
+or exchanged with your chosen Ariami server. It is not uploaded to the Ariami
+developer.
 
 ### Optional music discovery
 
@@ -96,7 +104,9 @@ under their own terms and privacy notices:
 - [MusicBrainz](https://musicbrainz.org)
 
 The Last.fm API key is stored on your device, and if the server owner shares
-one it is also stored on your Ariami server.
+one it is also stored on your Ariami server. If you optionally configure a
+discovery wishlist integration (such as a Lidarr instance or custom webhook),
+those requests go only to the endpoint you configure on your server.
 
 ### Local network and casting
 
@@ -113,7 +123,8 @@ licence key in Ariami Mobile or Ariami TV, the following limited information is
 processed solely to verify the purchase and issue a signed licence:
 
 - the licence key;
-- a generic device label, such as `Android Device` or `Ariami TV`;
+- a device label (your device name or a fallback such as `Ariami Mobile` or
+  `Ariami TV`);
 - the licence, product, and activation identifiers associated with the
   purchase;
 - the purchaser email address already associated with the licence provider;

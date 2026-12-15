@@ -1,19 +1,19 @@
 # Building Ariami Desktop from Source
 
-This supplements the "Building" section in the existing
-`ariami_desktop/README.md` with platform-specific prerequisites, verified
-against the project files and the workflows under `.github/`.
+This supplements the "Building" section in [../README.md](../README.md) with
+per-platform prerequisites, verified against the project files and the
+workflows under `.github/workflows/`.
 
 ## Common prerequisites
 
 - **Dart SDK 3.5.0+** (`ariami_desktop/pubspec.yaml`:
   `environment: sdk: ^3.5.0`)
-- **Flutter SDK**, stable. The CI and release workflows pin Flutter 3.44.6
-  (`.github/workflows/ci.yml`, `.github/workflows/release.yml`).
+- **Flutter SDK**, stable channel. The CI and release workflows pin Flutter
+  `3.44.6` (`.github/workflows/ci.yml`, `.github/workflows/release.yml`).
 - The sibling `ariami_core` package checked out at `../ariami_core` relative
-  to `ariami_desktop`. The dependency resolves from that checkout
-  (`ariami_desktop/pubspec.yaml`:
-  `ariami_core: { path: ../ariami_core }`).
+  to `ariami_desktop` (`ariami_core: { path: ../ariami_core }`).
+- Optional: the sibling `ariami_web` package at `../ariami_web` if you also
+  want the embedded server to host the web player at `/play/`.
 
 ```bash
 cd ariami_desktop
@@ -22,152 +22,160 @@ flutter pub get
 
 ## Sonic transcoder (Rust FFI library)
 
-Low/medium-quality server-side transcoding is powered by a bundled Rust
-library ("Sonic") built from the `sonic/` directory at the repository root,
-which is a **git submodule**. Each platform's build scripts compile it with:
+Low-quality and medium-quality server-side transcoding (64 kbps and 128 kbps
+AAC) uses a bundled Rust library ("Sonic") built from the `sonic/` git
+submodule at the repository root. Each platform's build script compiles it
+with:
 
 ```bash
 cargo build --release --features aac-fdk --lib
 ```
 
-so building with transcoding needs a working **Rust + Cargo** toolchain.
-CMake or Xcode runs that Cargo command during the normal Flutter build, so
-you never invoke it by hand.
+Building with transcoding requires a **Rust + Cargo** toolchain. Xcode or
+CMake invokes Cargo automatically during the Flutter build.
 
-If you cloned the repository without submodules, fetch it first:
+If you cloned without submodules, fetch them first from the repository root:
 
 ```bash
 git submodule update --init --recursive
 ```
 
-How each platform handles it:
+Platform behaviour:
 
-- **macOS**: required. An Xcode build phase ("Build Sonic FFI" in
+- **macOS (required):** an Xcode Run Script phase ("Build Sonic FFI" in
   `ariami_desktop/macos/Runner.xcodeproj/project.pbxproj`) runs Cargo and
-  copies `libsonic_transcoder.dylib` into the app's `Frameworks` folder. The
-  build fails if the submodule or Cargo is missing.
-- **Linux**: optional. `ariami_desktop/linux/CMakeLists.txt` builds the
-  library when `${SONIC_DIR}/Cargo.toml` exists and installs
-  `libsonic_transcoder.so` into the bundle; otherwise it prints a warning
-  ("Sonic source not found ... low/medium transcoding will be disabled") and
-  the build continues:
+  copies `libsonic_transcoder.dylib` into `Contents/Frameworks`. The build
+  fails if the `sonic/` submodule or `cargo` is missing.
+- **Linux (optional):** `ariami_desktop/linux/CMakeLists.txt` builds
+  `libsonic_transcoder.so` and installs it into `bundle/lib/` when
+  `../../sonic/Cargo.toml` exists; otherwise it prints a warning and builds
+  with transcoding disabled.
+- **Windows (optional):** `ariami_desktop/windows/CMakeLists.txt` builds
+  `sonic_transcoder.dll` and installs it next to `ariami_desktop.exe` when the
+  submodule is present, and warns otherwise.
 
-  ```cmake
-  # ariami_desktop/linux/CMakeLists.txt
-  if(EXISTS "${SONIC_DIR}/Cargo.toml")
-    add_custom_target(build_sonic_library ALL
-      COMMAND ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${SONIC_TARGET_DIR} cargo build --release --features aac-fdk --lib
-      WORKING_DIRECTORY "${SONIC_DIR}" ...)
-  else()
-    message(WARNING "Sonic source not found at ${SONIC_DIR}; low/medium transcoding will be disabled.")
-  endif()
-  ```
-- **Windows**: optional, same pattern.
-  `ariami_desktop/windows/CMakeLists.txt` builds and installs
-  `sonic_transcoder.dll` next to the executable when the submodule is
-  present, and warns otherwise.
-
-If the library is missing at run time, `TranscodingService.isSonicAvailable()`
-returns false, low/medium transcode requests are refused, and the app logs
-"transcoding will be disabled" (see `docs/TROUBLESHOOTING.md`).
+If the native library is absent at runtime,
+`TranscodingService.isSonicAvailable()` returns `false`, low/medium transcode
+requests are refused, and the app logs `"transcoding will be disabled"`. See
+[TROUBLESHOOTING.md](TROUBLESHOOTING.md#transcoding-is-disabled--low-medium-quality-unavailable).
 
 ## macOS
 
 - **Minimum macOS version:** 12.0 (`MACOSX_DEPLOYMENT_TARGET = 12.0` in
   `ariami_desktop/macos/Runner.xcodeproj/project.pbxproj`).
-- **Bundle identifier:** `com.example.ariamiDesktop`, with the app named
-  `Ariami-Desktop` (`PRODUCT_NAME` and `PRODUCT_BUNDLE_IDENTIFIER` in
-  `ariami_desktop/macos/Runner/Configs/AppInfo.xcconfig`).
+- **App name and bundle ID:** `Ariami-Desktop` / `com.example.ariamiDesktop`
+  (`ariami_desktop/macos/Runner/Configs/AppInfo.xcconfig`).
 - **Sandbox:** disabled (`com.apple.security.app-sandbox` is `false` in both
   `ariami_desktop/macos/Runner/Release.entitlements` and
   `DebugProfile.entitlements`).
-- Xcode and the Flutter macOS desktop toolchain must be installed and
-  accepted (`sudo xcodebuild -license` if you've never opened Xcode).
-- **Rust + Cargo**, because the "Build Sonic FFI" phase runs as part of every
-  app build (see above).
+- **Prerequisites:** Xcode (with licence accepted via
+  `sudo xcodebuild -license`), Flutter macOS desktop toolchain, and **Rust +
+  Cargo** for Sonic.
 
 ```bash
 cd ariami_desktop
-flutter run -d macos      # debug run
-flutter build macos       # release build; produces Ariami-Desktop.app under build/macos/Build/Products/Release
+flutter run -d macos            # debug run
+flutter build macos --release   # produces build/macos/Build/Products/Release/Ariami-Desktop.app
 ```
 
-The app icon is generated via `flutter_launcher_icons`
-(`ariami_desktop/pubspec.yaml`, `flutter_launcher_icons: macos:` section),
-sourced from `assets/Ariami_icon_macos.png`, pre-padded to Apple's icon grid
-per the comment in `pubspec.yaml`.
+The macOS app icon is generated with `flutter_launcher_icons` from
+`assets/Ariami_icon_macos.png` (pre-padded to Apple's 824/1024 icon grid per
+`ariami_desktop/pubspec.yaml`).
 
 ## Windows
 
-- **Windows 10 or later**: `ariami_desktop/windows/runner/runner.exe.manifest`
-  declares the Windows 10/11 supportedOS GUID.
-- Uses the standard Flutter Windows desktop toolchain (CMake plus a Visual
-  Studio C++ toolchain), per
-  `ariami_desktop/windows/CMakeLists.txt`
-  (`cmake_minimum_required(VERSION 3.14)`). Enable the "Desktop development
-  with C++" workload in Visual Studio if `flutter doctor` flags it as missing.
-- **Rust + Cargo** for the Sonic transcoder; without the submodule the build
-  warns and skips it (see above).
-- Binary/product name: `ariami_desktop`
-  (`set(BINARY_NAME "ariami_desktop")` in `windows/CMakeLists.txt`).
-- Version info baked into the executable comes from
-  `ariami_desktop/windows/runner/Runner.rc`, driven by `FLUTTER_VERSION_*`
-  build defines. The literal `"4.2.0"` in that file is the Flutter template
-  fallback, used only when the defines are absent; the real version always
-  comes from `pubspec.yaml`'s `version:` field.
+- **Minimum OS:** Windows 10 or later
+  (`ariami_desktop/windows/runner/runner.exe.manifest`).
+- **Prerequisites:** Visual Studio with the "Desktop development with C++"
+  workload and CMake 3.14+ (`ariami_desktop/windows/CMakeLists.txt`). Install
+  **Rust + Cargo** as well if you want Sonic transcoding enabled.
+- **Binary name:** `ariami_desktop` (`set(BINARY_NAME "ariami_desktop")` in
+  `windows/CMakeLists.txt`).
+- **Version metadata:** `ariami_desktop/windows/runner/Runner.rc` reads
+  `FLUTTER_VERSION_*` build defines supplied from `pubspec.yaml` (the literal
+  `"4.2.0"` fallback in `Runner.rc` is only used if those defines are absent).
 
 ```bash
 cd ariami_desktop
 flutter run -d windows
-flutter build windows     # produces build\windows\x64\runner\Release\
+flutter build windows --release   # produces build\windows\x64\runner\Release\
 ```
 
 ## Linux
 
-- **Requires GTK 3 development headers** at build time
-  (`ariami_desktop/linux/CMakeLists.txt`:
-  `pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)`), plus the
-  AppIndicator headers `tray_manager` needs for the system tray. The release
-  workflow installs exactly this set (`.github/workflows/release.yml`):
+- **System libraries:** GTK 3 development headers
+  (`pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)` in
+  `ariami_desktop/linux/CMakeLists.txt`) plus AppIndicator headers required by
+  `tray_manager`. The release workflow installs:
 
   ```bash
   sudo apt-get update
   sudo apt-get install -y ninja-build libgtk-3-dev libblkid-dev liblzma-dev libayatana-appindicator3-dev
   ```
 
-  Add `clang`, `cmake`, and `pkg-config` if your distro does not already have
-  them; they are Flutter's general Linux desktop build prerequisites.
-- **Rust + Cargo** if you want the Sonic transcoder built (see above); the
-  build proceeds without it, just with transcoding disabled.
-- Project/binary name: `ariami_desktop`
-  (`ariami_desktop/linux/CMakeLists.txt`:
-  `set(BINARY_NAME "ariami_desktop")`; `APPLICATION_ID` defaults to the
-  Flutter template value `com.example.ariami_desktop`).
-- The Linux window icon is **not** generated by `flutter_launcher_icons`
-  (which has no Linux support, per the comment in
-  `ariami_desktop/pubspec.yaml`); it is drawn from
-  `ariami_desktop/linux/runner/resources/app_icon.png`.
+  Ensure `clang`, `cmake`, and `pkg-config` are also installed (standard
+  Flutter Linux desktop prerequisites).
+- **Rust + Cargo** if you want the Sonic transcoder built; without the
+  submodule, the build continues with transcoding disabled.
+- **Binary and app ID:** `ariami_desktop` / `com.example.ariami_desktop`
+  (`ariami_desktop/linux/CMakeLists.txt`).
+- **Window icon:** `flutter_launcher_icons` has no Linux generator, so the
+  icon at `ariami_desktop/linux/runner/resources/app_icon.png` is maintained
+  manually.
 
 ```bash
 cd ariami_desktop
 flutter run -d linux
-flutter build linux       # produces build/linux/x64/release/bundle/
+flutter build linux --release     # produces build/linux/x64/release/bundle/
 ```
+
+## Bundling the Ariami Web player
+
+Official desktop releases bundle `ariami_web` so the server can serve the
+browser player at `/play/` and show **Open Web Player** on the Overview tab.
+Build the web bundle with `--base-href /play/`:
+
+```bash
+cd ariami_web
+flutter pub get
+flutter build web --release --base-href /play/
+```
+
+During local development, `WebPlayerAssetsResolver` in `ariami_core` finds
+`../ariami_web/build/web` automatically (or you can point
+`ARIAMI_WEB_PLAYER_DIR` at a built web folder). For standalone release
+bundles, stage `ariami_web/build/web` into:
+
+- **macOS:** `Ariami-Desktop.app/Contents/Resources/web_player`, then re-sign
+  ad-hoc with entitlements:
+  ```bash
+  cp -R ariami_web/build/web \
+    ariami_desktop/build/macos/Build/Products/Release/Ariami-Desktop.app/Contents/Resources/web_player
+  codesign --force --sign - \
+    --entitlements ariami_desktop/macos/Runner/Release.entitlements \
+    ariami_desktop/build/macos/Build/Products/Release/Ariami-Desktop.app
+  ```
+- **Windows:** `ariami_desktop/build/windows/x64/runner/Release/web_player`
+- **Linux:** `ariami_desktop/build/linux/x64/release/bundle/web_player`
 
 ## Release packaging
 
-`.github/workflows/release.yml` builds all three desktop targets with Flutter
-3.44.6 on release tags and packages them:
+`.github/workflows/release.yml` builds all three desktop targets on release
+tags with Flutter `3.44.6`, stages `ariami_web` into each bundle as
+`web_player`, and packages:
 
-- macOS: `flutter build macos --release`, shipped as a `.dmg` built from
-  `build/macos/Build/Products/Release/Ariami-Desktop.app`
-- Windows: `flutter build windows --release`, zipped from
-  `build/windows/x64/runner/Release`
-- Linux: `flutter build linux --release`, packaged as an AppImage
+- **macOS:** `flutter build macos --release`, packaged as
+  `Ariami-Desktop-<version>-macos.dmg` via `create-dmg`
+- **Windows:** `flutter build windows --release`, zipped from
+  `build/windows/x64/runner/Release` as
+  `Ariami-Desktop-<version>-windows.zip`
+- **Linux:** `flutter build linux --release`, packaged as
+  `Ariami-Desktop-<version>-linux.AppImage` via `appimagetool`
 
 ## Running tests
 
-`ariami_desktop/test/` contains widget and service-level unit tests:
+`ariami_desktop/test/` holds service unit tests and widget tests. CI runs
+(`.github/workflows/ci.yml`):
 
 ```bash
 cd ariami_desktop
@@ -175,12 +183,20 @@ flutter analyze --no-fatal-infos --no-fatal-warnings
 flutter test
 ```
 
-CI runs `flutter analyze --no-fatal-infos --no-fatal-warnings` and
-`flutter test` for this package (`.github/workflows/ci.yml`). The suites that
-end in `_test.dart` cover the desktop download-limits and transcode-slots
-services, the Spotify import service, the update-check service, the
-onboarding help dialog, the Spotify import button and user-activity table
-widgets, and a smoke test that constructs the app. Two extra scripts,
-`test/test_change_processor_unit.dart` and `test/test_folder_watcher.dart`,
-are manual harnesses; `flutter test` skips them because they do not end in
-`_test.dart`.
+The `*_test.dart` suites cover:
+
+- **Services:** download limits (`desktop_download_limits_service_test.dart`),
+  endpoint aliases (`desktop_state_service_aliases_test.dart`), transcode
+  slots (`desktop_transcode_slots_service_test.dart`), Spotify import
+  (`spotify_import_service_test.dart`), and GitHub update checks
+  (`update_check_service_test.dart`).
+- **Widgets & UI:** onboarding help (`onboarding_help_test.dart`), app smoke
+  test (`widget_test.dart`), Spotify import button state
+  (`dashboard_spotify_import_button_test.dart`), library curation picker
+  (`library_curation_ui_test.dart`), suggested playlists card
+  (`suggested_playlists_card_test.dart`), and user activity table
+  (`user_activity_table_test.dart`).
+
+Two standalone scripts (`test/test_change_processor_unit.dart` and
+`test/test_folder_watcher.dart`) are manual harnesses and are skipped by
+`flutter test` because their filenames do not end in `_test.dart`.

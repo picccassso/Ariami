@@ -1,10 +1,6 @@
 # Troubleshooting
 
-This guide is grounded in the actual client code under `lib/`,
-`ios/Runner/Info.plist`, and `android/app/src/main/AndroidManifest.xml`, so
-every fix references the file and behaviour it's based on. Where the app's
-own messages are quoted, the wording matches the source so you can grep for
-it; a few of the longest strings are shortened here.
+Grounded directly in the `ariami_mobile` (v5.5.0) client code under `lib/`, `ios/`, and `android/`. Every cause and fix names the file it comes from so you can verify or grep for it.
 
 Jump to a section:
 
@@ -14,25 +10,28 @@ Jump to a section:
   - [QR code won't scan / "isn't an Ariami pairing code"](#qr-code-wont-scan--isnt-an-ariami-pairing-code)
   - [Login / registration / invite code failures](#login--registration--invite-code-failures)
 - [Staying connected](#staying-connected)
-  - [Connection drops on Wi‑Fi sleep, screen lock, or cellular handoff](#connection-drops-on-wifi-sleep-screen-lock-or-cellular-handoff)
-  - [iOS: "Local Network" permission and streaming over Wi‑Fi](#ios-local-network-permission-and-streaming-over-wifi)
+  - [Connection drops on Wi-Fi sleep, screen lock, or cellular handoff](#connection-drops-on-wi-fi-sleep-screen-lock-or-cellular-handoff)
+  - [iOS: "Local Network" permission and streaming over Wi-Fi](#ios-local-network-permission-and-streaming-over-wi-fi)
   - [Android: cleartext HTTP / network security](#android-cleartext-http--network-security)
   - [VPN or router client isolation ("AP isolation")](#vpn-or-router-client-isolation-ap-isolation)
   - [Which address is the app actually using?](#which-address-is-the-app-actually-using)
-- [Playback](#playback)
+- [Playback, lyrics, and Connect](#playback-lyrics-and-connect)
   - [Playback stalls or won't start](#playback-stalls-or-wont-start)
   - [A song gets skipped automatically](#a-song-gets-skipped-automatically)
   - [No lock-screen/notification controls, or playback stops in the background](#no-lock-screennotification-controls-or-playback-stops-in-the-background)
   - [Playback is interrupted by calls, other apps, or headphone unplug](#playback-is-interrupted-by-calls-other-apps-or-headphone-unplug)
+  - [Lyrics missing or outdated on downloaded songs](#lyrics-missing-or-outdated-on-downloaded-songs)
+  - [Ariami Connect device missing or playback controls feel stale](#ariami-connect-device-missing-or-playback-controls-feel-stale)
 - [Downloads and offline mode](#downloads-and-offline-mode)
   - [Downloads fail, pause themselves, or won't finish](#downloads-fail-pause-themselves-or-wont-finish)
   - [Downloads stop when the app is backgrounded (Android)](#downloads-stop-when-the-app-is-backgrounded-android)
   - [Storage keeps filling up](#storage-keeps-filling-up)
   - [Offline mode won't turn off / stuck showing "will auto-reconnect"](#offline-mode-wont-turn-off--stuck-showing-will-auto-reconnect)
-- [Library and content](#library-and-content)
+- [Library, Wrapped, and content](#library-wrapped-and-content)
   - [Artwork missing](#artwork-missing)
   - [Library looks out of sync after a server rescan](#library-looks-out-of-sync-after-a-server-rescan)
   - [Playlists show songs that won't play](#playlists-show-songs-that-wont-play)
+  - [Ariami Wrapped won't open or asks for a server update](#ariami-wrapped-wont-open-or-asks-for-a-server-update)
 - [Gathering logs and resetting app state](#gathering-logs-and-resetting-app-state)
 
 ---
@@ -41,371 +40,151 @@ Jump to a section:
 
 ### App can't find / connect to the server
 
-**Likely causes, in order of how common they are:**
+**Likely causes, most common first:**
 
-1. The phone and server aren't on the same network, and Tailscale isn't set
-   up (or isn't connected).
-2. The server isn't running, or you have the wrong port.
-3. Something in the network path (router isolation, VPN split-tunnelling)
-   blocks the phone from reaching the server's LAN IP.
+1. The phone and server are on different networks and Tailscale is not connected on both.
+2. The server is stopped or listening on a different port.
+3. A router setting (client/AP isolation), firewall, or non-Tailscale VPN is blocking LAN traffic.
 
-**How to confirm:** Every setup failure is caught and mapped to a specific
-message by `lib/utils/setup_error_messages.dart`
-(`describeSetupConnectError`), so read what's shown on screen; it's chosen to
-be actionable:
+**How to confirm:** Setup failures are mapped to specific messages in `lib/utils/setup_error_messages.dart` (`describeSetupConnectError`):
 
-- *"Connecting to `<address>` timed out..."* followed by advice to check
-  WiFi/Tailscale and try again. The socket connect attempt (via
-  `dart:io Socket`) didn't get a response in time. This is a
-  `TimeoutException`.
-- *"Nothing is listening at `<address>`. Check the port and that the Ariami
-  server is running."* The OS returned `Connection refused`: something is
-  reachable at that IP but nothing is listening on that port.
-- *"Couldn't reach `<address>`. Check the address and that this phone is on
-  the same network or VPN as the server."* A `SocketException`, "Network is
-  unreachable", "No route to host", or DNS failure (`Failed host lookup`).
-  This is the generic "can't get there at all" case, usually different
-  networks or a firewall in between.
-- *"Something answered at `<address>`, but it doesn't look like an Ariami
-  server. Double-check the address and port."* Something responded, but not
-  with Ariami's JSON API, for example a router's admin page on that IP and
-  port.
+- *"Connecting to `<address>` timed out..."*: the socket connect timed out (`TimeoutException`). Check Wi-Fi/Tailscale and firewalls.
+- *"Nothing is listening at `<address>`. Check the port and that the Ariami server is running."*: the OS returned `Connection refused`. The host is reachable, so verify the server is running and check the port.
+- *"Couldn't reach `<address>`. Check the address and that this phone is on the same network or VPN as the server."*: a `SocketException`, "Network is unreachable", "No route to host", or DNS lookup failure.
+- *"Something answered at `<address>`, but it doesn't look like an Ariami server. Double-check the address and port."*: another HTTP service answered without Ariami's JSON API.
 
 **Fix:**
 
-- Confirm the phone is on the same Wi‑Fi as the server, or that Tailscale is
-  installed and connected on **both** devices
-  (`lib/screens/setup/tailscale_check_screen.dart` walks through this and can
-  re-check status with "Check Again").
-- Double check the port. The desktop/CLI server's default port is `8080`
-  (`ParsedServerAddress.defaultPort` in `lib/utils/server_address_parser.dart`);
-  secure/HTTPS deployments default to `443`.
-- If using Tailscale, use the Tailscale (`100.x.y.z`) address rather than the
-  LAN IP when off the home network.
-- Retry. The underlying reachability check
-  (`ConnectionLifecycleManager.isServerReachable`) uses a short 1.5s TCP
-  probe, so a momentarily slow network can legitimately need a second try.
+- Confirm the phone and server share the same Wi-Fi, or that Tailscale is active on **both** devices (`lib/screens/setup/tailscale_check_screen.dart`).
+- Check the port: HTTP servers default to `8080` (`ParsedServerAddress.defaultPort` in `lib/utils/server_address_parser.dart`), and HTTPS origins default to `443`.
+- Use the server's Tailscale (`100.x.y.z`) address when connecting away from home.
+- Try once more: TCP reachability checks (`ConnectionService._isTcpReachable`) use a short 1.5s timeout, so a slow wake-up on Wi-Fi can succeed on retry.
 
 ### Manual IP/port entry fails
 
-`lib/screens/setup/manual_server_entry_screen.dart` accepts `host[:port]`,
-with or without a `http://`/`https://` scheme, validated by
-`lib/utils/server_address_parser.dart`. Notes on what it accepts and
-rejects:
+`lib/screens/setup/manual_server_entry_screen.dart` accepts `host[:port]` with an optional `http://` or `https://` scheme, validated by `lib/utils/server_address_parser.dart`:
 
-- The scheme is optional; if you omit it, `http://` is assumed.
-- The port is optional; it defaults to `8080` for `http`, `443` for `https`.
-- An address with a path, query string, userinfo, or fragment is rejected
-  outright (only a bare `scheme://host:port` or `host:port` is accepted, with
-  an optional trailing slash). If you pasted a URL with a trailing path like
-  `/dashboard`, strip it.
-- An empty field shows *"Please enter the server address"*; an unparseable
-  one shows *"Enter a valid address like 192.168.1.50:8080"*.
-- After you enter the address, the app calls the server's public
-  `/api/server-info` endpoint to learn its name/version/auth mode before
-  connecting. If that call fails, you'll see the same
-  `describeSetupConnectError` messages as above.
-- The optional **invite code** field (behind the "Have an invite code?"
-  toggle) only matters when the server already has an owner account and
-  registration isn't open. See below.
+- Omitting the scheme defaults to `http://`.
+- Omitting the port defaults to `8080` for `http` and `443` for `https`.
+- URLs with a path, query string, userinfo, or fragment are rejected (only bare `scheme://host:port` or `host:port`, with an optional trailing `/`, is accepted). Strip paths like `/dashboard` before submitting.
+- An empty field shows *"Please enter the server address"*; an unparseable value shows *"Enter a valid address like 192.168.1.50:8080"*.
+- After parsing, the app calls `/api/server-info` to read the server name, version, and auth mode. Any network error uses the `describeSetupConnectError` messages above.
+- Toggle **Have an invite code?** only when registering on a server that already has an owner and closed public registration.
 
 ### QR code won't scan / "isn't an Ariami pairing code"
 
-The scanner (`lib/screens/setup/qr_scanner_screen.dart`) uses `mobile_scanner`
-and strictly validates the decoded payload in
-`lib/utils/qr_payload_parser.dart` before accepting it. If validation fails
-for *any* reason (wrong host format, out-of-range port, mistyped boolean
-flags, or a code that isn't JSON at all, such as a WiFi-sharing QR code, a
-URL, or a random image), you'll see the generic message:
+The scanner (`lib/screens/setup/qr_scanner_screen.dart`) validates every decoded QR payload in `lib/utils/qr_payload_parser.dart` before accepting it. Any malformed JSON, invalid host/port, mistyped flag, or non-Ariami QR produces the generic message:
 
-> *"This isn't an Ariami pairing code. Scan the QR shown by your desktop
-> server."*
+> *"This isn't an Ariami pairing code. Scan the QR shown by your desktop server."*
 
-This message is intentionally generic (it never echoes back what was
-scanned, since a real payload can carry a registration token). If you're
-sure you're pointing at the right QR code and this keeps happening:
+The message intentionally omits the scanned text because real pairing payloads can contain a registration token. If you are scanning the right QR code:
 
-- Make sure the whole QR code is inside the frame and in focus; use the
-  torch button (top-right) in low light.
-- Regenerate the QR from the server. An expired registration token in an
-  otherwise-valid payload will fail differently (see login/registration
-  below), not with this message; this message specifically means the code's
-  *shape* didn't match.
-- If scanning repeatedly fails on the exact same code, the app enforces a
-  4-second cooldown before re-processing that identical code
-  (`_failedScanCooldown` in `qr_scanner_screen.dart`) so it doesn't loop.
-  That's expected, not a bug.
-- Use **Manual entry** instead (button at the bottom of the scanner screen).
+- Keep the entire QR code inside the frame and tap the top-right torch button in dim lighting.
+- Regenerate the QR code on the server.
+- Note that the scanner enforces a 4-second cooldown (`_failedScanCooldown`) before reprocessing the exact same failing code.
+- Tap **Manual entry** at the bottom of the scanner screen as a fallback.
 
-If the scanner shows **"Camera access needed"** instead, camera permission
-was denied. Tap **Open Settings** to grant it, or use Manual entry. If it
-shows **"Camera unavailable"**, the camera failed to start for a
-device-specific reason; **Try camera again** recreates the scanner
-controller, which also re-runs the permission check (useful right after
-granting permission in Settings).
+If the screen shows **"Camera access needed"**, tap **Open Settings** to grant camera permission or use Manual entry. If it shows **"Camera unavailable"**, tap **Try camera again** to recreate the scanner controller and re-check permission.
 
 ### Login / registration / invite code failures
 
-Errors from `/auth/login` and `/auth/register` are mapped to specific text
-in `lib/screens/login_screen.dart` and `lib/screens/register_screen.dart`:
+Errors from `/auth/login` and `/auth/register` are mapped in `lib/screens/login_screen.dart` and `lib/screens/register_screen.dart`:
 
-- **"Invalid username or password"**: the server returned
-  `INVALID_CREDENTIALS`.
-- **"Username already taken"**: the server returned `USER_EXISTS` during
-  registration.
-- **"That invite code is invalid or expired. Ask the server owner for a
-  fresh code (or QR) and try again."**: registration was rejected as
-  closed/disabled (matched against error codes `REGISTRATION_CLOSED`,
-  `REGISTRATION_DISABLED`, `PUBLIC_REGISTRATION_DISABLED`, or a message
-  containing "registration" plus "closed"/"disabled"/"not accepting" via
-  `_isRegistrationClosed` in `register_screen.dart`). Get a fresh invite
-  code or QR from the server owner; invite codes are normalised to uppercase
-  alphanumerics, so case doesn't matter.
-- **"Registration is closed for this server. Scan the owner QR code or ask
-  the server owner for an account."**: shown in place of the "Create
-  Account" link when `ServerInfo.canRegister` is false (no legacy mode and
-  no invite token attached).
-- **"Already signed in elsewhere"** dialog: the account is active on another
-  device. Choosing **Sign in here** retries the login with
-  `allowOtherDeviceTakeover: true`, which signs the other device out. The
-  dialog explicitly warns that on-device data (playlists, stats) stays on the
-  other device and doesn't transfer automatically. If you need it here,
-  export it via **Settings → Import / Export** (the Backup & Restore screen)
-  on the other device first.
-- Any other connection-level failure during login/register (timeout,
-  refused, unreachable) falls back to the same
-  `describeSetupConnectError` messages as initial setup.
+- **"Invalid username or password"**: server returned `INVALID_CREDENTIALS`.
+- **"Username already taken"**: server returned `USER_EXISTS` during registration.
+- **"That invite code is invalid or expired. Ask the server owner for a fresh code (or QR) and try again."**: server rejected registration as closed/disabled (`REGISTRATION_CLOSED`, `REGISTRATION_DISABLED`, `PUBLIC_REGISTRATION_DISABLED`). Invite codes are normalised to uppercase alphanumerics, so case doesn't matter.
+- **"Registration is closed for this server. Scan the owner QR code or ask the server owner for an account."**: shown when `ServerInfo.canRegister` is false (no legacy mode and no invite token).
+- **"Already signed in elsewhere"** dialog: choosing **Sign in here** retries with `allowOtherDeviceTakeover: true` and signs out the other device. Local-only data on the other device stays there; export it via **Settings → Import / Export** first if you want to move it over.
 
 ---
 
 ## Staying connected
 
-### Connection drops on Wi‑Fi sleep, screen lock, or cellular handoff
+### Connection drops on Wi-Fi sleep, screen lock, or cellular handoff
 
-The app treats a dropped connection as **recoverable by design**, so in most
-cases it doesn't need a force quit or a manual reconnect:
+Connection drops are recovered automatically in `lib/services/api/connection_service.dart` and `lib/main.dart`:
 
-- A **heartbeat** pings the server every 30 seconds
-  (`lib/services/api/connection/heartbeat_manager.dart`). It tolerates up to
-  3 consecutive failures before it declares the connection lost and switches
-  to **auto-offline** mode, so a single missed ping (a phone waking from
-  Wi‑Fi sleep) doesn't disconnect you. It can take up to about 90 seconds of
-  real unreachability before the app gives up.
-- Once in auto-offline, the heartbeat itself keeps calling
-  `tryRestoreConnection()` on its own 30-second cadence. A
-  **connectivity-change listener** in `lib/main.dart` also fires a debounced
-  (500ms) reconnect attempt as soon as the OS reports Wi‑Fi or mobile data
-  becoming available again, and returning to the foreground triggers
-  `_triggerResumeReconnectIfNeeded()` for an immediate attempt.
-- The WebSocket connection (`lib/services/api/websocket_service.dart`) pings
-  separately every 30 seconds and reconnects 5 seconds after any drop,
-  independent of the HTTP heartbeat, unless manual offline mode is on.
-- If your account signs out from elsewhere or the server invalidates the
-  session, the WebSocket close code (4001/4002) is treated as **session
-  invalidated** rather than a network blip, and you're taken straight to the
-  sign-in screen instead of endlessly retrying.
+- **Connected heartbeat**: pings the server every 30 seconds and tolerates 3 consecutive failures before switching to **auto-offline** mode (up to ~90 seconds of real unreachability), so brief Wi-Fi sleep blips don't disconnect you.
+- **Graduated auto-reconnect**: once in auto-offline, the reconnect loop probes all known server addresses in parallel (4s probe timeout, 12s watchdog) on a stepped schedule: **5s, 5s, 10s, 15s, 30s**.
+- **Immediate triggers**: returning to the foreground (`_attemptResumeReconnect` in `lib/main.dart`) verifies an active connection within 4 seconds or triggers an immediate restore with reset backoff. OS network changes also trigger a debounced (500ms) reconnect check.
+- **WebSocket**: `lib/services/api/websocket_service.dart` pings every 30 seconds and reconnects 5 seconds after unexpected drops unless manual offline mode is on. Close codes `4001` or `4002` indicate server-side session invalidation and route straight to sign-in instead of retrying.
 
-**If it seems stuck offline longer than that:** open **Settings →
-Connection Status**. The Connection screen shows live connection status, and
-when offline mode is off but the connection is still down it offers a
-**Retry Connection** button. The **Offline Mode** switch itself lives on the
-main Settings screen; while it's on, that's a manual disconnect, and the
-Connection screen hides the retry button and reminds you to turn Offline
-Mode off. The auto-reconnect loop above only runs when offline mode is *not*
-manually enabled.
+**If it stays offline:** open **Settings → Connection Status** to see the live state and tap **Retry Connection**. If **Offline Mode** is turned on in Settings, auto-reconnect stays paused until you switch Offline Mode off.
 
-**On cellular handoff specifically:** a Tailscale address should keep
-working across Wi‑Fi and cellular as long as Tailscale itself reconnects; a
-bare LAN IP will not be reachable from cellular data at all (see below).
+**On cellular handoff:** a Tailscale address stays reachable across Wi-Fi and mobile data once Tailscale reconnects; a bare LAN IP only works on your home Wi-Fi.
 
-### iOS: "Local Network" permission and streaming over Wi‑Fi
+### iOS: "Local Network" permission and streaming over Wi-Fi
 
-`ios/Runner/Info.plist` declares:
+`ios/Runner/Info.plist` declares `NSLocalNetworkUsageDescription` and Bonjour services (`_CC1AD845._googlecast._tcp`, `_googlecast._tcp`). iOS prompts **'"Ariami" would like to find and connect to devices on your local network'** the first time the app contacts any LAN IP or `.local` host, including your Ariami server.
 
-```xml
-<key>NSLocalNetworkUsageDescription</key>
-<string>Ariami uses your local network to discover Chromecast devices on your Wi-Fi network.</string>
-<key>NSBonjourServices</key>
-<array>
-  <string>_CC1AD845._googlecast._tcp</string>
-  <string>_googlecast._tcp</string>
-</array>
-```
+If you tapped **Don't Allow**, iOS blocks LAN connections at the OS level:
 
-iOS shows its system **"Ariami" would like to find and connect to devices on
-your local network** prompt (using this description text) the *first time*
-the app makes any connection to a device on your LAN (a private IP or
-`.local` address), not only for Chromecast. That includes connecting
-directly to your Ariami server's LAN IP. If you tapped **Don't Allow** on
-this prompt:
+- **Fix:** open the iOS **Settings** app → **Ariami** → enable **Local Network**, then retry in **Settings → Connection Status → Retry Connection** (or relaunch Ariami).
 
-- LAN streaming/setup can fail even though the server is reachable and
-  correctly configured, because iOS itself is blocking the local connection
-  at the OS level, before your app-level "can't reach the server" errors
-  even come into play.
-- **Fix:** Settings app → Ariami → **Local Network** → enable it. Then
-  retry connecting (Settings → Connection Status → Retry Connection, or
-  reopen the app). There's no dedicated in-app button for this toggle, so
-  use the Settings app.
-
-Separately, `Info.plist` sets:
-
-```xml
-<key>NSAllowsArbitraryLoads</key>
-<true/>
-```
-
-This disables App Transport Security globally. The comment in the file
-explains why: ATS normally exempts plain private LAN addresses
-(`192.168.x.x`) automatically, but **not** Tailscale's CGNAT range
-(`100.64.0.0/10`) or MagicDNS hostnames. Without this override, `AVPlayer`
-(used for actual audio streaming) would refuse Tailscale stream URLs with
-error `-1022`, even though ordinary HTTP calls (login, library, artwork)
-still worked. If you're troubleshooting an iOS build where songs never
-start playing but everything else (browsing, login) works fine over
-Tailscale, check that this key hasn't been removed from a custom Info.plist.
+Separately, `Info.plist` sets `NSAllowsArbitraryLoads = true` because Apple's App Transport Security exempts `192.168.x.x` LAN IPs automatically, whereas Tailscale's CGNAT range (`100.64.0.0/10`) and MagicDNS hostnames would otherwise be rejected by `AVPlayer` with error `-1022` (causing browsing and login to work while songs fail to play). If you maintain a custom iOS build where Tailscale playback fails, verify that `NSAllowsArbitraryLoads` is still enabled.
 
 ### Android: cleartext HTTP / network security
 
-`android/app/src/main/AndroidManifest.xml` sets, at the `<application>`
-level:
-
-```xml
-android:usesCleartextTraffic="true"
-```
-
-This allows plain HTTP to any host app-wide (there is no separate
-`network_security_config.xml` restricting it further). Ariami servers speak
-plain HTTP by default, so this is required for the app to work at all. If
-you've forked/rebuilt the app and streaming or connecting fails with a
-cleartext-related error, check that this flag (or an equivalent
-`networkSecurityConfig`) is still present.
+`android/app/src/main/AndroidManifest.xml` sets `android:usesCleartextTraffic="true"` on `<application>` so the app can reach self-hosted plain-HTTP servers. If a custom Android build fails with a cleartext traffic error, verify that flag (or an equivalent `networkSecurityConfig`) is present.
 
 ### VPN or router client isolation ("AP isolation")
 
-If the phone shows Wi‑Fi connected, the server is definitely running, and
-you still get "Couldn't reach `<address>`" / connection-refused errors:
+If Wi-Fi is connected and the server is running, yet Ariami reports "Couldn't reach `<address>`" or connection refused:
 
-- **Router client (AP) isolation**, common on guest networks and some
-  mesh/eero-style routers, stops devices on the same Wi‑Fi from talking to
-  each other at the IP level. From the app's point of view this looks
-  identical to being on a different network: the TCP socket connect in
-  `ConnectionLifecycleManager.isServerReachable` simply times out or is
-  refused. Check the router's admin settings for "AP/client isolation" or
-  "guest network isolation" and disable it for the network the server and
-  phone share, or move both onto the same non-isolated network.
-- **A VPN with split-tunnelling or a "block LAN access" option** on the
-  phone can prevent LAN traffic while it's active, even though Wi‑Fi shows
-  connected. Try toggling the VPN off to confirm before assuming the server
-  is unreachable. Tailscale is designed to coexist with LAN access; a
-  *different*, general-purpose VPN is more likely to cause this.
-- If you rely on Tailscale for remote access, confirm it's actually
-  connected on both ends via **Settings → Connection Status**, which shows
-  whether the active route is "Local Network", "Tailscale", or "Secure
-  Internet" (see next section). If it says something unexpected, that tells
-  you which path is actually being tried.
+- **Router client/AP isolation** (common on guest networks and some mesh routers) blocks local devices from reaching each other at the IP level. Disable AP/client isolation on the Wi-Fi network shared by the phone and server.
+- **General-purpose VPNs** with split-tunnelling disabled or "block LAN access" enabled can block private IP traffic while Wi-Fi is connected. Toggle the VPN off to test. Tailscale coexists with LAN access.
+- Check **Settings → Connection Status** to see whether the active route is `Local Network`, `Tailscale`, or `Secure Internet`.
 
 ### Which address is the app actually using?
 
-Open **Settings → Connection Status**
-(`lib/screens/settings/connection_settings_screen.dart`). While connected
-and not in offline mode, it shows a **Server Information** section with:
+Open **Settings → Connection Status** (`lib/screens/settings/connection_settings_screen.dart`). While connected, **Server Information** lists:
 
-- **Route**: `Local Network`, `Tailscale`, or `Secure Internet` (an explicit
-  HTTPS `publicOrigin`, if the server was set up with one).
-- **Active Address**, plus (if known) separate **LAN Address** and
-  **Tailscale Address** fields.
-- **Port** and server **Version**.
+- **Route**: `Local Network`, `Tailscale`, or `Secure Internet` (an explicit HTTPS `publicOrigin`)
+- **Active Address**, plus **LAN Address** and **Tailscale Address** when known
+- **Port** and server **Version**
 
-Behind the scenes, `lib/services/api/endpoint_resolver.dart` automatically
-prefers the LAN address whenever a quick 500ms TCP probe says it's
-reachable, checked every 15 seconds and on every network-type change, and
-falls back to Tailscale/primary otherwise. This is why the **Active
-Address** can silently change, for example when you get home and Wi‑Fi
-becomes reachable. That's expected: the app is switching to the faster local
-path. A server reachable only over HTTPS (`publicOrigin` set) never gets
-swapped to a cleartext LAN/Tailscale address, which is a deliberate
-trust-boundary rule in `ServerInfoManager.resolvePreferredServerInfo`.
+While the app is in the foreground, `EndpointResolver` (`lib/services/api/endpoint_resolver.dart`) probes the LAN address with an 800ms TCP connect every 60 seconds and on network-type changes, automatically switching to LAN when you come home and pausing polling in the background. Servers configured with an explicit HTTPS `publicOrigin` keep that origin and never switch to a cleartext address (`ServerInfoManager.resolvePreferredServerInfo`).
 
 ---
 
-## Playback
+## Playback, lyrics, and Connect
 
 ### Playback stalls or won't start
 
-If a song has an on-device copy (downloaded or previously cached), the app
-gives a stream at most **8 seconds** to start
-(`_streamStartStallTimeout` in `lib/services/playback_manager_streaming_impl.dart`)
-before it automatically falls back to playing the local/cached copy instead.
-You'll see it start playing, but from the on-device file rather than a fresh
-stream. This is deliberate: a phone whose Wi‑Fi "looks" connected but has no
-real internet (walking out the door) would otherwise hang far longer before
-the 30-second heartbeat even notices anything is wrong.
+If an on-device copy (downloaded or cached) exists, `PlaybackManager` gives a network stream **8 seconds** to begin (`_streamStartStallTimeout` in `lib/services/playback_manager_streaming_impl.dart`) before falling back to the local copy automatically.
 
-If a song has **no** on-device copy and the stream request fails outright
-with `SONG_NOT_FOUND` (the server no longer has it, for example because it
-was removed in a rescan), the app auto-skips it and shows a snack bar saying
-*Skipped "<title>"*, then *it is no longer on the server.* (or *Skipped a
-song that is missing from the library* when the title isn't known; see
-`lib/main.dart`, `_listenToUnplayableSongs`).
+If no local copy exists and the server returns `SONG_NOT_FOUND` (for example, a song removed during a rescan), the app skips the track and displays a snack bar: *Skipped "<title>" - it is no longer on the server.* (`_showSkippedSongSnackBar` in `lib/main.dart`).
 
-**If playback stalls with no fallback available at all** (no download, no
-cache, genuinely unreachable server): confirm the connection is actually up
-in Settings → Connection Status, and see the connection sections above. A
-stalled stream very often has the same root cause as a stalled setup
-connection (wrong network, AP isolation, VPN).
+If playback stalls with no local copy available, check **Settings → Connection Status** and work through [Staying connected](#staying-connected).
 
 ### A song gets skipped automatically
 
-See directly above: this happens specifically when a queued/playlist song no
-longer exists on the server (its ID returns `SONG_NOT_FOUND`) and there's no
-local copy to fall back to. Use **Settings → Clean Up Playlists**
-(`lib/screens/main/settings_screen.dart`) to remove these stale entries from
-your playlists in one step. It requires a fully-synced online library first
-(you'll see *"Connect to your server first"* when cleanup needs a fresh
-library, or *"Library has not finished syncing yet."* if you try too early),
-then reports what it removed, for example *"Removed 3 songs from 1
-playlist."*, or a "playlists are clean" message if there was nothing to do.
+This occurs when a queued or playlist song returns `SONG_NOT_FOUND` from the server and has no local copy. Run **Settings → Clean Up Playlists** (`lib/screens/main/settings_screen.dart`) while online with a synced library to remove stale entries in one step.
 
 ### No lock-screen/notification controls, or playback stops in the background
 
-- Background playback is provided by `audio_service`
-  (`AudioServiceConfig` in `lib/main.dart`), which requires the
-  **notification permission** to show its media controls, requested during
-  first-run setup (`lib/screens/setup/permissions_screen.dart`,
-  `lib/services/permissions_service.dart`). If you tapped **Skip** there (the
-  app warns: *"Without notifications, you won't see playback controls in
-  your notification panel."*) or later denied it, re-grant it. The app can't
-  deep-link directly to the notification setting, but a permanently-denied
-  notification permission triggers an **"Open Settings"** dialog the next
-  time the app asks (`_showPermanentlyDeniedDialog` in
-  `permissions_screen.dart`). You can also enable it manually via the OS
-  notification settings for Ariami.
-- Android also declares `android:name="com.ryanheise.audioservice.AudioService"`
-  as a `mediaPlayback` foreground service and a
-  `MediaButtonReceiver` for hardware media-key events
-  (`android/app/src/main/AndroidManifest.xml`). If your device has
-  aggressive battery optimization ("Don't optimize"/"Unrestricted" battery
-  settings for apps, common on some Android OEM skins), whitelist Ariami
-  from battery optimization so the OS doesn't kill the foreground service
-  during playback.
-- `lib/main.dart` explicitly configures an `AudioSessionConfiguration.music()`
-  on startup so the OS grants `AUDIOFOCUS_GAIN` and routes
-  hardware/Bluetooth (AVRCP) play/pause/skip button presses to Ariami's media
-  session. If that configuration step fails (logged as *"⚠️ Failed to
-  configure AudioSession"*), notification controls still work (they fire
-  through the app directly), but a Bluetooth headset's own buttons may
-  control whichever app *did* get audio focus instead.
+- Media controls depend on the **notification permission** requested during setup (`lib/screens/setup/permissions_screen.dart`, `lib/services/permissions_service.dart`). If you skipped or denied it, enable notifications for Ariami in your OS Settings.
+- Android runs `com.ryanheise.audioservice.AudioService` as a `mediaPlayback` foreground service (`androidStopForegroundOnPause: false` in `lib/main.dart`) with a `MediaButtonReceiver` for hardware/Bluetooth buttons (`android/app/src/main/AndroidManifest.xml`). On Android phones with aggressive OEM battery managers, set Ariami's battery usage to **Unrestricted** / **Don't optimize** so the OS doesn't terminate the service.
+- `lib/main.dart` configures `AudioSessionConfiguration.music()` at launch so Bluetooth/AVRCP controls route to Ariami. If logs show `[Main] Failed to configure AudioSession`, hardware headset buttons may target another media app until Ariami regains audio focus.
 
 ### Playback is interrupted by calls, other apps, or headphone unplug
 
-The app configures a standard `AudioSessionConfiguration.music()` audio
-session (`lib/main.dart`) so it participates properly in system audio-focus
-handling: pausing for calls or other media, and the OS's normal
-"unplug-headphones-pauses-audio" behaviour. The app relies on these platform
-behaviours rather than overriding them, so if audio doesn't resume after an
-interruption, try the in-app play button first (a resume tap re-requests
-focus) before assuming something is broken.
+Ariami uses the platform's standard `AudioSessionConfiguration.music()` audio-focus behaviour (`lib/main.dart`), pausing automatically for phone calls, other media apps, and unplugged headphones. Tap the in-app play button to reclaim audio focus if playback stays paused after an interruption.
+
+### Lyrics missing or outdated on downloaded songs
+
+`LyricsService` (`lib/services/lyrics/lyrics_service.dart`) checks downloaded offline lyrics first before requesting `/api/lyrics/{songId}` from the server. When you add or update `.lrc` / embedded lyrics on the server after a song was already downloaded:
+
+- Open **Settings → Manage Downloads** while connected and tap the **Refresh lyrics** icon (top-right app bar) to pull updated lyrics for all downloaded songs (`lib/screens/settings/downloads/downloads_screen.dart`).
+- Library sync also refreshes downloaded lyrics automatically whenever the server reports library changes (`ConnectionService` → `DownloadManager().syncDownloadedLyrics()`).
+
+### Ariami Connect device missing or playback controls feel stale
+
+`AriamiConnectController` (`lib/services/ariami_connect_controller.dart`) connects each signed-in device using its real OS device name (`ariami/device_info`) and checks for stale remote sockets every 15 seconds while the app is in the foreground (probing if a playing remote snapshot is older than 30 seconds).
+
+- Confirm both devices are signed in to the **same user account** on the same server, and that Offline Mode is off.
+- Switching apps or waking the phone from deep sleep triggers `_connect.refresh()` on resume (`lib/screens/main_navigation_screen.dart`). If the device list still looks stale, close and reopen the output picker or verify the connection in **Settings → Connection Status**.
+- If another device appears under a generic name ("Android Device" / "iOS Device"), rename it under **Settings → Device Name**.
 
 ---
 
@@ -413,221 +192,84 @@ focus) before assuming something is broken.
 
 ### Downloads fail, pause themselves, or won't finish
 
-Open **Settings → Manage Downloads** (the Downloads screen): failed items are
-grouped with a per-song error and both **Retry** and **"Retry all"** actions
-(`lib/screens/settings/downloads/widgets/failed_album_card.dart`). A few
-concrete behaviours worth knowing:
+Open **Settings → Manage Downloads** (`lib/screens/settings/downloads/downloads_screen.dart`): failed items are grouped by album with per-song error details plus **Retry** and **Retry all** actions (`lib/screens/settings/downloads/widgets/album_sections.dart`).
 
-- **Automatic retry**: a failed download is retried automatically up to 3
-  times (`DownloadTask.maxRetries` in `lib/models/download_task.dart`)
-  before being marked permanently failed. The retry delay depends on the
-  failure: an HTTP 429/503 backs off exponentially (2s, 4s, 8s, and so on,
-  capped at 30s, plus jitter); a 500 waits about 3s; anything else (including
-  plain timeouts) waits a flat 5s (`_calculateRetryDelay` in
-  `lib/services/download/download_manager_transfer_impl.dart`). Some
-  failures are terminal and skip retries entirely, with their own message:
-  400, 403, 404, and 410 (`_terminalDownloadFailureMessage`).
-- **Connection-loss pausing**: if a download fails because of a network
-  interruption specifically (timeout, connection error, or no response at
-  all) rather than a server error, the app pauses *all* in-flight downloads
-  for that reason rather than retrying blindly, with the reason recorded as
-  *"Paused because server connection was lost"*
-  (`interruptedDownloadPauseMessage` in `lib/services/download/download_helpers.dart`).
-  When the connection comes back, a **"Connection Restored"** dialog offers
-  **Resume All**; if you'd rather not be asked every time, **Settings →
-  Manage Downloads → Auto-Resume On Launch** resumes them automatically
-  instead.
-- **Background and closure pausing**: on iOS (and on Android when nothing is
-  actively downloading), leaving the app pauses in-progress downloads with
-  the reason *"Paused because app was interrupted"*, and swiping the app
-  away records *"Paused because app was closed"* (`lib/main.dart`,
-  `didChangeAppLifecycleState`). A brief backgrounding (notification shade,
-  a permission dialog, an app-switcher peek) does *not* touch downloads;
-  only a real transition to the backgrounded or detached lifecycle state
-  does. On next launch you're prompted **"Continue Downloads?"** if any were
-  interrupted.
-- **File-size mismatch**: if a completed download's file size doesn't match
-  what the server reported, it's treated as a failure ("Downloaded file size
-  mismatch: expected X got Y") rather than silently keeping a truncated
-  file. This triggers the same retry path above.
+Key transfer behaviours:
 
-If a download is permanently failed after retries, check:
+- **Automatic retries**: transient failures retry up to 3 times (`DownloadTask.maxRetries` in `lib/models/download_task.dart`). Backoff is exponential for HTTP 429/503 (2s, 4s, 8s capped at 30s + jitter), ~3s for HTTP 500, and 5s for timeouts/other errors (`_calculateRetryDelay` in `lib/services/download/download_manager_transfer_impl.dart`). HTTP 400, 403, 404, and 410 are terminal and fail immediately (`_terminalDownloadFailureMessage`).
+- **Connection-loss pausing**: network interruptions pause all in-flight downloads with *"Paused because server connection was lost"* (`lib/services/download/download_helpers.dart`). When the server comes back, a **Connection Restored** dialog offers **Resume All**, or you can turn on **Auto-Resume On Launch** in Manage Downloads.
+- **Background and closure pausing**: on iOS (and on Android when nothing is actively downloading), backgrounding pauses in-progress downloads and resumes them automatically when you return to the foreground (`resumeLifecycleInterruptedDownloads` in `lib/main.dart`). Swiping the app closed pauses them with *"Paused because app was closed"* and prompts **"Continue Downloads?"** on next launch.
+- **File-size mismatch**: truncated transfers that disagree with the server's reported length are rejected and retried instead of keeping a corrupt file.
 
-1. Storage space (see below).
-2. Whether the song still exists on the server (a rescan can remove it).
-3. Whether you're connected at all (Settings → Connection Status).
+If a download stays failed after retries, check free storage space, verify the track still exists on the server, and check **Settings → Connection Status**.
 
 ### Downloads stop when the app is backgrounded (Android)
 
-On Android, backgrounding the app while downloads are active hands active
-transfers to a native WorkManager-backed background service
-(`lib/services/download/native_download_service.dart`,
-`AriamiDownloadNotificationService` in
-`android/app/src/main/AndroidManifest.xml`, `foregroundServiceType="dataSync"`),
-with a single persistent notification for the whole batch rather than one
-per song. If the connection drops while backgrounded, that notification
-keeps the process alive for up to **10 minutes**
-(`_waitingForConnectionTimeout` in
-`lib/services/download/background_download_notifier.dart`) waiting for the
-heartbeat to reconnect and resume automatically; past that it gives up and
-the interrupted-download recovery flow above takes over on next launch.
-This background hand-off is **Android only**: on iOS, backgrounding always
-pauses in-progress downloads (`_canContinueDownloadsInBackground` in
-`lib/main.dart` gates it to `Platform.isAndroid`).
+On Android, backgrounding while downloads are active or pending hands transfers to a WorkManager foreground service (`lib/services/download/native_download_service.dart`, `AriamiDownloadWorker.kt`, `AriamiDownloadNotificationService.kt`, `foregroundServiceType="dataSync"`) with a single batch notification. If the connection drops while backgrounded, the service waits up to **10 minutes** (`_waitingForConnectionTimeout` in `lib/services/download/background_download_notifier.dart`) for reconnect before pausing for next-launch recovery.
 
-If downloads reliably stop the moment you leave the app on Android:
-whitelist Ariami from battery optimization (same as the background-playback
-note above), because an OEM battery manager can kill the WorkManager service
-before it gets a chance to start.
+If downloads stop immediately on Android when leaving the app, exclude Ariami from OEM battery optimization so the OS allows WorkManager's foreground service to run.
 
 ### Storage keeps filling up
 
-Two separate stores use storage differently:
+Ariami uses three distinct on-device storage areas:
 
-- **Downloads** (explicit) are never automatically deleted once they
-  complete. Manage them from **Settings → Manage Downloads**: delete a single
-  album
-  (confirmation: *"Are you sure you want to delete N downloaded songs from
-  "<album>"? This action cannot be undone."*) or **Clear All Downloads**
-  (*"Are you sure you want to delete all downloaded songs? This action
-  cannot be undone."*, the trash icon in the Downloads app bar).
-- **Song cache** (automatic, built up from regular streaming) is capped at a
-  configurable limit, **500 MB by default**
-  (`lib/database/cache_database.dart`), adjustable from 100 to 2000 MB on the
-  Downloads screen, and evicted least-recently-used automatically once it's
-  exceeded (`lib/services/cache/cache_manager.dart`). You can also clear it
-  manually with **Clear Song Cache** in Settings → Manage Downloads
-  (*"This will remove cached songs used for streaming. Artwork and explicitly
-  downloaded songs will not be affected."*), which never touches your
-  explicit downloads or artwork.
-- **Artwork cache** is separate from the song cache and doesn't count
-  against its size limit (`cache_manager.dart` notes artwork is not
-  constrained by the song cache limit). It stays small in practice
-  (thumbnails), and the full **Disconnect Server** reset in Settings is what
-  clears it, not the song-cache limit or Clear Song Cache.
-
-If storage is tight, check which of the two is actually large: Downloads are
-usually the bigger of the two on a phone used for offline listening.
+- **Explicit downloads** stay on disk until you delete them from **Settings → Manage Downloads** (delete an individual song/album, or tap the trash icon in the app bar for **Clear All Downloads**).
+- **Automatic song cache** (built up from streaming) defaults to **500 MB** (`lib/database/cache_database.dart`), adjustable between 100 and 2000 MB in Manage Downloads, with automatic LRU eviction (`lib/services/cache/cache_manager.dart`). Use **Clear Song Cache** to empty it without touching explicit downloads or artwork.
+- **Artwork cache** is stored separately from the song cache limit (`cache_manager.dart`). Use **Disconnect Server** if you want to wipe everything including cached artwork.
 
 ### Offline mode won't turn off / stuck showing "will auto-reconnect"
 
-- **"Manually disconnected"** (the Offline Mode switch in Settings is ON)
-  means you turned it on yourself; the app will not attempt any reconnection
-  while it's on. Turn the switch off to reconnect.
-- **"Connection lost - will auto-reconnect"** is the automatic state
-  (`OfflineMode.autoOffline` in `lib/services/offline/offline_playback_service.dart`).
-  The app is actively retrying via the heartbeat and connectivity listeners
-  described above. If this persists, the underlying reachability problem
-  hasn't actually resolved yet, so work through the "Staying connected"
-  section; the app's offline handling itself is working as designed.
-- Toggling offline mode off calls `reconnectFromManualOffline()`
-  (`lib/services/offline/offline_manual_reconnect.dart`). If the reconnect
-  attempt fails because the *server* is unreachable, offline mode is
-  silently re-enabled, with no error dialog on that path. If it fails
-  specifically because of an **auth** problem, offline mode is left *off*
-  and you may be routed to sign in again. If toggling off seems to do
-  nothing, the server was still unreachable; once offline mode is off, the
-  Connection screen's **Retry Connection** button lets you try again
-  immediately.
+- **"Manually disconnected"**: the **Offline Mode** toggle in Settings is on, which intentionally disables auto-reconnect. Switch it off to reconnect.
+- **"Connection lost - will auto-reconnect"**: `OfflineMode.autoOffline` (`lib/services/offline/offline_playback_service.dart`). The reconnect loop is actively probing your server; check [Staying connected](#staying-connected) if it persists.
+- Switching Offline Mode off runs `reconnectFromManualOffline()` (`lib/services/offline/offline_manual_reconnect.dart`). If the server is unreachable, Offline Mode switches back on silently; if authentication fails, Offline Mode stays off and routes you to sign in.
 
 ---
 
-## Library and content
+## Library, Wrapped, and content
 
 ### Artwork missing
 
-Album/song artwork requests fall back to a coloured placeholder tile with a
-generic icon (`Icons.album` by default; see
-`lib/widgets/common/cached_artwork.dart`) whenever the image request errors
-out. There's no error dialog, just the generic cover. If artwork is
-consistently missing for content that has it on the server:
+Failed artwork loads fall back silently to a placeholder icon (`lib/widgets/common/cached_artwork.dart`). If covers are missing for albums that have artwork on the server:
 
-- Confirm you're actually connected (a broken connection silently fails
-  every image load the same way it fails other requests).
-- Artwork URLs are built from either an explicit `coverArt` value or a
-  deterministic `/api/artwork/{albumId}` endpoint fallback
-  (`lib/utils/artwork_url.dart`). A song/album with no `albumId` at all (a
-  standalone, unmatched track) has no way to resolve artwork and will always
-  show the placeholder.
-- Artwork isn't subject to the 500 MB song-cache eviction limit, so it
-  shouldn't disappear due to storage pressure. If it vanished after being
-  visible before, it's more likely a connection or server-side issue than a
-  local cache eviction.
+- Confirm you are online in **Settings → Connection Status**.
+- Artwork URLs resolve from `coverArt` or `/api/artwork/{albumId}` (`lib/utils/artwork_url.dart`); standalone songs without an `albumId` have no album artwork to fetch.
+- Artwork is excluded from the 500 MB song-cache eviction limit, so disappearing artwork points to a connection or server-side issue rather than local cache eviction.
 
 ### Library looks out of sync after a server rescan
 
-The library refreshes itself automatically in three ways
-(`lib/screens/main/library/library_controller_sync.dart`):
+The library stays current through three paths (`lib/screens/main/library/library_controller_sync.dart`, `lib/services/sync/library_sync_engine.dart`):
 
-1. **Live WebSocket push**: the server notifies connected clients of library
-   updates, playlist-edit changes, artist-image changes, and pin changes as
-   they happen, with no manual action needed while connected.
-2. **On reconnect**: the moment the connection is restored, the library
-   reloads automatically.
-3. **Pull-to-refresh**: swipe down on the Library tab to call the same
-   `refreshLibrary()` path used on reconnect, or tap **Retry** on the
-   library's error state.
+1. **WebSocket push**: live notifications for library updates, playlist edits, artist images, and pins.
+2. **Delta sync & reconnect**: periodic `/v2/changes` polling (every 2 minutes while foregrounded) and automatic reload on reconnect.
+3. **Pull-to-refresh**: swipe down on the Library tab to force a refresh.
 
-If the library still looks stale after all three:
-
-- Confirm you're actually connected (Settings → Connection Status). A stale
-  library while *disconnected* is expected: you're seeing the last synced
-  snapshot, which is the point of offline mode.
-- Pull-to-refresh is the most reliable manual fix and exercises the same
-  reconnect and reload path used everywhere else in the app.
-- If songs that were removed on the server still appear in a *playlist*
-  specifically (not just the library list), that's expected until you run
-  **Clean Up Playlists** (see above). Library refresh and playlist cleanup
-  are deliberately separate so a rescan never silently deletes playlist
-  entries on your behalf.
+If the library still looks stale, check **Settings → Connection Status** (when disconnected, Ariami displays your last synced snapshot) and pull to refresh. If you use **Curate My Library**, check **Settings → Curate My Library** to make sure new artists or albums aren't excluded by your curation mode.
 
 ### Playlists show songs that won't play
 
-This is the same "song no longer on the server" situation covered under
-[A song gets skipped automatically](#a-song-gets-skipped-automatically) and
-is resolved the same way, with **Settings → Clean Up Playlists**.
+Songs removed from the server remain visible in playlists until you run **Settings → Clean Up Playlists** so a server rescan never silently deletes your playlist entries.
+
+### Ariami Wrapped won't open or asks for a server update
+
+`lib/screens/settings/stats/wrapped/wrapped_story_screen.dart` loads Wrapped directly from `/api/v2/listening/wrapped` on your server:
+
+- **"Connect to your Ariami server to open Wrapped."**: Wrapped requires an active online connection (turn off Offline Mode and check Connection Status).
+- **"Your server needs an update to support Ariami Wrapped."**: your server is running an older build that predates the `/api/v2/listening/wrapped` endpoint. Update your Ariami Desktop or CLI/Docker server to v5.5.0+.
+- **Opens straight to the Dossier instead of the story**: once you've viewed a year's story (`WrappedSeenState`), subsequent opens go directly to the Dossier. Tap the replay button inside the Dossier to watch the animated story deck again.
 
 ---
 
 ## Gathering logs and resetting app state
 
-**Logs:** this build prints extensively to the platform log with tagged
-prefixes you can filter on: `[Main]` (startup/audio-service init),
-`[AriamiAudioHandler]` (playback), `[DownloadManager]` (downloads),
-`[CacheManager]` (cache/eviction), `[NetworkMonitorService]`
-(connectivity changes), `[OfflinePlaybackService]` (offline-mode
-transitions), and `[LibraryController]`. Capture these with:
+**Capturing logs:** the client logs with searchable prefixes including `[Main]`, `[AriamiAudioHandler]`, `[Connect]`, `[DownloadManager]`, `[CacheManager]`, `[NetworkMonitorService]`, `[OfflinePlaybackService]`, and `[LibraryController]`.
 
-- **Android:** `adb logcat` while the app is running (filter with
-  `adb logcat | grep -i ariami` or one of the tags above), or `flutter run`
-  from source for combined Dart and platform output.
-- **iOS:** Xcode's device console (Window → Devices and Simulators → select
-  device → Open Console), or `flutter run` from source, which is by far the
-  easiest way to see the same `[Tag]` prefixed output live.
+- **Android**: run `adb logcat | grep -i ariami` (or filter for one of the tags above), or run `flutter run` from source.
+- **iOS**: open Xcode → **Window → Devices and Simulators** → select device → **Open Console**, or run `flutter run` from source.
 
-**Resetting app state:** the most complete reset built into the app is
-**Disconnect Server** (available on the Connection settings screen and on
-the login screen). Its confirmation is explicit about scope:
+**Resetting app state:** the cleanest built-in reset is **Disconnect Server** (in **Settings → Connection Status** or on the login screen):
 
-> *"This will forget this server, sign you out, and remove downloaded music
-> and cached server data from this phone. You will need to scan the QR code
-> again to reconnect."*
+> *"This will forget this server, sign you out, and remove downloaded music and cached server data from this phone. You will need to scan the QR code again to reconnect."*
 
-Under the hood (`lib/utils/app_local_data_reset.dart`,
-`clearAllLocalUserData`) this is a genuinely full local reset. It disconnects
-from and forgets the server, stops playback and clears the queue, deletes all
-downloads and all cache, wipes the local library-sync database, clears all
-local playlist data and pending sync actions, resets local listening stats
-(account-wide server stats for other devices are *not* touched; only this
-device's local copy is cleared), clears the profile image and playlist image
-cache, clears saved playback position/state, clears all `SharedPreferences`,
-and resets theme/quality/offline settings to defaults. Each step runs
-independently, so if one local store fails to clear (a locked file, say), the
-rest still run rather than aborting the whole reset. This is the right tool
-when the app is in a confusing state and you want to start completely clean,
-short of uninstalling.
+`clearAllLocalUserData` (`lib/utils/app_local_data_reset.dart`) disconnects and forgets the server, stops playback and clears the queue, deletes all downloads and caches, wipes the local library-sync SQLite database, clears local playlists and pending sync pushes, resets local listening stats (leaving server-side account stats for other devices untouched), clears profile/playlist image caches, wipes `SharedPreferences`, and resets theme/quality/offline settings to defaults. Each step runs independently so a single locked file won't abort the rest of the reset.
 
-If you only want to clear caches/downloads without fully forgetting the
-server and signing out, use the narrower **Settings → Manage Downloads →
-Clear All Downloads** / **Clear Song Cache** actions instead (see
-[Storage keeps filling up](#storage-keeps-filling-up)).
+To clear storage without signing out or forgetting the server, use **Settings → Manage Downloads → Clear All Downloads** or **Clear Song Cache** instead.

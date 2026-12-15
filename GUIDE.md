@@ -1,6 +1,6 @@
 # Ariami Developer Guide
 
-Guide for building Ariami from source.
+Guide for building Ariami from source (v5.5.0).
 
 ## Prerequisites
 
@@ -8,11 +8,12 @@ Guide for building Ariami from source.
   `dart build cli`, which needs **Dart 3.9+** (developed against 3.12)
 - **Flutter SDK**: latest stable. The Docker image pins **3.44.0** and the
   release workflows pin **3.44.6**
-- **Rust toolchain**: needed to build [Sonic](sonic/), the transcoding
-  library. The macOS desktop build stops with an error when `sonic/` or
-  `cargo` is missing; Windows and Linux warn and skip it when the source is
-  absent. A server without Sonic still runs, but medium and low quality
-  streaming is unavailable
+- **Rust toolchain**: needed to build [Sonic](sonic/), the embedded transcoding
+  library (`MP3`, `WAV`, `FLAC`, `M4A`, `AAC`, `ALAC`, `OGG`, `Opus`, `AIFF` →
+  `Opus`/`AAC`/`M4A`/`MP3`). The macOS desktop build stops with an error when
+  `sonic/` or `cargo` is missing; Windows and Linux warn and skip it when the
+  source is absent. A server without Sonic still runs, but medium and low
+  quality streaming is unavailable
 - **FFmpeg**: optional. Supplies `ffmpeg` for artwork resizing and `ffprobe`
   for reading tags from non-MP3 files and for transcode decisions. Transcoding
   itself runs through Sonic
@@ -28,6 +29,7 @@ Guide for building Ariami from source.
 # Install dependencies for all packages
 cd ariami_core && dart pub get && cd ..
 cd ariami_mobile && flutter pub get && cd ..
+cd ariami_web && flutter pub get && cd ..
 cd ariami_desktop && flutter pub get && cd ..
 cd ariami_cli && flutter pub get && cd ..
 ```
@@ -41,12 +43,27 @@ cd ariami_desktop
 flutter run -d macos    # or linux/windows
 ```
 
-### CLI Server
+### CLI Server (with Admin UI and Ariami Web at `/play/`)
 
 ```bash
+# Build the CLI web admin UI
 cd ariami_cli
-flutter build web -t lib/web/main.dart  # Build web UI first
+flutter build web -t lib/web/main.dart
+
+# Optional: build Ariami Web so /play/ is served locally
+cd ../ariami_web
+flutter build web --release --base-href /play/
+
+# Start the CLI server
+cd ../ariami_cli
 dart run bin/ariami_cli.dart start
+```
+
+### Web Player (Ariami Web)
+
+```bash
+cd ariami_web
+flutter run -d chrome --dart-define=ARIAMI_DEV_API_ORIGIN=http://localhost:8080
 ```
 
 ### Mobile App
@@ -62,11 +79,24 @@ flutter run
 
 ```bash
 cd ariami_mobile
-flutter build apk       # Android
-flutter build ios       # iOS
+flutter build apk --debug   # or see ariami_mobile/docs/BUILDING.md for signed release APKs
+flutter build ios           # iOS
 ```
 
-### Desktop
+### Web Player (Ariami Web)
+
+```bash
+cd ariami_web
+flutter build web --release --base-href /play/
+```
+
+When deploying alongside a server, place the built `ariami_web/build/web/`
+output at `web_player/` next to the server executable (or set
+`ARIAMI_WEB_PLAYER_DIR` to point to it). In a local checkout, the server checks
+`../ariami_web/build/web` automatically. See
+[ariami_web/docs/BUILDING.md](ariami_web/docs/BUILDING.md).
+
+### Desktop Server
 
 ```bash
 cd ariami_desktop
@@ -101,15 +131,19 @@ cd sonic
 cargo build --release --features aac-fdk --lib
 ```
 
+> Note: the Sonic transcoder's Rust build does not handle spaces in the repo
+> path. Keep your checkout in a path without spaces when compiling Sonic.
+
 The server looks for `libsonic_transcoder.dylib` (macOS),
 `libsonic_transcoder.so` (Linux) or `sonic_transcoder.dll` (Windows) in the
 loader's default paths, alongside the executable (`lib/`, `Frameworks/`), and in
 `sonic/target/release/` relative to the working directory. `ARIAMI_SONIC_LIB`
 sets an explicit path or library name that is tried first.
 
-### Docker (CLI server)
+### Docker (CLI server + Ariami Web + Sonic)
 
-Builds the web UI, the CLI binary and Sonic in one multi-stage image:
+Builds the CLI web admin UI, Ariami Web (`/play/`), the CLI binary, and Sonic
+in one multi-stage image:
 
 ```bash
 docker build -f ariami_cli/docker/Dockerfile -t ariami-cli .
@@ -145,12 +179,13 @@ Start over without losing your music files:
 
 **Setup/config only** clears setup progress, server config and saved
 connection details, but keeps the catalogue database and accounts. **Factory
-reset** removes the catalogue database, accounts, sessions, setup state and
-library caches, and disables start-on-boot. Both options stop a running server
-first and leave your music folder untouched. Without `-y`, both ask you to
-type `RESET` to confirm. A few per-account stores, such as listening stats,
-pins, hidden items, playlist edits and the TV licence, live in separate files
-and survive a factory reset; see [RESET.md](RESET.md) for the details.
+reset** removes the catalogue database, per-user library curation, accounts,
+sessions, setup state and library caches, and disables start-on-boot. Both
+options stop a running server first and leave your music folder untouched.
+Without `-y`, both ask you to type `RESET` to confirm. A few per-account
+stores, such as listening stats, pins, hidden items, playlist edits and the TV
+licence, live in separate files and survive a factory reset; see
+[RESET.md](RESET.md) for the details.
 
 The desktop app has the same two options under **Server tab → Danger Zone →
 Reset Ariami**; after a successful desktop reset the app closes so you can
@@ -179,6 +214,9 @@ variable does the same):
 dart run bin/ariami_cli.dart start --port 8081
 ```
 
+### `/play/` returns 404
+Build `ariami_web` with `--base-href /play/` (`cd ariami_web && flutter build web --release --base-href /play/`), or set `ARIAMI_WEB_PLAYER_DIR` to the built web player directory.
+
 ### Desktop not building
 ```bash
 flutter config --enable-macos-desktop   # or linux/windows
@@ -206,7 +244,7 @@ Run these tests to validate multi-user performance on Pi:
 
 #### 1. Basic Functionality
 - [ ] Server starts without errors
-- [ ] Web UI loads in browser
+- [ ] Admin web UI and `/play/` web player load in browser
 - [ ] QR code generates correctly
 - [ ] Mobile app connects via QR scan
 
@@ -294,9 +332,19 @@ Run the full test suite on Pi to verify implementation:
 (cd ariami_cli && flutter test)
 (cd ariami_desktop && flutter test)
 (cd ariami_mobile && flutter test)
+(cd ariami_web && flutter analyze)
 ```
 
 The core suite should pass in full. If tests fail on Pi but pass on desktop, check for:
 - Timing-sensitive tests (may need tolerance adjustments)
 - File system permission issues
 - Memory constraints
+
+## Package documentation
+
+- [ariami_core/docs/README.md](ariami_core/docs/README.md)
+- [ariami_cli/docs/README.md](ariami_cli/docs/README.md)
+- [ariami_desktop/docs/README.md](ariami_desktop/docs/README.md)
+- [ariami_mobile/docs/README.md](ariami_mobile/docs/README.md)
+- [ariami_web/docs/README.md](ariami_web/docs/README.md)
+- [docs/connect/README.md](docs/connect/README.md)
