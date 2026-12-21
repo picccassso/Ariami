@@ -91,8 +91,8 @@ just send playback and queue commands through the server. See
 
 ## Screenshots
 
-<p align="center"><img src="app%20photos/Ariami%20CLI/cli_overview.webp" alt="CLI web dashboard" height="130"> <img src="app%20photos/Ariami%20Desktop%20%28normal%20server%29/desktop_overview_1.webp" alt="Desktop Server dashboard" height="130"> <img src="app%20photos/Ariami%20Premium%20Desktop/desktop_fullplayer_4_visualiser.webp" alt="Desktop Player visualizer" height="130"> <img src="app%20photos/Ariami%20Mobile/mobile_player_2.webp" alt="Mobile player" height="130"> <img src="app%20photos/Ariami%20for%20tablets/tablet_library_alt.webp" alt="Tablet library" height="130"> <img src="app%20photos/Ariami%20TV/tv_home.webp" alt="TV home" height="130"></p>
-<p align="center"><sub>CLI web dashboard · Desktop Server · Desktop Player · Mobile · Tablet · TV</sub></p>
+<p align="center"><img src="app%20photos/Ariami%20CLI/cli_overview.webp" alt="CLI web dashboard" height="130"> <img src="app%20photos/Ariami%20Desktop%20%28normal%20server%29/desktop_overview_1.webp" alt="Desktop Server dashboard" height="130"> <img src="app%20photos/Ariami%20Premium%20Desktop/desktop_fullplayer_4_visualiser.webp" alt="Desktop Player visualizer" height="130"> <img src="app%20photos/Ariami%20Web/web_visualizer.webp" alt="Web player visualizer" height="130"> <img src="app%20photos/Ariami%20Mobile/mobile_player_2.webp" alt="Mobile player" height="130"> <img src="app%20photos/Ariami%20for%20tablets/tablet_library_alt.webp" alt="Tablet library" height="130"> <img src="app%20photos/Ariami%20TV/tv_home.webp" alt="TV home" height="130"></p>
+<p align="center"><sub>CLI web dashboard · Desktop Server · Desktop Player · Web · Mobile · Tablet · TV</sub></p>
 
 <details>
 <summary><strong>CLI web dashboard</strong> (5 screenshots)</summary>
@@ -136,6 +136,21 @@ just send playback and queue commands through the server. See
 <p align="center"><img src="app%20photos/Ariami%20Premium%20Desktop/desktop_settings_3_playback.webp" alt="Playback" width="48%"> <img src="app%20photos/Ariami%20Premium%20Desktop/desktop_settings_4_listeningstats.webp" alt="Listening stats" width="48%"></p>
 <p align="center"><img src="app%20photos/Ariami%20Premium%20Desktop/desktop_settings_5_updates.webp" alt="Software updates" width="48%"> <img src="app%20photos/Ariami%20Premium%20Desktop/desktop_settings_6_account.webp" alt="Account" width="48%"></p>
 <p align="center"><img src="app%20photos/Ariami%20Premium%20Desktop/desktop_settings_7_license.webp" alt="Licence" width="48%"> <img src="app%20photos/Ariami%20Premium%20Desktop/desktop_settings_8_hidden_items.webp" alt="Hidden items" width="48%"></p>
+
+</details>
+<details>
+<summary><strong>Web player</strong> (9 screenshots, built in at <code>/play/</code>)</summary>
+
+#### Home, library, and search
+
+<p align="center"><img src="app%20photos/Ariami%20Web/web_home.webp" alt="Web home" width="48%"> <img src="app%20photos/Ariami%20Web/web_album.webp" alt="Web album" width="48%"></p>
+<p align="center"><img src="app%20photos/Ariami%20Web/web_playlist.webp" alt="Web playlist" width="48%"> <img src="app%20photos/Ariami%20Web/web_discover.webp" alt="Web library" width="48%"></p>
+<p align="center"><img src="app%20photos/Ariami%20Web/web_search.webp" alt="Web search" width="48%"></p>
+
+#### Full-screen player, visualizer, and settings
+
+<p align="center"><img src="app%20photos/Ariami%20Web/web_fullplayer.webp" alt="Web full-screen player" width="48%"> <img src="app%20photos/Ariami%20Web/web_visualizer.webp" alt="Web music visualizer" width="48%"></p>
+<p align="center"><img src="app%20photos/Ariami%20Web/web_settings_appearance.webp" alt="Web appearance settings" width="48%"> <img src="app%20photos/Ariami%20Web/web_settings_playback.webp" alt="Web playback settings" width="48%"></p>
 
 </details>
 <details>
@@ -190,13 +205,13 @@ landscape player (plus a compact split-screen portrait player).
 
 </details>
 <details>
-<summary><strong>TV</strong> (8 screenshots)</summary>
+<summary><strong>TV</strong> (9 screenshots)</summary>
 
 #### Home and browse
 
 <p align="center"><img src="app%20photos/Ariami%20TV/tv_home.webp" alt="Home" width="48%"> <img src="app%20photos/Ariami%20TV/tv_albums.webp" alt="Albums" width="48%"></p>
 <p align="center"><img src="app%20photos/Ariami%20TV/tv_album.webp" alt="Album" width="48%"> <img src="app%20photos/Ariami%20TV/tv_album_alt.webp" alt="Album" width="48%"></p>
-<p align="center"><img src="app%20photos/Ariami%20TV/tv_search.webp" alt="Search" width="48%"></p>
+<p align="center"><img src="app%20photos/Ariami%20TV/tv_playlists.webp" alt="Playlists" width="48%"> <img src="app%20photos/Ariami%20TV/tv_search.webp" alt="Search" width="48%"></p>
 
 #### Now playing and Ariami Connect
 
