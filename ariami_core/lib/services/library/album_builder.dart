@@ -129,11 +129,15 @@ class AlbumBuilder {
   }
 
   /// Builds library structure and cheaply detects embedded artwork per album.
-  Future<LibraryStructure> buildLibraryAsync(List<SongMetadata> songs) async {
+  Future<LibraryStructure> buildLibraryAsync(
+    List<SongMetadata> songs, {
+    void Function(int completed, int total)? onArtworkProgress,
+  }) async {
     final structure = buildLibrary(songs);
     final enrichedAlbums = await enrichAlbumsWithEmbeddedArtwork(
       structure.albums,
       _metadataExtractor,
+      onProgress: onArtworkProgress,
     );
     return LibraryStructure(
       albums: enrichedAlbums,
@@ -145,24 +149,62 @@ class AlbumBuilder {
   /// Confirms embedded artwork for albums that only had sidecar-less lazy paths.
   static Future<Map<String, Album>> enrichAlbumsWithEmbeddedArtwork(
     Map<String, Album> albums,
-    MetadataExtractor extractor,
-  ) async {
+    MetadataExtractor extractor, {
+    void Function(int completed, int total)? onProgress,
+  }) async {
     final enriched = <String, Album>{};
+    final needsProbe =
+        <({String key, Album album, List<SongMetadata> songs})>[];
 
     for (final entry in albums.entries) {
       var album = entry.value;
       if (!album.hasArtwork) {
+        SongMetadata? knownArtSong;
+        final unknownSongs = <SongMetadata>[];
         for (final song in album.songs) {
-          if (await extractor.hasEmbeddedArtwork(song.filePath)) {
-            album = album.copyWith(
-              hasArtwork: true,
-              artworkPath: song.filePath,
-            );
+          if (song.hasEmbeddedArtwork == true) {
+            knownArtSong = song;
             break;
           }
+          if (song.hasEmbeddedArtwork == null) {
+            unknownSongs.add(song);
+          }
+        }
+        if (knownArtSong != null) {
+          album = album.copyWith(
+            hasArtwork: true,
+            artworkPath: knownArtSong.filePath,
+          );
+        } else if (unknownSongs.isNotEmpty) {
+          needsProbe.add((key: entry.key, album: album, songs: unknownSongs));
         }
       }
       enriched[entry.key] = album;
+    }
+
+    const batchSize = 8;
+    final total = needsProbe.length;
+    for (var i = 0; i < total; i += batchSize) {
+      final end = i + batchSize < total ? i + batchSize : total;
+      final batch = needsProbe.sublist(i, end);
+      final updates = await Future.wait(batch.map((item) async {
+        for (final song in item.songs) {
+          if (await extractor.hasEmbeddedArtwork(song.filePath)) {
+            return (
+              key: item.key,
+              album: item.album.copyWith(
+                hasArtwork: true,
+                artworkPath: song.filePath,
+              ),
+            );
+          }
+        }
+        return (key: item.key, album: item.album);
+      }));
+      for (final update in updates) {
+        enriched[update.key] = update.album;
+      }
+      onProgress?.call(end, total);
     }
 
     return enriched;

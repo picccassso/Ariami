@@ -97,7 +97,14 @@ class ServerSetupCallbacks {
     int skippedFileCount = 0;
     String currentStatus = 'Initializing...';
 
-    if (library != null) {
+    if (isScanning) {
+      final managerProgress = _httpServer.libraryManager.scanProgress;
+      final managerMessage = _httpServer.libraryManager.scanStatusMessage;
+      progress = managerProgress > 0 ? managerProgress : 0.0;
+      currentStatus = managerMessage.isNotEmpty
+          ? managerMessage
+          : 'Scanning music library...';
+    } else if (library != null) {
       progress = 1.0;
       songsFound = library.totalSongs;
       albumsFound = library.totalAlbums;
@@ -105,9 +112,6 @@ class ServerSetupCallbacks {
       skippedFileCount =
           _httpServer.libraryManager.latestScanDiagnostics.skippedFileCount;
       currentStatus = 'Scan complete!';
-    } else if (isScanning) {
-      progress = 0.5;
-      currentStatus = 'Scanning music library...';
     }
 
     final availability = _httpServer.libraryManager.musicAvailability;

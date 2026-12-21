@@ -5,6 +5,8 @@ extension _LibraryControllerLoading on LibraryController {
     final client = _client;
     if (client == null) return;
     _isLoading = true;
+    _loadingAlbumsCount = 0;
+    _loadingSongsCount = 0;
     _error = null;
     _notifyListeners();
     try {
@@ -151,6 +153,9 @@ extension _LibraryControllerLoading on LibraryController {
         for (final playlist in page.playlists) {
           _bootstrapPlaylists[playlist.id] = playlist;
         }
+        _loadingAlbumsCount = _bootstrapAlbums.length;
+        _loadingSongsCount = _bootstrapSongs.length;
+        _notifyListeners();
         // The minimum token across pages is the safe delta resume point:
         // anything committed after it gets replayed by /v2/changes, and
         // replaying an upsert twice is harmless. (Taking the last page's

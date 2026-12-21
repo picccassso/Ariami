@@ -130,6 +130,9 @@ extension _LibraryManagerScanningPart on LibraryManager {
     _monitorMusicFolder(folderPath);
     final generation = ++_scanGeneration;
     _isScanning = true;
+    _scanProgress = 0.0;
+    _scanStage = 'collecting';
+    _scanStatusMessage = 'Scanning media library...';
     if (!_musicAvailability.needsAttention) {
       _musicAvailability = MusicAvailability.checking;
     }
@@ -179,6 +182,9 @@ extension _LibraryManagerScanningPart on LibraryManager {
         folderPath,
         onProgress: (progress) {
           final message = progress.message ?? 'Scanning media library...';
+          _scanStage = progress.stage;
+          _scanProgress = (progress.percentage.clamp(0, 100) / 100).toDouble();
+          _scanStatusMessage = message;
           print('[LibraryManager] [${progress.stage}] $message '
               '(${progress.percentage.toStringAsFixed(1)}%)');
           onProgress?.call(progress.stage, message, progress.percentage);
@@ -253,6 +259,11 @@ extension _LibraryManagerScanningPart on LibraryManager {
         _lastScanTime = DateTime.now();
         _resetDurationsForRescan();
 
+        _scanStage = 'finalizing';
+        _scanProgress = 0.96;
+        _scanStatusMessage = 'Saving library catalog...';
+        onProgress?.call('finalizing', _scanStatusMessage, 96.0);
+
         if (_metadataCache != null && result.updatedCache != null) {
           _metadataCache!.importFromIsolate(result.updatedCache!);
           await _metadataCache!.save();
@@ -281,6 +292,11 @@ extension _LibraryManagerScanningPart on LibraryManager {
         // Reattach even when a returning mount uses the same path.
         _stopWatchingFolder();
         _startWatchingFolder(folderPath);
+
+        _scanStage = 'complete';
+        _scanProgress = 1.0;
+        _scanStatusMessage = 'Scan complete!';
+        onProgress?.call('complete', _scanStatusMessage, 100.0);
 
         _notifyScanComplete();
         _scheduleBackgroundThumbnailPrecompute();

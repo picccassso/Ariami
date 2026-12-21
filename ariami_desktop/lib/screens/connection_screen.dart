@@ -134,6 +134,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
 
     try {
       await _serverInit.configureLibraryCacheAndFeatureFlags(_httpServer);
+      await _serverInit.ensureTranscodingAndArtworkServices(_httpServer);
       ServerInitializationService.configureNetworkDiscovery(
         _httpServer,
         _tailscaleService,

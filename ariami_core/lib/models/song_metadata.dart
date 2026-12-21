@@ -38,6 +38,8 @@ class SongMetadata {
 
   final String? lyrics;
 
+  final bool? hasEmbeddedArtwork;
+
   static final RegExp _instrumentalPattern =
       RegExp(r'\binstrumentals?\b|\binst\.|\(inst\)', caseSensitive: false);
 
@@ -70,6 +72,7 @@ class SongMetadata {
     this.modifiedTime,
     this.hasLyrics = false,
     this.lyrics,
+    this.hasEmbeddedArtwork,
   });
 
   SongMetadata copyWith({
@@ -90,6 +93,7 @@ class SongMetadata {
     DateTime? modifiedTime,
     bool? hasLyrics,
     String? lyrics,
+    bool? hasEmbeddedArtwork,
   }) {
     return SongMetadata(
       filePath: filePath ?? this.filePath,
@@ -109,6 +113,7 @@ class SongMetadata {
       modifiedTime: modifiedTime ?? this.modifiedTime,
       hasLyrics: hasLyrics ?? this.hasLyrics,
       lyrics: lyrics ?? this.lyrics,
+      hasEmbeddedArtwork: hasEmbeddedArtwork ?? this.hasEmbeddedArtwork,
     );
   }
 
@@ -139,6 +144,7 @@ class SongMetadata {
       if (modifiedTime != null) 'modifiedTime': modifiedTime!.toIso8601String(),
       'hasLyrics': hasLyrics,
       if (lyrics != null) 'lyrics': lyrics,
+      if (hasEmbeddedArtwork != null) 'hasEmbeddedArtwork': hasEmbeddedArtwork,
     };
   }
 
@@ -162,6 +168,7 @@ class SongMetadata {
           : null,
       hasLyrics: json['hasLyrics'] as bool? ?? false,
       lyrics: json['lyrics'] as String?,
+      hasEmbeddedArtwork: json['hasEmbeddedArtwork'] as bool?,
       // albumArt is not cached - extracted lazily
     );
   }

@@ -6,7 +6,9 @@ import 'package:ariami_core/models/feature_flags.dart';
 import 'package:ariami_core/models/library_structure.dart';
 import 'package:ariami_core/models/song_metadata.dart';
 import 'package:ariami_core/services/catalog/catalog_repository.dart';
+import 'package:ariami_core/services/library/album_builder.dart';
 import 'package:ariami_core/services/library/library_manager.dart';
+import 'package:ariami_core/services/library/metadata_extractor.dart';
 import 'package:path/path.dart' as p;
 import 'package:crypto/crypto.dart';
 import 'package:test/test.dart';
@@ -118,7 +120,106 @@ void main() {
         await tempDir.delete(recursive: true);
       }
     });
+
+    test('backfills catalog when catalog writes are enabled after load',
+        () async {
+      final tempDir = await Directory.systemTemp.createTemp('ariami_backfill_');
+      try {
+        manager.setCachePath(p.join(tempDir.path, 'metadata_cache.json'));
+        manager.setFeatureFlags(const AriamiFeatureFlags());
+        manager.setLibraryForTesting(
+          const LibraryStructure(
+            albums: {},
+            standaloneSongs: [
+              SongMetadata(
+                filePath: '/music/backfill.mp3',
+                title: 'Backfill',
+                artist: 'Artist',
+                duration: 120,
+              ),
+            ],
+          ),
+        );
+        expect(manager.latestToken, 0);
+
+        manager.setFeatureFlags(const AriamiFeatureFlags(enableV2Api: true));
+
+        expect(manager.latestToken, greaterThan(0));
+        final repo = manager.createCatalogRepository()!;
+        expect(repo.listSongsPage(limit: 10).items, hasLength(1));
+      } finally {
+        manager.clear();
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('enrichAlbumsWithEmbeddedArtwork only probes unknown songs', () async {
+      final extractor = _CountingMetadataExtractor();
+      final albums = <String, Album>{
+        'known-art': const Album(
+          id: 'known-art',
+          title: 'Known Art',
+          artist: 'Artist',
+          songs: [
+            SongMetadata(
+              filePath: '/music/a1.mp3',
+              hasEmbeddedArtwork: true,
+            ),
+            SongMetadata(
+              filePath: '/music/a2.mp3',
+              hasEmbeddedArtwork: false,
+            ),
+          ],
+        ),
+        'known-none': const Album(
+          id: 'known-none',
+          title: 'Known None',
+          artist: 'Artist',
+          songs: [
+            SongMetadata(
+              filePath: '/music/b1.mp3',
+              hasEmbeddedArtwork: false,
+            ),
+            SongMetadata(
+              filePath: '/music/b2.mp3',
+              hasEmbeddedArtwork: false,
+            ),
+          ],
+        ),
+        'unknown': const Album(
+          id: 'unknown',
+          title: 'Unknown',
+          artist: 'Artist',
+          songs: [
+            SongMetadata(filePath: '/music/unknown-with-art.mp3'),
+            SongMetadata(filePath: '/music/unknown-other.mp3'),
+          ],
+        ),
+      };
+
+      final enriched = await AlbumBuilder.enrichAlbumsWithEmbeddedArtwork(
+        albums,
+        extractor,
+      );
+
+      expect(enriched['known-art']!.hasArtwork, isTrue);
+      expect(enriched['known-art']!.artworkPath, '/music/a1.mp3');
+      expect(enriched['known-none']!.hasArtwork, isFalse);
+      expect(enriched['unknown']!.hasArtwork, isTrue);
+      expect(enriched['unknown']!.artworkPath, '/music/unknown-with-art.mp3');
+      expect(extractor.probedPaths, ['/music/unknown-with-art.mp3']);
+    });
   });
+}
+
+class _CountingMetadataExtractor extends MetadataExtractor {
+  final List<String> probedPaths = [];
+
+  @override
+  Future<bool> hasEmbeddedArtwork(String filePath) async {
+    probedPaths.add(filePath);
+    return filePath.endsWith('unknown-with-art.mp3');
+  }
 }
 
 LibraryStructure _largeLibrary({

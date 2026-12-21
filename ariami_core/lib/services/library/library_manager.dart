@@ -100,6 +100,9 @@ class LibraryManager {
   LibraryStructure? _library;
   DateTime? _lastScanTime;
   bool _isScanning = false;
+  double _scanProgress = 0.0;
+  String _scanStage = '';
+  String _scanStatusMessage = '';
   MusicAvailability _musicAvailability = MusicAvailability.unknown;
   String? _configuredFolderPath;
   Timer? _availabilityTimer;
@@ -235,6 +238,12 @@ class LibraryManager {
 
   bool get isScanning => _isScanning;
 
+  double get scanProgress => _scanProgress;
+
+  String get scanStage => _scanStage;
+
+  String get scanStatusMessage => _scanStatusMessage;
+
   bool get durationsReady => _durationsReady;
 
   ScanDiagnostics get latestScanDiagnostics => _latestScanDiagnostics;
@@ -274,7 +283,30 @@ class LibraryManager {
   int get latestToken => _latestCatalogToken;
 
   void setFeatureFlags(AriamiFeatureFlags flags) {
+    final couldWriteCatalog = _shouldWriteCatalog;
     _featureFlags = flags;
+    if (!couldWriteCatalog &&
+        _shouldWriteCatalog &&
+        _library != null &&
+        _catalogWriter != null &&
+        _latestCatalogToken == 0) {
+      try {
+        final result = _catalogWriter!.writeFullSnapshot(
+          library: _library!,
+          songIdForPath: generateSongId,
+        );
+        _latestCatalogToken = result.latestToken;
+        print('[LibraryManager] Backfilled catalog snapshot '
+            '(albums: +${result.upsertedAlbumCount}, '
+            'songs: +${result.upsertedSongCount}, '
+            'playlists: +${result.upsertedPlaylistCount}, '
+            'latestToken: ${result.latestToken})');
+      } catch (e, stackTrace) {
+        print(
+            '[LibraryManager] WARNING: Failed to backfill catalog snapshot: $e');
+        print('[LibraryManager] Catalog backfill stack trace: $stackTrace');
+      }
+    }
   }
 
   bool get _shouldWriteCatalog =>

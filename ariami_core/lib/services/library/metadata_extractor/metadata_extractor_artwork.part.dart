@@ -10,13 +10,11 @@ extension _MetadataExtractorArtworkPart on MetadataExtractor {
 
       final extension = p.extension(filePath).toLowerCase();
       final fileStat = await file.stat();
-      final tags = await _readTagsOptimized(file, fileStat.size);
+      final tags = (await _readTagsOptimized(file, fileStat.size)).tags;
       if (_extractArtworkFromTags(tags) != null) return true;
 
       if (extension == '.mp3') {
-        if (await _readId3v2Artwork(file, extractBytes: false) != null) {
-          return true;
-        }
+        return await _readId3v2Artwork(file, extractBytes: false) != null;
       }
 
       final probed = await _probeWithFfprobe(filePath);
@@ -41,7 +39,7 @@ extension _MetadataExtractorArtworkPart on MetadataExtractor {
       final fileSize = fileStat.size;
       final extension = p.extension(filePath).toLowerCase();
 
-      final optimizedTags = await _readTagsOptimized(file, fileSize);
+      final optimizedTags = (await _readTagsOptimized(file, fileSize)).tags;
       final parsedArtwork = _extractArtworkFromTags(optimizedTags);
       if (parsedArtwork != null) return parsedArtwork;
 
@@ -167,6 +165,36 @@ extension _MetadataExtractorArtworkPart on MetadataExtractor {
   /// bounded to the declared tag section and supports v2.3/v2.4 frame sizes.
   /// In detection mode an empty list is returned once valid image bytes are
   /// found, avoiding a second copy of the full cover.
+  List<int>? _readId3v2ArtworkFromBytes(
+    List<int> bytes, {
+    required bool extractBytes,
+  }) {
+    if (bytes.length < 10 ||
+        bytes[0] != 0x49 ||
+        bytes[1] != 0x44 ||
+        bytes[2] != 0x33) {
+      return null;
+    }
+
+    final majorVersion = bytes[3];
+    if (majorVersion != 3 && majorVersion != 4) return null;
+
+    final tagSize = _syncSafeInt(bytes, 6);
+    if (tagSize <= 0 ||
+        tagSize > bytes.length - 10 ||
+        tagSize > MetadataExtractor._maxTagSectionBytes) {
+      return null;
+    }
+
+    return _scanId3v2Apic(
+      bytes,
+      majorVersion: majorVersion,
+      start: 10,
+      end: 10 + tagSize,
+      extractBytes: extractBytes,
+    );
+  }
+
   Future<List<int>?> _readId3v2Artwork(
     File file, {
     required bool extractBytes,
@@ -195,34 +223,49 @@ extension _MetadataExtractorArtworkPart on MetadataExtractor {
 
       await raf.setPosition(10);
       final body = await raf.read(tagSize);
-      var offset = 0;
-
-      var frameCount = 0;
-      while (offset + 10 <= body.length && frameCount++ < 10000) {
-        final frameId = String.fromCharCodes(body.sublist(offset, offset + 4));
-        if (!RegExp(r'^[A-Z0-9]{4}$').hasMatch(frameId)) break;
-
-        final frameSize = majorVersion == 4
-            ? _syncSafeInt(body, offset + 4)
-            : _bigEndianInt(body, offset + 4);
-        final frameStart = offset + 10;
-        final frameEnd = frameStart + frameSize;
-        if (frameSize <= 0 || frameEnd > body.length) break;
-
-        if (frameId == 'APIC') {
-          final image = _extractApicBytes(
-            body.sublist(frameStart, frameEnd),
-            extractBytes: extractBytes,
-          );
-          if (image != null) return image;
-        }
-
-        offset = frameEnd;
-      }
+      return _scanId3v2Apic(
+        body,
+        majorVersion: majorVersion,
+        start: 0,
+        end: body.length,
+        extractBytes: extractBytes,
+      );
     } catch (_) {
       return null;
     } finally {
       await raf?.close();
+    }
+  }
+
+  List<int>? _scanId3v2Apic(
+    List<int> body, {
+    required int majorVersion,
+    required int start,
+    required int end,
+    required bool extractBytes,
+  }) {
+    var offset = start;
+    var frameCount = 0;
+    while (offset + 10 <= end && frameCount++ < 10000) {
+      final frameId = String.fromCharCodes(body.sublist(offset, offset + 4));
+      if (!RegExp(r'^[A-Z0-9]{4}$').hasMatch(frameId)) break;
+
+      final frameSize = majorVersion == 4
+          ? _syncSafeInt(body, offset + 4)
+          : _bigEndianInt(body, offset + 4);
+      final frameStart = offset + 10;
+      final frameEnd = frameStart + frameSize;
+      if (frameSize <= 0 || frameEnd > end) break;
+
+      if (frameId == 'APIC') {
+        final image = _extractApicBytes(
+          body.sublist(frameStart, frameEnd),
+          extractBytes: extractBytes,
+        );
+        if (image != null) return image;
+      }
+
+      offset = frameEnd;
     }
     return null;
   }

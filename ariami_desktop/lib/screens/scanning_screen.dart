@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:path/path.dart' as p;
 import 'package:ariami_core/ariami_core.dart';
 
 import '../onboarding/onboarding_copy.dart';
 import '../onboarding/setup_scaffold.dart';
+import '../services/server_initialization_service.dart';
 import '../utils/constants.dart';
 
 class ScanningScreen extends StatefulWidget {
@@ -31,6 +30,7 @@ class _ScanningScreenState extends State<ScanningScreen> {
   int _songCount = 0;
   int _scannedFileCount = 0;
   int _skippedFileCount = 0;
+  double _progress = 0;
 
   @override
   void initState() {
@@ -43,15 +43,23 @@ class _ScanningScreenState extends State<ScanningScreen> {
       _status = 'Scanning media library...';
       _hasFailed = false;
       _isComplete = false;
+      _progress = 0;
     });
 
     try {
-      // Configure metadata cache for fast re-scans
-      final appDir = await getApplicationSupportDirectory();
-      final cachePath = p.join(appDir.path, 'metadata_cache.json');
-      _httpServer.libraryManager.setCachePath(cachePath);
+      await ServerInitializationService()
+          .configureLibraryCacheAndFeatureFlags(_httpServer);
 
-      await _httpServer.libraryManager.scanMusicFolder(widget.musicFolderPath);
+      await _httpServer.libraryManager.scanMusicFolder(
+        widget.musicFolderPath,
+        onProgress: (stage, message, percentage) {
+          if (!mounted) return;
+          setState(() {
+            _status = message;
+            _progress = (percentage.clamp(0, 100) / 100).toDouble();
+          });
+        },
+      );
       if (_httpServer.libraryManager.library == null) {
         throw StateError('The music library scan did not complete.');
       }
@@ -60,6 +68,7 @@ class _ScanningScreenState extends State<ScanningScreen> {
       if (!mounted) return;
       setState(() {
         _isComplete = true;
+        _progress = 1;
         _albumCount = _httpServer.libraryManager.library?.totalAlbums ?? 0;
         _songCount = _httpServer.libraryManager.library?.totalSongs ?? 0;
         _scannedFileCount = _httpServer.libraryManager.latestScannedFileCount;
@@ -105,10 +114,11 @@ class _ScanningScreenState extends State<ScanningScreen> {
                   color: AppColors.danger,
                 ),
               ] else if (!_isComplete) ...[
-                const SizedBox(
+                SizedBox(
                   width: 60,
                   height: 60,
                   child: CircularProgressIndicator(
+                    value: _progress > 0 ? _progress : null,
                     strokeWidth: 4,
                     color: AppColors.textPrimary,
                   ),
@@ -163,6 +173,26 @@ class _ScanningScreenState extends State<ScanningScreen> {
                   style: const TextStyle(
                       fontSize: 16, color: AppColors.textSecondary),
                   textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: 320,
+                  child: LinearProgressIndicator(
+                    value: _progress > 0 ? _progress : null,
+                    minHeight: 8,
+                    borderRadius: BorderRadius.circular(999),
+                    color: AppColors.textPrimary,
+                    backgroundColor: AppColors.surfaceHigh,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '${(_progress * 100).round()}%',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ] else ...[
                 const SizedBox(height: 24),

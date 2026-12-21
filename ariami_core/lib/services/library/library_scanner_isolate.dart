@@ -301,6 +301,17 @@ class LibraryScannerIsolate {
       final scanResult = await _collectAudioFiles(
         folderPath,
         approvedPlaylistFolderPaths: approvedPlaylistFolderPaths,
+        onFileDiscovered: (count) {
+          final pct = (count / 2000.0 * 9.0).clamp(0.0, 9.0);
+          _sendProgress(
+            sendPort,
+            'collecting',
+            count,
+            0,
+            pct,
+            'Scanning for audio files... ($count found)',
+          );
+        },
       );
       final audioFiles = scanResult.files;
       final playlistFolders = scanResult.playlistFolders;
@@ -531,8 +542,21 @@ class LibraryScannerIsolate {
           .toList();
 
       final albumBuilder = AlbumBuilder(metadataExtractor: extractor);
-      final baseLibrary =
-          await albumBuilder.buildLibraryAsync(albumCandidateSongs);
+      final baseLibrary = await albumBuilder.buildLibraryAsync(
+        albumCandidateSongs,
+        onArtworkProgress: (completed, total) {
+          if (total <= 0) return;
+          final pct = 85.0 + (completed / total) * 10.0;
+          _sendProgress(
+            sendPort,
+            'albums',
+            completed,
+            total,
+            pct,
+            'Checking album artwork ($completed/$total)...',
+          );
+        },
+      );
 
       // Step 5: Build folder playlists
       // First, build a map from duplicate file paths to their "original" paths
@@ -597,19 +621,13 @@ class LibraryScannerIsolate {
         duplicateToOriginalPath: duplicateToOriginalPath,
       );
 
-      final cacheStats = existingCache.isNotEmpty
-          ? ' (cache: $cacheHits hits, $cacheMisses extractions)'
-          : '';
-      final playlistStats = folderPlaylistsList.isNotEmpty
-          ? ', ${folderPlaylistsList.length} playlists'
-          : '';
       _sendProgress(
           sendPort,
-          'complete',
+          'finalizing',
           library.totalSongs,
           library.totalSongs,
-          100.0,
-          'Scan complete: ${library.totalAlbums} albums, ${library.totalSongs} songs$playlistStats$cacheStats');
+          95.0,
+          'Finalizing library...');
 
       sendPort.send(ScanResultMessage(
         type: ScanMessageType.complete,
@@ -760,6 +778,7 @@ class LibraryScannerIsolate {
       })> _collectAudioFiles(
     String folderPath, {
     Set<String> approvedPlaylistFolderPaths = const {},
+    void Function(int foundCount)? onFileDiscovered,
   }) async {
     final files = <String>[];
     final playlistFolders = <String, List<String>>{};
@@ -806,6 +825,9 @@ class LibraryScannerIsolate {
           final ext = path.extension(entity.path).toLowerCase();
           if (FileScanner.supportedExtensions.contains(ext)) {
             files.add(entity.path);
+            if (onFileDiscovered != null && files.length % 200 == 0) {
+              onFileDiscovered(files.length);
+            }
 
             for (final playlistPath in playlistPaths) {
               if (entity.path.startsWith('$playlistPath${path.separator}')) {

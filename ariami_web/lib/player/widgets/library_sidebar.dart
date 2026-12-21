@@ -43,6 +43,81 @@ class LibrarySidebar extends StatefulWidget {
   State<LibrarySidebar> createState() => _LibrarySidebarState();
 }
 
+class _SidebarLoadingPlaceholders extends StatelessWidget {
+  const _SidebarLoadingPlaceholders({required this.collapsed});
+
+  final bool collapsed;
+
+  static const _titleFactors = [0.72, 0.56, 0.80, 0.62, 0.68, 0.48];
+  static const _subtitleFactors = [0.44, 0.36, 0.52, 0.38, 0.46, 0.32];
+
+  @override
+  Widget build(BuildContext context) {
+    final fill = context.colors.surfaceHigh;
+    return ListView.builder(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.symmetric(
+        horizontal: collapsed ? 8 : 12,
+        vertical: 8,
+      ),
+      itemCount: _titleFactors.length,
+      itemBuilder: (context, index) {
+        final box = Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(PlayerTheme.coverRadius),
+          ),
+        );
+        if (collapsed) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Center(child: box),
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Row(
+            children: [
+              box,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FractionallySizedBox(
+                      widthFactor: _titleFactors[index],
+                      child: Container(
+                        height: 11,
+                        decoration: BoxDecoration(
+                          color: fill,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    FractionallySizedBox(
+                      widthFactor: _subtitleFactors[index],
+                      child: Container(
+                        height: 9,
+                        decoration: BoxDecoration(
+                          color: fill,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _LibrarySidebarState extends State<LibrarySidebar> {
   /// The kinds the list is narrowed to. Empty is "All" — every kind shows —
   /// so combinations are reachable: picking Albums and Playlists is how you
@@ -211,7 +286,7 @@ class _LibrarySidebarState extends State<LibrarySidebar> {
   Widget _buildList(
       BuildContext context, LibraryController library, bool collapsed) {
     if (library.isLoading && !library.hasContent) {
-      return const SizedBox.shrink();
+      return _SidebarLoadingPlaceholders(collapsed: collapsed);
     }
     if (library.error != null && !library.hasContent) {
       if (collapsed) return const SizedBox.shrink();

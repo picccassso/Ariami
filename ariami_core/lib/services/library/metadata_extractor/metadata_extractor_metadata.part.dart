@@ -14,7 +14,9 @@ extension _MetadataExtractorMetadataPart on MetadataExtractor {
       final modifiedTime = fileStat.modified;
 
       // Read metadata using optimized tag reading (reads only tag sections, not entire file)
-      final tags = await _readTagsOptimized(file, fileSize);
+      final tagRead = await _readTagsOptimized(file, fileSize);
+      final tags = tagRead.tags;
+      final id3v2Bytes = tagRead.id3v2Bytes;
 
       // Extract metadata from tags. Source rank makes precedence independent
       // of parser iteration order: ID3v2 > unknown/other > legacy ID3v1.
@@ -147,65 +149,77 @@ extension _MetadataExtractorMetadataPart on MetadataExtractor {
       // ffprobe is the cross-format parser and a per-field fallback for MP3
       // fields that the primary parser omitted or rejected.
       Map<String, String>? probedTags;
-      if (shouldProbe) {
-        final probed = await _probeWithFfprobe(filePath);
-        if (probed != null) {
-          probedTags = probed.tags;
-          String? probe(List<String> keys) {
-            for (final key in keys) {
-              final value = probed.tags[key];
-              if (value != null) return value;
-            }
-            return null;
+      final probed = shouldProbe ? await _probeWithFfprobe(filePath) : null;
+      if (probed != null) {
+        probedTags = probed.tags;
+        String? probe(List<String> keys) {
+          for (final key in keys) {
+            final value = probed.tags[key];
+            if (value != null) return value;
           }
+          return null;
+        }
 
-          final fallbackFields = <String>{};
-          String? fallbackText(
-            String field,
-            String? current,
-            List<String> keys,
-          ) {
-            if (!_needsFallback(current, field: field)) return current;
-            final fallback = _fixEncoding(probe(keys));
-            if (_needsFallback(fallback, field: field)) return current;
-            fallbackFields.add(field);
-            return fallback;
-          }
+        final fallbackFields = <String>{};
+        String? fallbackText(
+          String field,
+          String? current,
+          List<String> keys,
+        ) {
+          if (!_needsFallback(current, field: field)) return current;
+          final fallback = _fixEncoding(probe(keys));
+          if (_needsFallback(fallback, field: field)) return current;
+          fallbackFields.add(field);
+          return fallback;
+        }
 
-          title = fallbackText('title', title, ['title']);
-          artist = fallbackText('artist', artist, ['artist', 'artists']);
-          album = fallbackText('album', album, ['album']);
-          albumArtist = fallbackText(
-              'album_artist', albumArtist, ['album_artist', 'albumartist']);
-          genre = fallbackText('genre', genre, ['genre']);
+        title = fallbackText('title', title, ['title']);
+        artist = fallbackText('artist', artist, ['artist', 'artists']);
+        album = fallbackText('album', album, ['album']);
+        albumArtist = fallbackText(
+            'album_artist', albumArtist, ['album_artist', 'albumartist']);
+        genre = fallbackText('genre', genre, ['genre']);
 
-          if (year == null) {
-            year = _parseYear(probe(['date', 'year', 'originaldate']));
-            if (year != null) fallbackFields.add('date');
-          }
+        if (year == null) {
+          year = _parseYear(probe(['date', 'year', 'originaldate']));
+          if (year != null) fallbackFields.add('date');
+        }
 
-          if (trackNumber == null) {
-            trackNumber = _parsePosition(probe(['track', 'tracknumber']));
-            if (trackNumber != null) fallbackFields.add('track');
-          }
+        if (trackNumber == null) {
+          trackNumber = _parsePosition(probe(['track', 'tracknumber']));
+          if (trackNumber != null) fallbackFields.add('track');
+        }
 
-          if (discNumber == null) {
-            discNumber = _parsePosition(probe(['disc', 'discnumber']));
-            if (discNumber != null) fallbackFields.add('disc');
-          }
+        if (discNumber == null) {
+          discNumber = _parsePosition(probe(['disc', 'discnumber']));
+          if (discNumber != null) fallbackFields.add('disc');
+        }
 
-          duration ??= probed.durationSeconds;
-          bitrate ??= probed.bitrateKbps;
-          if (fallbackFields.isNotEmpty) {
-            _diagnose(
-              'ffprobe_fallback format=${_safeFormat(filePath)} '
-              'fields=${_sortedFields(fallbackFields)}',
-            );
-          }
+        duration ??= probed.durationSeconds;
+        bitrate ??= probed.bitrateKbps;
+        if (fallbackFields.isNotEmpty) {
+          _diagnose(
+            'ffprobe_fallback format=${_safeFormat(filePath)} '
+            'fields=${_sortedFields(fallbackFields)}',
+          );
         }
       }
 
-      bitrate ??= await _extractBitrate(filePath);
+      if (extension == '.mp3') {
+        bitrate ??= await _extractBitrate(filePath);
+      }
+
+      final bool? hasEmbeddedArtwork;
+      if (_extractArtworkFromTags(tags) != null) {
+        hasEmbeddedArtwork = true;
+      } else if (extension == '.mp3') {
+        hasEmbeddedArtwork = (probed?.hasAttachedPicture ?? false) ||
+            (id3v2Bytes != null &&
+                _readId3v2ArtworkFromBytes(id3v2Bytes, extractBytes: false) !=
+                    null);
+      } else {
+        hasEmbeddedArtwork = probed?.hasAttachedPicture;
+      }
 
       // Fallback: infer track number from filename prefix when tag is missing.
       // Example: "01 - Song Title.mp3" => 1
@@ -235,6 +249,7 @@ extension _MetadataExtractorMetadataPart on MetadataExtractor {
         modifiedTime: modifiedTime,
         hasLyrics: hasLyrics,
         lyrics: lyrics,
+        hasEmbeddedArtwork: hasEmbeddedArtwork,
       );
 
       if (songMetadata.title == null || songMetadata.title!.isEmpty) {
@@ -281,10 +296,16 @@ extension _MetadataExtractorMetadataPart on MetadataExtractor {
   ///
   /// For MP3: reads only the bounded ID3v2 section and ID3v1 tail. Other
   /// formats bypass dart_tags and use ffprobe, avoiding unsafe full-file reads.
-  Future<List<Tag>> _readTagsOptimized(File file, int fileSize) async {
-    if (p.extension(file.path).toLowerCase() != '.mp3') return const <Tag>[];
+  Future<({List<Tag> tags, Uint8List? id3v2Bytes})> _readTagsOptimized(
+    File file,
+    int fileSize,
+  ) async {
+    if (p.extension(file.path).toLowerCase() != '.mp3') {
+      return (tags: const <Tag>[], id3v2Bytes: null);
+    }
 
     RandomAccessFile? raf;
+    Uint8List? id3v2Bytes;
     try {
       raf = await file.open(mode: FileMode.read);
       final header = await raf.read(10);
@@ -303,6 +324,9 @@ extension _MetadataExtractorMetadataPart on MetadataExtractor {
         } else {
           await raf.setPosition(0);
           tagBytes = await raf.read(tagSize);
+          id3v2Bytes = tagBytes is Uint8List
+              ? tagBytes
+              : Uint8List.fromList(tagBytes);
         }
       }
 
@@ -339,10 +363,13 @@ extension _MetadataExtractorMetadataPart on MetadataExtractor {
           if (!tags.isCompleted) tags.completeError(error);
         },
       );
-      return await tags.future.timeout(_tagReadTimeout);
+      return (
+        tags: await tags.future.timeout(_tagReadTimeout),
+        id3v2Bytes: id3v2Bytes,
+      );
     } catch (e) {
       _diagnose('dart_tags_failed format=.mp3 error=${e.runtimeType}');
-      return const <Tag>[];
+      return (tags: const <Tag>[], id3v2Bytes: id3v2Bytes);
     } finally {
       await raf?.close();
     }
@@ -499,6 +526,9 @@ extension _MetadataExtractorMetadataPart on MetadataExtractor {
     if (metadata.duration != null && metadata.duration! > 0) {
       // Already resolved (e.g. by the ffprobe tag fallback) — skip the
       // separate duration probe.
+      return metadata;
+    }
+    if (p.extension(filePath).toLowerCase() != '.mp3') {
       return metadata;
     }
     final duration = await extractDuration(filePath);

@@ -79,7 +79,21 @@ class LibraryBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final isEmpty = state.isLibraryEmpty && playlistService.playlists.isEmpty;
     if (isEmpty && state.isLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 16),
+            Text(
+              'Loading your library…',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+            ),
+          ],
+        ),
+      );
     }
     if (isEmpty && state.errorMessage != null) {
       return ErrorState(

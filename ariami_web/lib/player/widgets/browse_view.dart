@@ -37,7 +37,10 @@ class BrowseView extends StatelessWidget {
     final library = context.watch<LibraryController>();
 
     if (library.isLoading && !library.hasContent) {
-      return const Center(child: CircularProgressIndicator());
+      return _LoadingLibrary(
+        albumsCount: library.loadingAlbumsCount,
+        songsCount: library.loadingSongsCount,
+      );
     }
     if (!library.hasContent) {
       return _EmptyLibrary(error: library.error);
@@ -621,6 +624,50 @@ class _PlaylistCard extends StatelessWidget {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LoadingLibrary extends StatelessWidget {
+  const _LoadingLibrary({
+    required this.albumsCount,
+    required this.songsCount,
+  });
+
+  final int albumsCount;
+  final int songsCount;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasProgress = songsCount > 0 || albumsCount > 0;
+    final subtitle = hasProgress
+        ? 'Loaded $albumsCount albums, $songsCount songs…'
+        : 'Fetching your music from the server…';
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(
+              width: 34,
+              height: 34,
+              child: CircularProgressIndicator(strokeWidth: 3),
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'Loading your library…',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: context.colors.textSecondary),
+            ),
+          ],
         ),
       ),
     );

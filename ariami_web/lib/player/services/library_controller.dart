@@ -116,6 +116,12 @@ class LibraryController extends ChangeNotifier {
   bool _isLoading = false;
   bool get isLoading => _isLoading;
 
+  int _loadingAlbumsCount = 0;
+  int get loadingAlbumsCount => _loadingAlbumsCount;
+
+  int _loadingSongsCount = 0;
+  int get loadingSongsCount => _loadingSongsCount;
+
   String? _error;
   String? get error => _error;
 
@@ -328,6 +334,8 @@ class LibraryController extends ChangeNotifier {
     _recentSearches = const <Track>[];
     _genreFilter = null;
     _isOfflineSnapshot = false;
+    _loadingAlbumsCount = 0;
+    _loadingSongsCount = 0;
     _syncToken = 0;
     _syncTokenDebounce?.cancel();
     _pendingSyncTarget = 0;
