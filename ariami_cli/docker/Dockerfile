@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM ghcr.io/cirruslabs/flutter:3.44.6 AS cli-builder
+FROM ghcr.io/cirruslabs/flutter:3.44.0 AS cli-builder
 
 USER root
 ENV PUB_CACHE=/var/cache/pub-cache
@@ -18,7 +18,7 @@ RUN --mount=type=cache,target=/var/cache/pub-cache \
     flutter pub get --offline \
     && dart build cli -o build/cli-out
 
-FROM ghcr.io/cirruslabs/flutter:3.44.6 AS web-assets
+FROM ghcr.io/cirruslabs/flutter:3.44.0 AS web-assets
 
 USER root
 ENV PUB_CACHE=/var/cache/pub-cache
