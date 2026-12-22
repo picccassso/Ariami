@@ -81,4 +81,9 @@ class ContainerEnvironment {
     final value = _environment['ARIAMI_CONTAINER']?.trim().toLowerCase();
     return value == '1' || value == 'true' || File(_dockerenvPath).existsSync();
   }
+
+  bool get updateChecksDisabled {
+    final value = _environment['ARIAMI_CHECK_UPDATES']?.trim().toLowerCase();
+    return value == '0' || value == 'false';
+  }
 }

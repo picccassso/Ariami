@@ -75,6 +75,7 @@ import 'package:ariami_core/models/artist_image_info.dart';
 import 'package:ariami_core/services/artists/artist_image_store.dart';
 import 'package:ariami_core/services/stats/credited_artist_splitter.dart';
 import 'package:ariami_core/services/license/license_file_store.dart';
+import 'package:ariami_core/services/update/server_update_checker.dart';
 import 'package:ariami_core/services/recommendations/household_music_discovery_store.dart';
 import 'package:ariami_core/services/recommendations/music_recommendation_models.dart';
 import 'package:ariami_core/services/recommendations/music_recommendation_service.dart';
@@ -256,6 +257,12 @@ class AriamiHttpServer {
   void Function()? _durationsReadyListener;
 
   String? _musicFolderPath;
+
+  bool _isContainerized = false;
+  final ServerUpdateChecker _serverUpdateChecker = ServerUpdateChecker();
+  ServerUpdateInfo? _serverUpdateInfo;
+  Timer? _serverUpdateTimer;
+  String? _lastLoggedUpdateVersion;
 
   bool _authRequired = false;
   bool _legacyMode = true;

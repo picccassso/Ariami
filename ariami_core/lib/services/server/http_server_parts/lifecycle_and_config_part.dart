@@ -585,6 +585,10 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
   Future<void> stop() async {
     _libraryManager.stopMusicAvailabilityMonitoring();
     _stopEndpointMonitor();
+    stopPeriodicUpdateChecks();
+    _serverUpdateInfo = null;
+    _lastLoggedUpdateVersion = null;
+    _isContainerized = false;
     try {
       await _discoveryResponder.stop();
     } catch (e) {
@@ -677,6 +681,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
       'portFallbackUsed': _portFallbackUsed,
       'name': Platform.localHostname,
       'version': kAriamiVersion,
+      'isContainerized': _isContainerized,
+      if (_serverUpdateInfo != null)
+        'serverUpdate': _serverUpdateInfo!.toJson(),
       'authRequired': _authRequired,
       'legacyMode': _legacyMode,
       'supportsListeningSourceReset': true,
@@ -789,6 +796,42 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
         hasUsers: false,
         registeredUsers: 0,
       );
+    }
+  }
+
+  void setContainerized(bool value) {
+    _isContainerized = value;
+  }
+
+  void startPeriodicUpdateChecks({
+    Duration interval = const Duration(hours: 6),
+    void Function(ServerUpdateInfo info)? onUpdateAvailable,
+  }) {
+    stopPeriodicUpdateChecks();
+    unawaited(_runServerUpdateCheck(onUpdateAvailable));
+    _serverUpdateTimer = Timer.periodic(
+      interval,
+      (_) => unawaited(_runServerUpdateCheck(onUpdateAvailable)),
+    );
+  }
+
+  void stopPeriodicUpdateChecks() {
+    _serverUpdateTimer?.cancel();
+    _serverUpdateTimer = null;
+  }
+
+  Future<void> _runServerUpdateCheck(
+    void Function(ServerUpdateInfo info)? onUpdateAvailable,
+  ) async {
+    final info = await _serverUpdateChecker.check(
+      currentVersion: kAriamiVersion,
+      forceRefresh: true,
+    );
+    if (info == null) return;
+    _serverUpdateInfo = info;
+    if (info.updateAvailable && _lastLoggedUpdateVersion != info.latestVersion) {
+      _lastLoggedUpdateVersion = info.latestVersion;
+      onUpdateAvailable?.call(info);
     }
   }
 

@@ -9,6 +9,7 @@ import '../screens/settings/downloads/downloads_screen.dart';
 import '../services/ariami_connect_controller.dart';
 import '../services/cast/chrome_cast_service.dart';
 import '../services/playback_manager.dart';
+import '../services/server_update_service.dart';
 import '../services/theme_service.dart';
 import '../utils/artwork_url.dart';
 import '../utils/constants.dart';
@@ -19,6 +20,7 @@ import '../widgets/common/cached_artwork.dart';
 import '../widgets/common/queue_action_confirmation.dart';
 import '../widgets/download/download_progress_bar.dart';
 import '../widgets/music_availability_banner.dart';
+import '../widgets/server_update_banner.dart';
 import '../widgets/player/mini_player.dart';
 import '../widgets/player/player_output_button.dart';
 import '../widgets/player/tablet_now_playing_pane.dart';
@@ -67,6 +69,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     AlbumPageOpener().register(_openAlbumPage);
     _playback.initialize();
     unawaited(_connect.start(_playback));
+    unawaited(ServerUpdateService().start());
     _connect.addListener(_onConnectChanged);
     _playback.addListener(_onPlaybackChanged);
     _queueReplacedSub = _playback.queueReplacedStream.listen((undo) {
@@ -121,6 +124,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
         _refreshConnectOnResume = false;
         unawaited(_connect.refresh());
       }
+      unawaited(ServerUpdateService().checkNow());
     }
   }
 
@@ -243,7 +247,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       onNotification: _onContentScroll,
       child: Stack(
         children: [
-          Column(children: [const MusicAvailabilityBanner(), Expanded(child: _buildTabs())]),
+          Column(children: [
+            const MusicAvailabilityBanner(),
+            const ServerUpdateBanner(),
+            Expanded(child: _buildTabs()),
+          ]),
           if (!useRail)
             Positioned(
               left: 0,

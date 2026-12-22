@@ -309,6 +309,32 @@ void main() {
       expect(info['tailscaleServer'], '100.64.10.20');
       expect(info['lanServer'], hostname);
     });
+
+    test('exposes isContainerized and resets it on stop', () async {
+      expect(server.getServerInfo()['isContainerized'], isFalse);
+
+      server.setContainerized(true);
+      await server.start(
+        advertisedIp: '10.0.0.2',
+        tailscaleIp: null,
+        lanIp: '10.0.0.2',
+        bindAddress: '127.0.0.1',
+        port: 0,
+      );
+      final port = server.getServerInfo()['port'] as int;
+
+      final (status, body) = await _httpGet(
+        Uri.parse('http://127.0.0.1:$port/api/server-info'),
+      );
+      expect(status, 200);
+      expect(
+        (jsonDecode(body) as Map<String, dynamic>)['isContainerized'],
+        isTrue,
+      );
+
+      await server.stop();
+      expect(server.getServerInfo()['isContainerized'], isFalse);
+    });
   });
 }
 

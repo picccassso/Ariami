@@ -1,4 +1,5 @@
 import 'package:ariami_core/models/music_availability.dart';
+import 'package:ariami_core/services/update/server_update_checker.dart';
 import 'package:flutter/material.dart';
 
 import '../../utils/constants.dart';
@@ -17,6 +18,8 @@ class ServerStatusCard extends StatelessWidget {
     this.lanServerAlias,
     this.tailscaleServer,
     this.tailscaleServerAlias,
+    this.serverUpdate,
+    this.onShowUpdateDetails,
   });
 
   final bool serverRunning;
@@ -27,6 +30,8 @@ class ServerStatusCard extends StatelessWidget {
   final String? lanServerAlias;
   final String? tailscaleServer;
   final String? tailscaleServerAlias;
+  final ServerUpdateInfo? serverUpdate;
+  final VoidCallback? onShowUpdateDetails;
 
   @override
   Widget build(BuildContext context) {
@@ -82,6 +87,19 @@ class ServerStatusCard extends StatelessWidget {
             label: 'Scanning library',
             tone: StatusTone.neutral,
             busy: true,
+          ),
+        if (serverUpdate?.updateAvailable == true)
+          MouseRegion(
+            cursor: onShowUpdateDetails != null
+                ? SystemMouseCursors.click
+                : SystemMouseCursors.basic,
+            child: GestureDetector(
+              onTap: onShowUpdateDetails,
+              child: StatusPill(
+                label: 'Update v${serverUpdate!.latestVersion}',
+                tone: StatusTone.caution,
+              ),
+            ),
           ),
       ],
     );

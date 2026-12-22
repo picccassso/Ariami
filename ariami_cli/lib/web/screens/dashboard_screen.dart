@@ -1,6 +1,9 @@
+import 'package:ariami_core/app_version.dart';
 import 'package:ariami_core/models/music_availability.dart';
+import 'package:ariami_core/services/update/server_update_checker.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ariami_core/models/auth_models.dart';
 import 'package:ariami_core/models/host_controls.dart';
 import 'package:ariami_core/models/listening_stats_models.dart';
@@ -27,6 +30,7 @@ import '../widgets/dashboard/curate_user_library_dialog.dart';
 import '../widgets/dashboard/delete_user_dialog.dart';
 import '../widgets/dashboard/reset_ariami_dialog.dart';
 import '../widgets/dashboard/server_reset_complete_panel.dart';
+import '../widgets/dashboard/server_update_banner.dart';
 import '../widgets/dashboard/transcode_slots_dialog.dart';
 import '../widgets/dashboard/spotify_import_dialog.dart';
 import '../widgets/dashboard/spotify_remove_dialog.dart';
@@ -39,6 +43,8 @@ part 'dashboard_screen_refresh.dart';
 part 'dashboard_screen_users.dart';
 
 const String _dashboardDeviceName = 'Ariami CLI Web Dashboard';
+const String _dismissedServerUpdateVersionKey =
+    'dashboard_dismissed_server_update_version';
 const String _desktopDashboardDeviceName = 'Ariami Desktop Dashboard';
 const String _clientTypeDashboard = 'dashboard';
 const String _ownerClientsMessage =
@@ -135,6 +141,10 @@ class _DashboardScreenState extends State<DashboardScreen>
   bool _isRefreshingAddresses = false;
   bool _setupComplete = false;
   bool _webPlayerEnabled = false;
+  String _serverVersion = kAriamiVersion;
+  bool _isContainerized = false;
+  ServerUpdateInfo? _serverUpdate;
+  String? _dismissedUpdateVersion;
 
   Timer? _refreshTimer;
   Timer? _userActivityRefreshTimer;
@@ -169,6 +179,43 @@ class _DashboardScreenState extends State<DashboardScreen>
     unawaited(_loadSetupCompleteStatus());
     unawaited(_loadSpotifyImportStatus());
     unawaited(_loadSignedInUser());
+    unawaited(_loadDismissedUpdateVersion());
+  }
+
+  Future<void> _loadDismissedUpdateVersion() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final dismissed = prefs.getString(_dismissedServerUpdateVersionKey);
+      if (mounted && dismissed != null) {
+        _setDashboardState(() => _dismissedUpdateVersion = dismissed);
+      }
+    } catch (_) {
+      // Non-fatal if browser storage is unavailable.
+    }
+  }
+
+  Future<void> _dismissServerUpdateBanner() async {
+    final latest = _serverUpdate?.latestVersion;
+    if (latest == null) return;
+    _setDashboardState(() => _dismissedUpdateVersion = latest);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_dismissedServerUpdateVersionKey, latest);
+    } catch (_) {
+      // Non-fatal if browser storage is unavailable.
+    }
+  }
+
+  void _showServerUpdateDetails() {
+    final update = _serverUpdate;
+    if (update == null || !update.updateAvailable) return;
+    unawaited(
+      showServerUpdateDialog(
+        context,
+        update: update,
+        isContainerized: _isContainerized,
+      ),
+    );
   }
 
   @override
@@ -248,6 +295,12 @@ class _DashboardScreenState extends State<DashboardScreen>
               lanServerAlias: _dashboardLanServerAlias,
               tailscaleServer: _dashboardTailscaleServer,
               tailscaleServerAlias: _dashboardTailscaleServerAlias,
+              serverUpdate: _serverUpdate,
+              showUpdateBanner: _serverUpdate != null &&
+                  _serverUpdate!.updateAvailable &&
+                  _serverUpdate!.latestVersion != _dismissedUpdateVersion,
+              onShowUpdateDetails: _showServerUpdateDetails,
+              onDismissUpdateBanner: _dismissServerUpdateBanner,
             ),
             DashboardActivityTab(
               userActivityRows: _userActivityRows,
@@ -314,6 +367,9 @@ class _DashboardScreenState extends State<DashboardScreen>
               onShowQrCode: _viewQRCode,
               onRescanLibrary: _rescanLibrary,
               onResetAriami: _promptResetAriami,
+              serverVersion: _serverVersion,
+              serverUpdate: _serverUpdate,
+              onShowUpdateDetails: _showServerUpdateDetails,
             ),
           ],
         ),

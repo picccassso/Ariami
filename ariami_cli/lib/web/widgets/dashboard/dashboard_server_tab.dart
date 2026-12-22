@@ -1,5 +1,6 @@
 import 'package:ariami_core/models/host_controls.dart';
 import 'package:ariami_core/services/transcoding/transcode_slots_policy.dart';
+import 'package:ariami_core/services/update/server_update_checker.dart';
 import 'package:flutter/material.dart';
 
 import '../../services/web_api_client.dart';
@@ -42,6 +43,9 @@ class DashboardServerTab extends StatelessWidget {
     required this.onShowQrCode,
     required this.onRescanLibrary,
     required this.onResetAriami,
+    this.serverVersion,
+    this.serverUpdate,
+    this.onShowUpdateDetails,
   });
 
   final String? lanServer;
@@ -72,6 +76,9 @@ class DashboardServerTab extends StatelessWidget {
   final VoidCallback onShowQrCode;
   final VoidCallback onRescanLibrary;
   final VoidCallback onResetAriami;
+  final String? serverVersion;
+  final ServerUpdateInfo? serverUpdate;
+  final VoidCallback? onShowUpdateDetails;
 
   @override
   Widget build(BuildContext context) {
@@ -92,6 +99,9 @@ class DashboardServerTab extends StatelessWidget {
             onRefreshAddresses: onRefreshAddresses,
             isAdmin: isAdmin,
             onUpdateAliases: onUpdateAliases,
+            serverVersion: serverVersion,
+            serverUpdate: serverUpdate,
+            onShowUpdateDetails: onShowUpdateDetails,
           ),
           if (isAdmin) ...[
             SizedBox(height: gap),

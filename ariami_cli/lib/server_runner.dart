@@ -176,6 +176,8 @@ class ServerRunner {
         isPi5: isPi5,
       );
 
+      _httpServer.setContainerized(_containerEnvironment.isContainerized);
+
       final advertisedIp = await _startHttpServer(
         port: port,
         allowPortFallback: allowPortFallback,
@@ -183,6 +185,20 @@ class ServerRunner {
       print('✓ HTTP server started successfully');
       print(
           '✓ Server accessible at: http://$advertisedIp:$_advertisedServerPort');
+
+      if (!_containerEnvironment.updateChecksDisabled) {
+        _httpServer.startPeriodicUpdateChecks(
+          onUpdateAvailable: (info) {
+            final hint = _containerEnvironment.isContainerized
+                ? 'Run: docker compose pull && docker compose up -d'
+                : 'Download: ${info.releaseUrl}';
+            print(
+              'ℹ Ariami Server v${info.latestVersion} is available '
+              '(running v${info.currentVersion}). $hint',
+            );
+          },
+        );
+      }
 
       // Advertised: this drives the setup URLs printed for the operator. The
       // browser auto-open behind it needs a display session, which a

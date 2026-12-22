@@ -1,6 +1,7 @@
 library;
 
 import 'package:ariami_core/models/server_origin.dart';
+import 'package:ariami_core/services/update/server_update_checker.dart';
 
 class ServerInfo {
   final String server;
@@ -12,6 +13,8 @@ class ServerInfo {
   final String? publicOrigin;
   final String name;
   final String version;
+  final bool isContainerized;
+  final ServerUpdateInfo? serverUpdate;
   final bool authRequired;
   final bool legacyMode;
   final String? registrationToken;
@@ -27,6 +30,8 @@ class ServerInfo {
     String? publicOrigin,
     required this.name,
     required this.version,
+    this.isContainerized = false,
+    this.serverUpdate,
     this.authRequired = false,
     this.legacyMode = true,
     this.registrationToken,
@@ -49,6 +54,8 @@ class ServerInfo {
       publicOrigin: json['publicOrigin'] as String?,
       name: json['name'] as String,
       version: json['version'] as String,
+      isContainerized: json['isContainerized'] as bool? ?? false,
+      serverUpdate: ServerUpdateInfo.fromJson(json['serverUpdate']),
       authRequired: json['authRequired'] as bool? ?? false,
       legacyMode: json['legacyMode'] as bool? ?? true,
       registrationToken: json['registrationToken'] as String?,
@@ -69,6 +76,8 @@ class ServerInfo {
         if (publicOrigin != null) 'publicOrigin': publicOrigin,
         'name': name,
         'version': version,
+        if (isContainerized) 'isContainerized': isContainerized,
+        if (serverUpdate != null) 'serverUpdate': serverUpdate!.toJson(),
         'authRequired': authRequired,
         'legacyMode': legacyMode,
         'registrationToken': registrationToken,
@@ -108,6 +117,8 @@ class ServerInfo {
     String? publicOrigin,
     String? name,
     String? version,
+    bool? isContainerized,
+    ServerUpdateInfo? serverUpdate,
     bool? authRequired,
     bool? legacyMode,
     String? registrationToken,
@@ -123,6 +134,8 @@ class ServerInfo {
         publicOrigin: publicOrigin ?? this.publicOrigin,
         name: name ?? this.name,
         version: version ?? this.version,
+        isContainerized: isContainerized ?? this.isContainerized,
+        serverUpdate: serverUpdate ?? this.serverUpdate,
         authRequired: authRequired ?? this.authRequired,
         legacyMode: legacyMode ?? this.legacyMode,
         registrationToken: registrationToken ?? this.registrationToken,

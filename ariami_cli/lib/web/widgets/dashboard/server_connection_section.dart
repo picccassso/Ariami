@@ -1,3 +1,4 @@
+import 'package:ariami_core/services/update/server_update_checker.dart';
 import 'package:flutter/material.dart';
 
 import '../../utils/constants.dart';
@@ -17,6 +18,9 @@ class ServerConnectionSection extends StatefulWidget {
     required this.onRefreshAddresses,
     this.isAdmin = false,
     this.onUpdateAliases,
+    this.serverVersion,
+    this.serverUpdate,
+    this.onShowUpdateDetails,
   });
 
   final String? lanServer;
@@ -29,6 +33,9 @@ class ServerConnectionSection extends StatefulWidget {
   final bool isAdmin;
   final Future<void> Function({String? lanAlias, String? tailscaleAlias})?
       onUpdateAliases;
+  final String? serverVersion;
+  final ServerUpdateInfo? serverUpdate;
+  final VoidCallback? onShowUpdateDetails;
 
   @override
   State<ServerConnectionSection> createState() =>
@@ -265,6 +272,38 @@ class _ServerConnectionSectionState extends State<ServerConnectionSection> {
                   : null,
             ),
             const CardDivider(),
+            if (widget.serverVersion != null) ...[
+              InfoRow(
+                icon: Icons.info_outline_rounded,
+                label: 'Server version',
+                value: 'v${widget.serverVersion!}',
+                subtitle: widget.serverUpdate?.updateAvailable == true
+                    ? 'Ariami Server v${widget.serverUpdate!.latestVersion} is available.'
+                    : 'Running the latest known version.',
+                trailing: widget.serverUpdate?.updateAvailable == true &&
+                        widget.onShowUpdateDetails != null
+                    ? OutlinedButton(
+                        onPressed: widget.onShowUpdateDetails,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppTheme.warning,
+                          side: BorderSide(
+                            color: AppTheme.warning.withValues(alpha: 0.45),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        child: Text('Update v${widget.serverUpdate!.latestVersion}'),
+                      )
+                    : null,
+              ),
+              const CardDivider(),
+            ],
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 14),
               child: Row(

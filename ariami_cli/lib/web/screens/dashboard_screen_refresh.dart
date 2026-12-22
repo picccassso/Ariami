@@ -39,6 +39,9 @@ extension _DashboardRefresh on _DashboardScreenState {
         String? lanAlias;
         String? tsAlias;
         bool webPlayerEnabled = _webPlayerEnabled;
+        String serverVersion = _serverVersion;
+        bool isContainerized = _isContainerized;
+        ServerUpdateInfo? serverUpdate = _serverUpdate;
         try {
           final infoResp =
               await _apiClient.get('/api/server-info', includeAuth: false);
@@ -49,6 +52,12 @@ extension _DashboardRefresh on _DashboardScreenState {
             lanAlias = j['lanServerAlias'] as String?;
             tsAlias = j['tailscaleServerAlias'] as String?;
             webPlayerEnabled = j['webPlayerEnabled'] as bool? ?? false;
+            final versionValue = j['version'];
+            if (versionValue is String && versionValue.trim().isNotEmpty) {
+              serverVersion = versionValue.trim();
+            }
+            isContainerized = j['isContainerized'] as bool? ?? false;
+            serverUpdate = ServerUpdateInfo.fromJson(j['serverUpdate']);
           }
         } catch (_) {
           // Ignore; card falls back to descriptive text only.
@@ -72,6 +81,9 @@ extension _DashboardRefresh on _DashboardScreenState {
             _dashboardTailscaleServer = ts;
             _dashboardTailscaleServerAlias = tsAlias;
             _webPlayerEnabled = webPlayerEnabled;
+            _serverVersion = serverVersion;
+            _isContainerized = isContainerized;
+            _serverUpdate = serverUpdate;
             _dashboardEndpointsUpdatedAt = DateTime.now();
             _isLoading = false;
           });

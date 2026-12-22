@@ -72,6 +72,10 @@ class ServerInfoManager {
       publicOrigin: current.publicOrigin ?? fetched.publicOrigin,
       name: fetched.name,
       version: fetched.version,
+      isContainerized: fetched.isContainerized,
+      serverUpdate: fetched.version == current.version
+          ? (fetched.serverUpdate ?? current.serverUpdate)
+          : fetched.serverUpdate,
       authRequired: fetched.authRequired,
       legacyMode: fetched.legacyMode,
       downloadLimits: fetched.downloadLimits,
@@ -101,6 +105,8 @@ class ServerInfoManager {
       a.publicOrigin != b.publicOrigin ||
       a.name != b.name ||
       a.version != b.version ||
+      a.isContainerized != b.isContainerized ||
+      a.serverUpdate != b.serverUpdate ||
       a.authRequired != b.authRequired ||
       a.legacyMode != b.legacyMode;
 }

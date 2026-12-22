@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 import '../../models/server_info.dart';
 import '../../services/api/connection_service.dart';
 import '../../services/offline/offline_playback_service.dart';
+import '../../services/server_update_service.dart';
 import '../../utils/constants.dart';
 import '../../utils/responsive.dart';
 import '../../utils/server_disconnect.dart';
 import '../../widgets/common/mini_player_aware_bottom_sheet.dart';
+import '../../widgets/server_update_banner.dart';
 import '../../widgets/settings/connection_status_card.dart';
 import '../../widgets/settings/settings_section.dart';
 import '../../widgets/settings/settings_tile.dart';
@@ -356,7 +358,48 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
                               ),
                             ),
                           SettingsTile(icon: Icons.tag_rounded, title: 'Port', subtitle: '${info.port}'),
-                          SettingsTile(icon: Icons.info_rounded, title: 'Version', subtitle: info.version),
+                          ListenableBuilder(
+                            listenable: ServerUpdateService(),
+                            builder: (context, _) {
+                              final update = ServerUpdateService().availableUpdate;
+                              final hasUpdate = update != null && update.updateAvailable;
+                              return SettingsTile(
+                                icon: Icons.info_rounded,
+                                title: 'Version',
+                                subtitle: hasUpdate
+                                    ? '${info.version} · v${update.latestVersion} available'
+                                    : info.version,
+                                trailing: hasUpdate
+                                    ? Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFFBBF24)
+                                              .withValues(alpha: 0.16),
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: const Text(
+                                          'Update',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFFFBBF24),
+                                          ),
+                                        ),
+                                      )
+                                    : null,
+                                onTap: hasUpdate
+                                    ? () => showServerUpdateSheet(
+                                          context,
+                                          update: update,
+                                          isContainerized: info.isContainerized,
+                                        )
+                                    : null,
+                              );
+                            },
+                          ),
                         ],
                       ),
                       const SizedBox(height: 24),

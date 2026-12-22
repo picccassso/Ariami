@@ -98,6 +98,7 @@ export 'services/pins/pinned_item_store.dart';
 export 'services/artists/artist_image_store.dart';
 export 'services/license/license_file_store.dart';
 export 'services/license/license_key_activator.dart';
+export 'services/update/server_update_checker.dart';
 
 export 'services/auth/auth_service.dart';
 export 'services/auth/session_store.dart';
