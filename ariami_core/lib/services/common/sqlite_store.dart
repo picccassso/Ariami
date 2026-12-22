@@ -1,9 +1,9 @@
-import 'dart:io';
-
 import 'package:sqlite3/sqlite3.dart';
 
+import 'sqlite_recovery.dart';
+
 /// Shared open/close lifecycle for the account-scoped SQLite stores: parent
-/// directory, WAL pragmas, schema creation and the not-initialized guard.
+/// directory, WAL pragmas, corruption recovery, backup refresh, and schema.
 abstract class SqliteStore {
   SqliteStore({required this.databasePath, required String storeName})
       : _storeName = storeName;
@@ -27,19 +27,18 @@ abstract class SqliteStore {
 
   void initialize() {
     if (_database != null) return;
-    final parent = File(databasePath).parent;
-    if (!parent.existsSync()) parent.createSync(recursive: true);
-    final database = sqlite3.open(databasePath);
-    try {
-      database.execute('PRAGMA journal_mode=WAL;');
-      database.execute('PRAGMA synchronous=NORMAL;');
-      database.execute('PRAGMA busy_timeout=5000;');
-      database.execute('PRAGMA cache_size=-512;');
-      createSchema(database);
-      _database = database;
-    } catch (_) {
-      database.close();
-      rethrow;
+    final result = openSqliteWithRecovery(
+      databasePath,
+      configurePragmas: (database) {
+        database.execute('PRAGMA cache_size=-512;');
+      },
+      onOpen: createSchema,
+      allowBackupRestore: true,
+      recreateOnCorruption: true,
+    );
+    _database = result.database;
+    if (!result.recreatedFromCorruption) {
+      backupSqliteDatabase(result.database, databasePath);
     }
   }
 

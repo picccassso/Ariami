@@ -11,7 +11,9 @@ import 'package:ariami_cli/server_runner.dart';
 import 'package:ariami_cli/services/cli_state_service.dart';
 import 'package:ariami_cli/services/cli_guidance.dart';
 import 'package:ariami_cli/services/container_environment.dart';
+import 'package:ariami_cli/services/daemon_service.dart';
 import 'package:ariami_cli/services/server_port_configuration.dart';
+import 'package:ariami_cli/services/server_supervisor_service.dart';
 import 'package:ariami_core/ariami_core.dart';
 
 void main(List<String> arguments) {
@@ -65,6 +67,8 @@ Future<void> _run(List<String> arguments) async {
     ..addFlag('verbose',
         negatable: false, help: 'Show stack traces and extra debug output')
     ..addFlag('server-mode', negatable: false, hide: true)
+    ..addFlag('supervisor-mode', negatable: false, hide: true)
+    ..addFlag('supervised', negatable: false, hide: true)
     ..addFlag('setup', negatable: false, help: 'reset: setup/config only')
     ..addFlag('factory',
         negatable: false, help: 'reset: factory reset all data')
@@ -73,6 +77,11 @@ Future<void> _run(List<String> arguments) async {
 
   try {
     final results = parser.parse(arguments);
+
+    if (results['supervisor-mode'] as bool) {
+      await _executeSupervisorMode(results);
+      return;
+    }
 
     if (results['server-mode'] as bool) {
       await _executeServerMode(results);
@@ -97,6 +106,9 @@ Future<void> _run(List<String> arguments) async {
     switch (command) {
       case 'start':
         await _executeStartCommand(results);
+        break;
+      case 'restart':
+        await _executeRestartCommand(results);
         break;
       case 'help':
         _executeHelpCommand(results.rest);
@@ -137,7 +149,16 @@ Future<void> _run(List<String> arguments) async {
   }
 }
 
-Future<void> _executeStartCommand(ArgResults globalResults) async {
+typedef _StartOptions = ({
+  int port,
+  bool portExplicitlyRequested,
+  String bindHost,
+  bool bindHostExplicitlyRequested,
+  bool noBrowser,
+  bool verbose,
+});
+
+_StartOptions _parseStartOptions(ArgResults globalResults) {
   final startParser = ArgParser()
     ..addOption(
       'port',
@@ -169,7 +190,7 @@ Future<void> _executeStartCommand(ArgResults globalResults) async {
     environment: ContainerEnvironment(),
   );
 
-  await StartCommand().execute(
+  return (
     port: portConfiguration.port,
     portExplicitlyRequested: portConfiguration.explicitlyConfigured,
     bindHost: startResults['host'] as String,
@@ -179,6 +200,36 @@ Future<void> _executeStartCommand(ArgResults globalResults) async {
         (startResults['no-browser'] as bool),
     verbose:
         (globalResults['verbose'] as bool) || (startResults['verbose'] as bool),
+  );
+}
+
+Future<void> _executeStartCommand(ArgResults globalResults) async {
+  final options = _parseStartOptions(globalResults);
+  await StartCommand().execute(
+    port: options.port,
+    portExplicitlyRequested: options.portExplicitlyRequested,
+    bindHost: options.bindHost,
+    bindHostExplicitlyRequested: options.bindHostExplicitlyRequested,
+    noBrowser: options.noBrowser,
+    verbose: options.verbose,
+  );
+}
+
+Future<void> _executeRestartCommand(ArgResults globalResults) async {
+  final options = _parseStartOptions(globalResults);
+  if (await DaemonService().isRunning()) {
+    await StopCommand().execute();
+    if (await DaemonService().isRunning()) {
+      exit(1);
+    }
+  }
+  await StartCommand().execute(
+    port: options.port,
+    portExplicitlyRequested: options.portExplicitlyRequested,
+    bindHost: options.bindHost,
+    bindHostExplicitlyRequested: options.bindHostExplicitlyRequested,
+    noBrowser: options.noBrowser,
+    verbose: options.verbose,
   );
 }
 
@@ -202,6 +253,29 @@ void _executeHelpCommand(List<String> args) {
   }
 }
 
+Future<void> _executeSupervisorMode(ArgResults results) async {
+  final portConfiguration = resolveServerPort(
+    parsedPort: results['port'] as String,
+    cliExplicit: results.wasParsed('port'),
+    environment: ContainerEnvironment(),
+  );
+  final stateService = CliStateService();
+  final String host;
+  if (results.wasParsed('host')) {
+    host = results['host'] as String;
+    await stateService.setBindHost(host);
+  } else {
+    host = await stateService.getBindHost();
+  }
+
+  final exitCode = await ServerSupervisorService().run(
+    port: portConfiguration.port,
+    host: host,
+    verbose: results['verbose'] as bool,
+  );
+  exit(exitCode);
+}
+
 Future<void> _executeServerMode(ArgResults results) async {
   final portConfiguration = resolveServerPort(
     parsedPort: results['port'] as String,
@@ -209,6 +283,7 @@ Future<void> _executeServerMode(ArgResults results) async {
     environment: ContainerEnvironment(),
   );
   final verbose = results['verbose'] as bool;
+  final isSupervised = results['supervised'] as bool;
 
   if (results.wasParsed('host')) {
     await CliStateService().setBindHost(results['host'] as String);
@@ -227,6 +302,7 @@ Future<void> _executeServerMode(ArgResults results) async {
         port: portConfiguration.port,
         isSetupMode: false,
         isServerMode: true,
+        isSupervised: isSupervised,
         allowPortFallback: false,
         verbose: verbose,
       );
@@ -242,7 +318,11 @@ Future<void> _executeServerMode(ArgResults results) async {
         await Future.delayed(Duration(milliseconds: delayMs));
       } else {
         // ServerRunner already reported the failure to stderr.
-        exit(1);
+        final isNonRecoverable = e is CorruptUserStoreException ||
+            (e is StateError && e.message == 'Web UI assets not found');
+        exit(isNonRecoverable
+            ? ServerSupervisorService.fatalConfigExitCode
+            : 1);
       }
     }
   }
@@ -352,6 +432,7 @@ void _showHelp(ArgParser parser, {IOSink? output}) {
   out.writeln('Commands:');
   out.writeln('  start       Start the Ariami server');
   out.writeln('  stop        Stop the Ariami server');
+  out.writeln('  restart     Restart the Ariami server');
   out.writeln('  status      Show server status');
   out.writeln('  help        Explain Ariami and setup steps');
   out.writeln('  configure   Configure CLI settings');

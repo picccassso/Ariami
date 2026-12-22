@@ -27,17 +27,6 @@ typedef MetadataDiagnosticLogger = void Function(String message);
 const bool _externalMetadataToolsEnabledByBuild =
     !bool.fromEnvironment('ARIAMI_DISABLE_EXTERNAL_METADATA_TOOLS');
 
-Future<ProcessResult> _runBinaryProcess(
-  String executable,
-  List<String> arguments,
-) =>
-    Process.run(
-      executable,
-      arguments,
-      stdoutEncoding: null,
-      stderrEncoding: utf8,
-    );
-
 void _defaultMetadataDiagnosticLogger(String message) {
   developer.log(message, name: 'MetadataExtractor');
 }
@@ -54,8 +43,21 @@ class MetadataExtractor {
     Duration processTimeout = const Duration(seconds: 5),
   })  : _tagProcessor = tagProcessor ?? TagProcessor(),
         _mp3DurationParser = mp3DurationParser ?? Mp3DurationParser(),
-        _processRunner = processRunner ?? Process.run,
-        _binaryProcessRunner = binaryProcessRunner ?? _runBinaryProcess,
+        _customProcessRunner = processRunner != null,
+        _customBinaryProcessRunner = binaryProcessRunner != null,
+        _processRunner = processRunner ??
+            ((executable, arguments) => runProcessWithTimeout(
+                  executable,
+                  arguments,
+                  timeout: processTimeout,
+                )),
+        _binaryProcessRunner = binaryProcessRunner ??
+            ((executable, arguments) => runProcessWithTimeout(
+                  executable,
+                  arguments,
+                  timeout: processTimeout,
+                  stdoutAsBytes: true,
+                )),
         _diagnosticLogger =
             diagnosticLogger ?? _defaultMetadataDiagnosticLogger,
         _externalToolsEnabled = externalToolsEnabled,
@@ -65,7 +67,9 @@ class MetadataExtractor {
   final TagProcessor _tagProcessor;
   final Mp3DurationParser _mp3DurationParser;
   final ProcessRunner _processRunner;
+  final bool _customProcessRunner;
   final BinaryProcessRunner _binaryProcessRunner;
+  final bool _customBinaryProcessRunner;
   final MetadataDiagnosticLogger _diagnosticLogger;
   final bool _externalToolsEnabled;
   final Duration _tagReadTimeout;

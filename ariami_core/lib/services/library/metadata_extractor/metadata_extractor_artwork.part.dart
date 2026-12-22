@@ -121,7 +121,7 @@ extension _MetadataExtractorArtworkPart on MetadataExtractor {
   Future<List<int>?> _extractArtworkWithFfmpeg(String filePath) async {
     if (!_externalToolsEnabled) return null;
     try {
-      final result = await _binaryProcessRunner('ffmpeg', [
+      final future = _binaryProcessRunner('ffmpeg', [
         '-v',
         'error',
         '-i',
@@ -135,7 +135,9 @@ extension _MetadataExtractorArtworkPart on MetadataExtractor {
         '-f',
         'image2pipe',
         'pipe:1',
-      ]).timeout(_processTimeout);
+      ]);
+      final result =
+          _customBinaryProcessRunner ? await future.timeout(_processTimeout) : await future;
       if (result.exitCode != 0) return null;
       final stdout = result.stdout;
       if (stdout is Uint8List) return _validatedArtwork(stdout);

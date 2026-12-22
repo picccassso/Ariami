@@ -220,6 +220,10 @@ class AriamiHttpServer {
   /// User profile pictures stored beside auth/account data.
   String? _userAvatarsDirectoryPath;
 
+  final Set<String> _degradedStores = <String>{};
+
+  Set<String> get degradedStores => Set<String>.unmodifiable(_degradedStores);
+
   // Download concurrency controls (multi-user fairness)
   static const int _defaultMaxConcurrentDownloads = 4;
   static const int _defaultMaxDownloadQueue = 10000;

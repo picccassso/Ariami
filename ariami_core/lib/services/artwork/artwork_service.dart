@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 import '../../models/artwork_size.dart';
+import '../../utils/process_runner.dart';
 import 'ffmpeg_probe.dart';
 
 export 'ffmpeg_probe.dart' show ArtworkProcessRunner;
@@ -40,6 +41,7 @@ class ArtworkService {
   final int maxConcurrency;
 
   final ArtworkProcessRunner _processRunner;
+  final bool _customProcessRunner;
   late final FfmpegProbe _ffmpeg = FfmpegProbe(_processRunner);
 
   /// Lock to prevent concurrent processing of the same artwork
@@ -59,8 +61,13 @@ class ArtworkService {
     this.maxConcurrency = 4,
     ArtworkProcessRunner? processRunner,
   })  : maxCacheSizeBytes = maxCacheSizeMB * 1024 * 1024,
+        _customProcessRunner = processRunner != null,
         _processRunner = processRunner ??
-            ((executable, arguments) => Process.run(executable, arguments));
+            ((executable, arguments) => runProcessWithTimeout(
+                  executable,
+                  arguments,
+                  timeout: const Duration(seconds: 10),
+                ));
 
   Future<bool> isFFmpegAvailable() => _ffmpeg.isAvailable();
 
@@ -326,10 +333,13 @@ class ArtworkService {
               tempOutput.path,
             ];
 
-      final result = await _processRunner('ffmpeg', args).timeout(
-        const Duration(seconds: 10),
-        onTimeout: () => ProcessResult(-1, -1, '', 'Timeout'),
-      );
+      final processFuture = _processRunner('ffmpeg', args);
+      final result = _customProcessRunner
+          ? await processFuture.timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => ProcessResult(-1, -1, '', 'Timeout'),
+            )
+          : await processFuture;
 
       if (result.exitCode == 0 && await tempOutput.exists()) {
         final thumbnailBytes = await tempOutput.readAsBytes();

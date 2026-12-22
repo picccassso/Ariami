@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:ariami_core/ariami_core.dart';
 import 'package:ariami_core/services/server/server_data_layout.dart';
 import 'package:path/path.dart' as path;
 
@@ -11,7 +13,17 @@ class CliStateService {
   factory CliStateService() => _instance;
   CliStateService._internal();
 
+  /// Optional test override for the config directory.
+  static String? configDirOverride;
+
+  Future<void> _configWriteQueue = Future<void>.value();
+
   static String getConfigDir() {
+    final override = configDirOverride;
+    if (override != null && override.isNotEmpty) {
+      return override;
+    }
+
     final dataDir = Platform.environment['ARIAMI_DATA_DIR'];
     if (dataDir != null && dataDir.isNotEmpty) {
       return dataDir;
@@ -29,6 +41,10 @@ class CliStateService {
 
   static String getPidFilePath() {
     return path.join(getConfigDir(), 'ariami.pid');
+  }
+
+  static String getSupervisorPidFilePath() {
+    return path.join(getConfigDir(), 'supervisor.pid');
   }
 
   static String getServerStateFilePath() {
@@ -83,46 +99,58 @@ class CliStateService {
     }
   }
 
-  /// Read the entire config file as a Map
-  /// Returns empty Map if file doesn't exist or is invalid
+  static bool _isValidConfigJson(String content) {
+    if (content.trim().isEmpty) return false;
+    try {
+      return jsonDecode(content) is Map<String, dynamic>;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Read the entire config file as a Map, auto-healing from `.bak` if corrupt.
   Future<Map<String, dynamic>> _readConfig() async {
     await ensureConfigDir();
-    final configFile = File(getConfigFilePath());
-
-    if (!await configFile.exists()) {
-      return {};
-    }
-
     try {
-      final content = await configFile.readAsString();
-      if (content.isEmpty) {
+      final content = await readFileWithBackupFallback(
+        getConfigFilePath(),
+        validate: _isValidConfigJson,
+      );
+      if (content == null) {
         return {};
       }
-
       final decoded = jsonDecode(content);
       if (decoded is Map<String, dynamic>) {
         return decoded;
       }
-
       return {};
-    } catch (e) {
+    } catch (_) {
       return {};
     }
   }
 
   Future<void> _writeConfig(Map<String, dynamic> config) async {
     await ensureConfigDir();
-    final configFile = File(getConfigFilePath());
-
-    final encoded = jsonEncode(config);
-    await configFile.writeAsString(encoded);
+    await writeFileAtomically(
+      getConfigFilePath(),
+      jsonEncode(config),
+      flush: true,
+      keepBackup: true,
+    );
   }
 
-  /// Update a single field in the config file (read-modify-write, not atomic).
-  Future<void> _updateConfigField(String key, dynamic value) async {
-    final config = await _readConfig();
-    config[key] = value;
-    await _writeConfig(config);
+  Future<void> _enqueueConfigMutation(Future<void> Function() action) {
+    final run = _configWriteQueue.then((_) => action());
+    _configWriteQueue = run.catchError((_) {});
+    return run;
+  }
+
+  Future<void> _updateConfigField(String key, dynamic value) {
+    return _enqueueConfigMutation(() async {
+      final config = await _readConfig();
+      config[key] = value;
+      await _writeConfig(config);
+    });
   }
 
   Future<bool> isSetupComplete() async {
@@ -200,14 +228,16 @@ class CliStateService {
   }
 
   /// Set or clear the transcode slots override in config.
-  Future<void> setTranscodeSlotsOverride(int? slots) async {
-    final config = await _readConfig();
-    if (slots == null) {
-      config.remove('transcode_slots');
-    } else {
-      config['transcode_slots'] = slots;
-    }
-    await _writeConfig(config);
+  Future<void> setTranscodeSlotsOverride(int? slots) {
+    return _enqueueConfigMutation(() async {
+      final config = await _readConfig();
+      if (slots == null) {
+        config.remove('transcode_slots');
+      } else {
+        config['transcode_slots'] = slots;
+      }
+      await _writeConfig(config);
+    });
   }
 
   /// Get user-configured display alias for the LAN IP
@@ -228,29 +258,33 @@ class CliStateService {
   Future<void> setEndpointAliases({
     String? lanAlias,
     String? tailscaleAlias,
-  }) async {
-    final config = await _readConfig();
-    if (lanAlias != null && lanAlias.trim().isNotEmpty) {
-      config['lan_server_alias'] = lanAlias.trim();
-    } else {
-      config.remove('lan_server_alias');
-      config.remove('lanServerAlias');
-    }
+  }) {
+    return _enqueueConfigMutation(() async {
+      final config = await _readConfig();
+      if (lanAlias != null && lanAlias.trim().isNotEmpty) {
+        config['lan_server_alias'] = lanAlias.trim();
+      } else {
+        config.remove('lan_server_alias');
+        config.remove('lanServerAlias');
+      }
 
-    if (tailscaleAlias != null && tailscaleAlias.trim().isNotEmpty) {
-      config['tailscale_server_alias'] = tailscaleAlias.trim();
-    } else {
-      config.remove('tailscale_server_alias');
-      config.remove('tailscaleServerAlias');
-    }
+      if (tailscaleAlias != null && tailscaleAlias.trim().isNotEmpty) {
+        config['tailscale_server_alias'] = tailscaleAlias.trim();
+      } else {
+        config.remove('tailscale_server_alias');
+        config.remove('tailscaleServerAlias');
+      }
 
-    await _writeConfig(config);
+      await _writeConfig(config);
+    });
   }
 
-  Future<void> clearConfig() async {
-    final configDir = Directory(getConfigDir());
-    if (await configDir.exists()) {
-      await configDir.delete(recursive: true);
-    }
+  Future<void> clearConfig() {
+    return _enqueueConfigMutation(() async {
+      final configDir = Directory(getConfigDir());
+      if (await configDir.exists()) {
+        await configDir.delete(recursive: true);
+      }
+    });
   }
 }

@@ -1,10 +1,33 @@
 part of '../library_manager.dart';
 
 extension _LibraryManagerAvailabilityPart on LibraryManager {
+  Duration get _currentAvailabilityProbeDelay {
+    if (_musicAvailability != MusicAvailability.scanFailed ||
+        _scanFailedAttemptCount <= 0) {
+      return _defaultAvailabilityProbeInterval;
+    }
+    final index = (_scanFailedAttemptCount - 1)
+        .clamp(0, _scanFailedBackoffDelays.length - 1);
+    return _scanFailedBackoffDelays[index];
+  }
+
   void _monitorMusicFolder(String folderPath) {
     _configuredFolderPath = folderPath;
-    _availabilityTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
-      unawaited(checkMusicAvailability());
+    _monitoringAvailability = true;
+    _availabilityTimer ??= _createAvailabilityTimer();
+  }
+
+  void _rescheduleAvailabilityTimer() {
+    if (!_monitoringAvailability || _configuredFolderPath == null) return;
+    _availabilityTimer?.cancel();
+    _availabilityTimer = _createAvailabilityTimer();
+  }
+
+  Timer _createAvailabilityTimer() {
+    return Timer(_currentAvailabilityProbeDelay, () {
+      _availabilityTimer = null;
+      if (!_monitoringAvailability) return;
+      unawaited(_checkMusicAvailabilityImpl(isAutomaticRetry: true));
     });
   }
 
@@ -33,37 +56,54 @@ extension _LibraryManagerAvailabilityPart on LibraryManager {
     throw FileSystemException('Music storage path is unavailable', failedPath);
   }
 
-  Future<void> _checkMusicAvailabilityImpl() async {
+  Future<void> _checkMusicAvailabilityImpl({
+    bool isAutomaticRetry = false,
+  }) async {
     final folderPath = _configuredFolderPath;
     if (folderPath == null ||
-        _availabilityTimer == null ||
+        !_monitoringAvailability ||
         _isScanning ||
-        _availabilityCheckInFlight) return;
+        _availabilityCheckInFlight) {
+      if (_monitoringAvailability &&
+          _availabilityTimer == null &&
+          folderPath != null) {
+        _rescheduleAvailabilityTimer();
+      }
+      return;
+    }
     _availabilityCheckInFlight = true;
     try {
       await _checkStorage(folderPath, checkKnownFiles: true);
       for (final failedPath in _unavailableProbePaths) {
         await _probeUnavailablePath(failedPath);
       }
-      if (_configuredFolderPath != folderPath || _availabilityTimer == null)
+      if (_configuredFolderPath != folderPath || !_monitoringAvailability) {
         return;
+      }
       if (_musicAvailability != MusicAvailability.ready) {
         // Only rescan after the exact path which failed is readable again.
         // This reattaches the watcher for mounts that appeared after startup.
         _unavailableProbePaths.clear();
         try {
-          await scanMusicFolder(folderPath);
+          await _scanMusicFolderImpl(
+            folderPath,
+            isAutomaticRetry: isAutomaticRetry,
+          );
         } catch (_) {
           // The scan records its own failure state and retains the catalogue.
         }
       }
     } catch (error) {
-      if (_configuredFolderPath == folderPath && _availabilityTimer != null) {
+      if (_configuredFolderPath == folderPath && _monitoringAvailability) {
         _musicAvailability = MusicAvailability.unavailable;
+        _scanFailedAttemptCount = 0;
         _stopWatchingFolder();
       }
     } finally {
       _availabilityCheckInFlight = false;
+      if (_monitoringAvailability && _configuredFolderPath == folderPath) {
+        _rescheduleAvailabilityTimer();
+      }
     }
   }
 

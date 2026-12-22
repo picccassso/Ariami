@@ -47,13 +47,30 @@ extension AriamiHttpServerSetupAndStatsHandlersMethods on AriamiHttpServer {
       _connectionManager.refreshHeartbeatIfRegistered(deviceId);
     }
 
+    final catalogReady = _isCatalogReady();
+    final healthy = !_featureFlags.enableV2Api || catalogReady;
+
     return _jsonOk({
       'status': 'ok',
+      'healthy': healthy,
+      'catalogReady': catalogReady,
+      'degradedStores': _degradedStores.toList()..sort(),
       'musicAvailability': _libraryManager.musicAvailability.toJson(),
       'timestamp': DateTime.now().toIso8601String(),
       'server': Platform.localHostname,
       'version': kAriamiVersion,
     });
+  }
+
+  bool _isCatalogReady() {
+    try {
+      final repo = _libraryManager.createCatalogRepository();
+      if (repo == null) return false;
+      repo.getLatestToken();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<Response> _handleTailscaleStatus(Request request) async {

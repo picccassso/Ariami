@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../../utils/process_runner.dart';
 import 'ffmpeg_probe.dart';
 
 /// Shrinks oversized user-uploaded images (avatars, playlist covers, artist
@@ -13,8 +14,13 @@ import 'ffmpeg_probe.dart';
 /// fall back to storing the upload unchanged.
 class ImageNormalizer {
   ImageNormalizer({ArtworkProcessRunner? processRunner})
-      : _runProcess = processRunner ??
-            ((executable, arguments) => Process.run(executable, arguments)) {
+      : _customProcessRunner = processRunner != null,
+        _runProcess = processRunner ??
+            ((executable, arguments) => runProcessWithTimeout(
+                  executable,
+                  arguments,
+                  timeout: const Duration(seconds: 10),
+                )) {
     _ffmpeg = FfmpegProbe(_runProcess);
   }
 
@@ -37,6 +43,7 @@ class ImageNormalizer {
   ];
 
   final ArtworkProcessRunner _runProcess;
+  final bool _customProcessRunner;
   late final FfmpegProbe _ffmpeg;
 
   /// Returns [bytes] downscaled to a longest edge of at most [maxDimension],
@@ -77,7 +84,7 @@ class ImageNormalizer {
               ':force_original_aspect_ratio=decrease',
       ].where((filter) => filter.isNotEmpty).join(',');
 
-      final result = await _runProcess('ffmpeg', [
+      final processFuture = _runProcess('ffmpeg', [
         '-y',
         '-noautorotate',
         '-i', input.path,
@@ -85,10 +92,13 @@ class ImageNormalizer {
         '-frames:v', '1',
         '-q:v', '3', // JPEG quality; ignored for PNG
         output.path,
-      ]).timeout(
-        const Duration(seconds: 10),
-        onTimeout: () => ProcessResult(-1, -1, '', 'Timeout'),
-      );
+      ]);
+      final result = _customProcessRunner
+          ? await processFuture.timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => ProcessResult(-1, -1, '', 'Timeout'),
+            )
+          : await processFuture;
       if (result.exitCode != 0 || !await output.exists()) {
         print('[ImageNormalizer] FFmpeg failed (exit ${result.exitCode})');
         return null;

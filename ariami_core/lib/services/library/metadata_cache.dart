@@ -124,7 +124,11 @@ class MetadataCache {
 
       final entriesJson = json['entries'] as Map<String, dynamic>?;
       if (entriesJson == null) {
-        print('[MetadataCache] No entries in cache file');
+        print('[MetadataCache] No entries in cache file; quarantining');
+        await _quarantineCacheBestEffort();
+        _entries.clear();
+        _isDirty = false;
+        _isLoaded = false;
         return false;
       }
 
@@ -144,8 +148,20 @@ class MetadataCache {
       print('[MetadataCache] Loaded ${_entries.length} entries from cache');
       return true;
     } catch (e) {
-      print('[MetadataCache] Failed to load cache: $e');
+      print('[MetadataCache] Failed to load cache ($e); quarantining');
+      await _quarantineCacheBestEffort();
+      _entries.clear();
+      _isDirty = false;
+      _isLoaded = false;
       return false;
+    }
+  }
+
+  Future<void> _quarantineCacheBestEffort() async {
+    try {
+      await quarantineFile(cachePath);
+    } catch (e) {
+      print('[MetadataCache] Failed to quarantine corrupt cache: $e');
     }
   }
 
@@ -169,7 +185,7 @@ class MetadataCache {
         await parent.create(recursive: true);
       }
 
-      await writeFileAtomically(file.path, jsonEncode(json));
+      await writeFileAtomically(file.path, jsonEncode(json), flush: true);
       _isDirty = false;
       print('[MetadataCache] Saved ${_entries.length} entries to cache');
       return true;

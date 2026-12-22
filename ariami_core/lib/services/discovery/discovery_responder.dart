@@ -87,6 +87,36 @@ class DiscoveryResponder {
     _records = null;
   }
 
+  /// Re-joins multicast groups on current IPv4 interfaces and sends a fresh
+  /// unsolicited mDNS announcement after a LAN IP change. Best-effort; never
+  /// throws.
+  Future<void> refreshInterfaces() async {
+    if (!isRunning) return;
+    try {
+      _addressCache = const <InternetAddress>[];
+      _addressCacheAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+      final beacon = _beaconSocket;
+      if (beacon != null) {
+        await _joinGroup(
+          beacon,
+          InternetAddress(DiscoveryProtocol.multicastGroup),
+        );
+      }
+
+      final mdns = _mdnsSocket;
+      if (mdns != null) {
+        await _joinGroup(
+          mdns,
+          InternetAddress(DiscoveryProtocol.mdnsGroup),
+        );
+        await _announce();
+      }
+    } catch (e) {
+      print('[Discovery] Interface refresh failed: $e');
+    }
+  }
+
   Future<void> _startBeacon() async {
     try {
       final socket = await _bindShared(InternetAddress.anyIPv4, _beaconPort);

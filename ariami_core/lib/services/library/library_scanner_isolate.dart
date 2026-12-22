@@ -159,28 +159,16 @@ class LibraryScannerIsolate {
     Map<String, Map<String, dynamic>>? cacheData,
     List<String> approvedPlaylistFolderPaths = const [],
     List<String> ignoredSuggestionFolderPaths = const [],
+    Duration stallTimeout = const Duration(minutes: 3),
+    FutureOr<void> Function(ScanParams)? isolateEntryPointForTesting,
   }) async {
     final receivePort = ReceivePort();
     final errorPort = ReceivePort();
     final exitPort = ReceivePort();
+    Isolate? isolate;
+    Timer? stallTimer;
 
     try {
-      // Spawn the isolate. onError/onExit ports guarantee this method
-      // completes even if the isolate dies without sending a result
-      // (otherwise the scan would hang forever with _isScanning stuck).
-      await Isolate.spawn(
-        _isolateEntryPoint,
-        ScanParams(
-          folderPath: folderPath,
-          sendPort: receivePort.sendPort,
-          cacheData: cacheData,
-          approvedPlaylistFolderPaths: approvedPlaylistFolderPaths,
-          ignoredSuggestionFolderPaths: ignoredSuggestionFolderPaths,
-        ),
-        onError: errorPort.sendPort,
-        onExit: exitPort.sendPort,
-      );
-
       LibraryStructure? result;
       Map<String, Map<String, dynamic>>? updatedCache;
       int cacheHits = 0;
@@ -190,6 +178,18 @@ class LibraryScannerIsolate {
       String? errorMessage;
 
       final done = Completer<void>();
+
+      void resetStallTimer() {
+        stallTimer?.cancel();
+        if (stallTimeout <= Duration.zero || done.isCompleted) return;
+        stallTimer = Timer(stallTimeout, () {
+          if (done.isCompleted) return;
+          errorMessage =
+              'Scanner isolate stalled (no progress for $stallTimeout)';
+          isolate?.kill(priority: Isolate.immediate);
+          done.complete();
+        });
+      }
 
       errorPort.listen((message) {
         // Uncaught isolate errors arrive as [error, stackTrace].
@@ -212,8 +212,10 @@ class LibraryScannerIsolate {
 
       receivePort.listen((message) {
         if (message is ScanProgressMessage) {
+          resetStallTimer();
           onProgress?.call(message);
         } else if (message is ScanResultMessage) {
+          stallTimer?.cancel();
           if (message.type == ScanMessageType.complete) {
             result = message.library;
             updatedCache = message.updatedCache;
@@ -232,6 +234,22 @@ class LibraryScannerIsolate {
           if (!done.isCompleted) done.complete();
         }
       });
+
+      // Spawn the isolate. onError/onExit ports plus stallTimeout guarantee
+      // this method completes even if the isolate dies or hangs on a NAS mount.
+      isolate = await Isolate.spawn(
+        isolateEntryPointForTesting ?? _isolateEntryPoint,
+        ScanParams(
+          folderPath: folderPath,
+          sendPort: receivePort.sendPort,
+          cacheData: cacheData,
+          approvedPlaylistFolderPaths: approvedPlaylistFolderPaths,
+          ignoredSuggestionFolderPaths: ignoredSuggestionFolderPaths,
+        ),
+        onError: errorPort.sendPort,
+        onExit: exitPort.sendPort,
+      );
+      resetStallTimer();
 
       await done.future;
 
@@ -266,6 +284,7 @@ class LibraryScannerIsolate {
         scanDiagnostics: const ScanDiagnostics(),
       );
     } finally {
+      stallTimer?.cancel();
       receivePort.close();
       errorPort.close();
       exitPort.close();

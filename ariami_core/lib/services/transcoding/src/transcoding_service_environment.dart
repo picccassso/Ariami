@@ -112,7 +112,11 @@ extension _TranscodingServiceEnvironment on TranscodingService {
     if (_ffprobeAvailable != null) return _ffprobeAvailable!;
 
     try {
-      final result = await Process.run('ffprobe', ['-version']);
+      final result = await runProcessWithTimeout(
+        'ffprobe',
+        ['-version'],
+        timeout: const Duration(seconds: 5),
+      );
       _ffprobeAvailable = result.exitCode == 0;
     } catch (e) {
       _ffprobeAvailable = false;
@@ -127,17 +131,21 @@ extension _TranscodingServiceEnvironment on TranscodingService {
     if (!await _isFFprobeAvailable()) return null;
 
     try {
-      final result = await Process.run('ffprobe', [
-        '-v',
-        'quiet',
-        '-select_streams',
-        'a:0',
-        '-show_entries',
-        'stream=codec_name,bit_rate,sample_rate',
-        '-of',
-        'json',
-        sourcePath,
-      ]).timeout(const Duration(seconds: 5));
+      final result = await runProcessWithTimeout(
+        'ffprobe',
+        [
+          '-v',
+          'quiet',
+          '-select_streams',
+          'a:0',
+          '-show_entries',
+          'stream=codec_name,bit_rate,sample_rate',
+          '-of',
+          'json',
+          sourcePath,
+        ],
+        timeout: const Duration(seconds: 5),
+      );
 
       if (result.exitCode != 0) return null;
 

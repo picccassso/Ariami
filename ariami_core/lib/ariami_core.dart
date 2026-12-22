@@ -2,8 +2,10 @@
 library;
 
 export 'app_version.dart';
+export 'utils/atomic_file_write.dart';
 export 'utils/encoding_utils.dart';
 export 'utils/play_next_position.dart';
+export 'utils/process_runner.dart';
 
 export 'models/album.dart';
 export 'models/api_models.dart';

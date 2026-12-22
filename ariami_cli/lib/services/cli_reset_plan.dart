@@ -12,9 +12,12 @@ ResetPlan buildCliResetPlan(ResetScope scope, String? musicFolderGuard) {
   // Always-cleared setup/config state.
   final files = <String>[
     CliStateService.getConfigFilePath(),
+    '${CliStateService.getConfigFilePath()}.bak',
     CliStateService.getServerStateFilePath(),
     CliStateService.getLogFilePath(),
+    '${CliStateService.getLogFilePath()}.1',
     CliStateService.getPidFilePath(),
+    CliStateService.getSupervisorPidFilePath(),
   ];
   final directories = <String>[];
   final sqliteDatabases = <String>[];
@@ -22,7 +25,9 @@ ResetPlan buildCliResetPlan(ResetScope scope, String? musicFolderGuard) {
   if (scope == ResetScope.factoryReset) {
     files.addAll([
       CliStateService.getUsersFilePath(),
+      '${CliStateService.getUsersFilePath()}.bak',
       CliStateService.getSessionsFilePath(),
+      '${CliStateService.getSessionsFilePath()}.bak',
       CliStateService.getMusicDiscoveryConfigFilePath(),
       CliStateService.getMetadataCacheFilePath(),
       CliStateService.getAutostartLogFilePath(),

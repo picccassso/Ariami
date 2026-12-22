@@ -121,12 +121,16 @@ extension _LibraryManagerScanningPart on LibraryManager {
   Future<void> _scanMusicFolderImpl(
     String folderPath, {
     void Function(String stage, String message, double percentage)? onProgress,
+    bool isAutomaticRetry = false,
   }) async {
     if (_isScanning) {
       print('[LibraryManager] Scan already in progress');
       return;
     }
 
+    if (!isAutomaticRetry) {
+      _scanFailedAttemptCount = 0;
+    }
     _monitorMusicFolder(folderPath);
     final generation = ++_scanGeneration;
     _isScanning = true;
@@ -157,7 +161,9 @@ extension _LibraryManagerScanningPart on LibraryManager {
             ..clear()
             ..add(folderPath);
           _musicAvailability = MusicAvailability.unavailable;
+          _scanFailedAttemptCount = 0;
           _stopWatchingFolder();
+          _rescheduleAvailabilityTimer();
           print('[LibraryManager] Music folder is unavailable: $error');
         }
         return;
@@ -178,21 +184,25 @@ extension _LibraryManagerScanningPart on LibraryManager {
             decisionStore.ignoredFolderPaths.toList(growable: false);
       }
 
-      final result = await LibraryScannerIsolate.scan(
-        folderPath,
-        onProgress: (progress) {
-          final message = progress.message ?? 'Scanning media library...';
-          _scanStage = progress.stage;
-          _scanProgress = (progress.percentage.clamp(0, 100) / 100).toDouble();
-          _scanStatusMessage = message;
-          print('[LibraryManager] [${progress.stage}] $message '
-              '(${progress.percentage.toStringAsFixed(1)}%)');
-          onProgress?.call(progress.stage, message, progress.percentage);
-        },
-        cacheData: cacheData,
-        approvedPlaylistFolderPaths: approvedPlaylistFolders,
-        ignoredSuggestionFolderPaths: ignoredSuggestionFolders,
-      );
+      final scannerOverride = _scannerOverrideForTesting;
+      final result = scannerOverride != null
+          ? await scannerOverride(folderPath)
+          : await LibraryScannerIsolate.scan(
+              folderPath,
+              onProgress: (progress) {
+                final message = progress.message ?? 'Scanning media library...';
+                _scanStage = progress.stage;
+                _scanProgress =
+                    (progress.percentage.clamp(0, 100) / 100).toDouble();
+                _scanStatusMessage = message;
+                print('[LibraryManager] [${progress.stage}] $message '
+                    '(${progress.percentage.toStringAsFixed(1)}%)');
+                onProgress?.call(progress.stage, message, progress.percentage);
+              },
+              cacheData: cacheData,
+              approvedPlaylistFolderPaths: approvedPlaylistFolders,
+              ignoredSuggestionFolderPaths: ignoredSuggestionFolders,
+            );
 
       if (generation != _scanGeneration) return;
       if (result.library != null) {
@@ -233,7 +243,9 @@ extension _LibraryManagerScanningPart on LibraryManager {
             ..clear()
             ..addAll(unreadableDirectories.map((failure) => failure.path));
           _musicAvailability = MusicAvailability.unavailable;
+          _scanFailedAttemptCount = 0;
           _stopWatchingFolder();
+          _rescheduleAvailabilityTimer();
           print('[LibraryManager] Music storage validation failed; retaining '
               'the saved library until the affected path is readable');
           return;
@@ -247,7 +259,9 @@ extension _LibraryManagerScanningPart on LibraryManager {
         } catch (error) {
           if (generation != _scanGeneration) return;
           _musicAvailability = MusicAvailability.unavailable;
+          _scanFailedAttemptCount = 0;
           _stopWatchingFolder();
+          _rescheduleAvailabilityTimer();
           print('[LibraryManager] Music file validation failed: $error');
           return;
         }
@@ -289,6 +303,8 @@ extension _LibraryManagerScanningPart on LibraryManager {
         _musicAvailability = _library!.totalSongs == 0
             ? MusicAvailability.empty
             : MusicAvailability.ready;
+        _scanFailedAttemptCount = 0;
+        _rescheduleAvailabilityTimer();
         // Reattach even when a returning mount uses the same path.
         _stopWatchingFolder();
         _startWatchingFolder(folderPath);
@@ -302,7 +318,9 @@ extension _LibraryManagerScanningPart on LibraryManager {
         _scheduleBackgroundThumbnailPrecompute();
       } else {
         _musicAvailability = MusicAvailability.scanFailed;
+        _scanFailedAttemptCount++;
         _stopWatchingFolder();
+        _rescheduleAvailabilityTimer();
         print('[LibraryManager] Scan failed; retaining saved library');
       }
     } catch (e, stackTrace) {
@@ -310,7 +328,9 @@ extension _LibraryManagerScanningPart on LibraryManager {
       print('[LibraryManager] Stack trace: $stackTrace');
       if (generation == _scanGeneration) {
         _musicAvailability = MusicAvailability.scanFailed;
+        _scanFailedAttemptCount++;
         _stopWatchingFolder();
+        _rescheduleAvailabilityTimer();
       }
       rethrow;
     } finally {
@@ -322,6 +342,11 @@ extension _LibraryManagerScanningPart on LibraryManager {
     stopMusicAvailabilityMonitoring();
     _configuredFolderPath = null;
     _musicAvailability = MusicAvailability.unknown;
+    _scanFailedAttemptCount = 0;
+    _defaultAvailabilityProbeInterval =
+        LibraryManager._initialAvailabilityProbeInterval;
+    _scanFailedBackoffDelays = LibraryManager._initialScanFailedBackoffDelays;
+    _scannerOverrideForTesting = null;
     _unavailableProbePaths.clear();
     _stopWatchingFolder();
     _library = null;

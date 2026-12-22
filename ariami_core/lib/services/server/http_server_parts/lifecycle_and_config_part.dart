@@ -92,6 +92,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
     print(
       '[HttpServer] Endpoints updated: tailscale=$_tailscaleIp lan=$_lanIp advertised=$_advertisedIp',
     );
+    if (previousLan != _lanIp && _server != null) {
+      unawaited(_discoveryResponder.refreshInterfaces());
+    }
     if (!_endpointsChangedController.isClosed) {
       _endpointsChangedController.add(getServerInfo());
     }
@@ -218,6 +221,7 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
       _householdMusicDiscoveryStore?.close();
       _householdMusicDiscoveryStore = null;
       _userAvatarsDirectoryPath = null;
+      _degradedStores.clear();
     }
 
     await _authService.initialize(usersFilePath, sessionsFilePath);
@@ -231,7 +235,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
       final deviceNamesPath =
           '${File(usersFilePath).parent.path}/device_names.json';
       await _deviceNameStore.initialize(deviceNamesPath);
+      _degradedStores.remove('device_names');
     } catch (e) {
+      _degradedStores.add('device_names');
       print('[HttpServer] Device name store unavailable: $e');
     }
     _connectHub.onDeviceRenamed = _handleDeviceRenamed;
@@ -250,7 +256,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
           );
       store.initialize();
       _listeningStatsStore = store;
+      _degradedStores.remove('listening_stats');
     } catch (e) {
+      _degradedStores.add('listening_stats');
       print('[HttpServer] Listening stats store unavailable: $e');
     }
 
@@ -262,7 +270,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
           _pinnedItemStore ?? PinnedItemStore(databasePath: pinsDbPath);
       store.initialize();
       _pinnedItemStore = store;
+      _degradedStores.remove('pinned_items');
     } catch (e) {
+      _degradedStores.add('pinned_items');
       print('[HttpServer] Pinned items store unavailable: $e');
     }
 
@@ -274,7 +284,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
           _hiddenItemStore ?? HiddenItemStore(databasePath: hiddenDbPath);
       store.initialize();
       _hiddenItemStore = store;
+      _degradedStores.remove('hidden_items');
     } catch (e) {
+      _degradedStores.add('hidden_items');
       print('[HttpServer] Hidden items store unavailable: $e');
     }
 
@@ -291,7 +303,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
         );
       }
       _curationStore = store;
+      _degradedStores.remove('library_curation');
     } catch (e) {
+      _degradedStores.add('library_curation');
       print('[HttpServer] Library curation store unavailable: $e');
     }
 
@@ -304,7 +318,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
           PlaylistEditStore(databasePath: playlistEditsDbPath);
       store.initialize();
       _playlistEditStore = store;
+      _degradedStores.remove('playlist_edits');
     } catch (e) {
+      _degradedStores.add('playlist_edits');
       print('[HttpServer] Playlist edit store unavailable: $e');
     }
 
@@ -318,7 +334,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
           PlaylistImageStore(databasePath: playlistImagesDbPath);
       store.initialize();
       _playlistImageStore = store;
+      _degradedStores.remove('playlist_images');
     } catch (e) {
+      _degradedStores.add('playlist_images');
       print('[HttpServer] Playlist image store unavailable: $e');
     }
 
@@ -331,7 +349,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
           ArtistImageStore(databasePath: artistImagesDbPath);
       store.initialize();
       _artistImageStore = store;
+      _degradedStores.remove('artist_images');
     } catch (e) {
+      _degradedStores.add('artist_images');
       print('[HttpServer] Artist image store unavailable: $e');
     }
 
@@ -345,7 +365,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
           _licenseFileStore ?? LicenseFileStore(filePath: licenseFilePath);
       store.initialize();
       _licenseFileStore = store;
+      _degradedStores.remove('client_license');
     } catch (e) {
+      _degradedStores.add('client_license');
       print('[HttpServer] License file store unavailable: $e');
     }
 
@@ -358,7 +380,9 @@ extension AriamiHttpServerLifecycleMethods on AriamiHttpServer {
           HouseholdMusicDiscoveryStore(filePath: configPath);
       store.initialize();
       _householdMusicDiscoveryStore = store;
+      _degradedStores.remove('music_discovery');
     } catch (e) {
+      _degradedStores.add('music_discovery');
       print('[HttpServer] Music discovery config store unavailable: $e');
     }
 

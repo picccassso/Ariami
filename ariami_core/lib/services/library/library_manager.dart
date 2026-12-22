@@ -106,6 +106,28 @@ class LibraryManager {
   MusicAvailability _musicAvailability = MusicAvailability.unknown;
   String? _configuredFolderPath;
   Timer? _availabilityTimer;
+  bool _monitoringAvailability = false;
+  int _scanFailedAttemptCount = 0;
+  static const Duration _initialAvailabilityProbeInterval =
+      Duration(seconds: 30);
+  static const List<Duration> _initialScanFailedBackoffDelays = [
+    Duration(seconds: 30),
+    Duration(seconds: 60),
+    Duration(seconds: 120),
+    Duration(seconds: 300),
+  ];
+  Duration _defaultAvailabilityProbeInterval =
+      _initialAvailabilityProbeInterval;
+  List<Duration> _scanFailedBackoffDelays = _initialScanFailedBackoffDelays;
+  Future<
+      ({
+        LibraryStructure? library,
+        Map<String, Map<String, dynamic>>? updatedCache,
+        int cacheHits,
+        int cacheMisses,
+        int scannedFileCount,
+        ScanDiagnostics scanDiagnostics,
+      })> Function(String folderPath)? _scannerOverrideForTesting;
   Future<void>? _storageProbe;
   String? _storageProbeFolder;
   final Set<String> _unavailableProbePaths = <String>{};
@@ -114,10 +136,44 @@ class LibraryManager {
 
   MusicAvailability get musicAvailability => _musicAvailability;
 
+  bool get catalogRecoveredFromCorruption =>
+      _catalogDatabase?.wasRecoveredFromCorruption ?? false;
+
+  Duration get availabilityProbeDelay => _currentAvailabilityProbeDelay;
+
+  void setAvailabilityProbeDelaysForTesting({
+    Duration? defaultInterval,
+    List<Duration>? scanFailedBackoff,
+  }) {
+    if (defaultInterval != null) {
+      _defaultAvailabilityProbeInterval = defaultInterval;
+    }
+    if (scanFailedBackoff != null && scanFailedBackoff.isNotEmpty) {
+      _scanFailedBackoffDelays = List.unmodifiable(scanFailedBackoff);
+    }
+  }
+
+  void setScannerOverrideForTesting(
+    Future<
+            ({
+              LibraryStructure? library,
+              Map<String, Map<String, dynamic>>? updatedCache,
+              int cacheHits,
+              int cacheMisses,
+              int scannedFileCount,
+              ScanDiagnostics scanDiagnostics,
+            })>
+        Function(String folderPath)?
+        scanner,
+  ) {
+    _scannerOverrideForTesting = scanner;
+  }
+
   /// Recheck storage and rescan after recovery. Also used by manual refresh.
   Future<void> checkMusicAvailability() => _checkMusicAvailabilityImpl();
 
   void stopMusicAvailabilityMonitoring() {
+    _monitoringAvailability = false;
     _availabilityTimer?.cancel();
     _availabilityTimer = null;
     _scanGeneration++;
@@ -395,6 +451,12 @@ class LibraryManager {
       _catalogDatabase = catalogDatabase;
       _catalogWriter = CatalogWriter(database: catalogDatabase.database);
       _latestCatalogToken = _catalogWriter!.latestToken;
+      if (catalogDatabase.wasRecoveredFromCorruption) {
+        print(
+          '[LibraryManager] WARNING: Catalog database was rebuilt after corruption; '
+          'a library rescan is required to repopulate catalog.db',
+        );
+      }
       print('[LibraryManager] Catalog database path set: $catalogPath');
       print('[LibraryManager] Catalog latest token: $_latestCatalogToken');
     } catch (e) {

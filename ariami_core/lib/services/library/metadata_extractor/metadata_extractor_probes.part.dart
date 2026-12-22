@@ -1,6 +1,11 @@
 part of '../metadata_extractor.dart';
 
 extension _MetadataExtractorProbesPart on MetadataExtractor {
+  Future<ProcessResult> _runProcess(String executable, List<String> arguments) {
+    final future = _processRunner(executable, arguments);
+    return _customProcessRunner ? future.timeout(_processTimeout) : future;
+  }
+
   /// Reads container/stream tags (plus duration and bitrate) via ffprobe for
   /// formats dart_tags can't parse (FLAC/Vorbis comments, MP4 atoms, etc).
   ///
@@ -16,7 +21,7 @@ extension _MetadataExtractorProbesPart on MetadataExtractor {
     if (!await _isFFprobeAvailable()) return null;
 
     try {
-      final result = await _processRunner('ffprobe', [
+      final result = await _runProcess('ffprobe', [
         '-v',
         'quiet',
         '-show_entries',
@@ -27,7 +32,7 @@ extension _MetadataExtractorProbesPart on MetadataExtractor {
         '-of',
         'json',
         filePath,
-      ]).timeout(_processTimeout);
+      ]);
       if (result.exitCode != 0 || result.stdout is! String) return null;
 
       final stdout = result.stdout as String;
@@ -113,7 +118,7 @@ extension _MetadataExtractorProbesPart on MetadataExtractor {
     if (!_externalToolsEnabled) return null;
 
     try {
-      final result = await _processRunner('ffprobe', [
+      final result = await _runProcess('ffprobe', [
         '-v',
         'quiet',
         '-select_streams',
@@ -123,7 +128,7 @@ extension _MetadataExtractorProbesPart on MetadataExtractor {
         '-of',
         'json',
         filePath,
-      ]).timeout(_processTimeout);
+      ]);
       if (result.exitCode != 0) return null;
 
       final decoded =
@@ -144,8 +149,7 @@ extension _MetadataExtractorProbesPart on MetadataExtractor {
     if (_ffprobeAvailable != null) return _ffprobeAvailable!;
 
     try {
-      final result = await _processRunner('ffprobe', ['-version'])
-          .timeout(_processTimeout);
+      final result = await _runProcess('ffprobe', ['-version']);
       _ffprobeAvailable = result.exitCode == 0;
     } catch (_) {
       _ffprobeAvailable = false;
@@ -186,7 +190,7 @@ extension _MetadataExtractorProbesPart on MetadataExtractor {
 
   Future<int?> _extractDurationWithFfprobe(String filePath) async {
     try {
-      final result = await _processRunner('ffprobe', [
+      final result = await _runProcess('ffprobe', [
         '-v',
         'quiet',
         '-show_entries',
@@ -194,7 +198,7 @@ extension _MetadataExtractorProbesPart on MetadataExtractor {
         '-of',
         'json',
         filePath,
-      ]).timeout(_processTimeout);
+      ]);
 
       if (result.exitCode == 0) {
         final json = jsonDecode(result.stdout as String);

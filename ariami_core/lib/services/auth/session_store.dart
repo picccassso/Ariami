@@ -35,32 +35,38 @@ class SessionStore {
 
     _filePath = filePath;
     final file = File(filePath);
+    final backupFile = File('$filePath.bak');
+    final fileExists = await file.exists();
+    final backupExists = await backupFile.exists();
 
-    if (await file.exists()) {
-      // Tighten pre-existing installs where the file/dir were created with
-      // the default umask.
+    if (fileExists || backupExists) {
       await SecureFilePermissions.restrictDirectory(file.parent.path);
-      await SecureFilePermissions.restrictFile(filePath);
-      try {
-        final content = await file.readAsString();
-        if (content.isNotEmpty) {
-          final jsonData = jsonDecode(content);
-          if (jsonData is Map<String, dynamic>) {
-            final sessionsList = jsonData['sessions'] as List<dynamic>? ?? [];
-            final now = DateTime.now().toUtc();
+      if (fileExists) await SecureFilePermissions.restrictFile(filePath);
+      if (backupExists) {
+        await SecureFilePermissions.restrictFile(backupFile.path);
+      }
 
-            for (final sessionJson in sessionsList) {
-              final session =
-                  Session.fromJson(sessionJson as Map<String, dynamic>);
-              final expiresAt = DateTime.parse(session.expiresAt);
-              if (expiresAt.isAfter(now)) {
-                _sessions[session.sessionToken] = session;
-              }
+      try {
+        final content = await readFileWithBackupFallback(
+          filePath,
+          validate: (raw) => _parseSessions(raw) != null,
+          ownerOnly: true,
+        );
+        if (content != null) {
+          final now = DateTime.now().toUtc();
+          for (final session in _parseSessions(content)!) {
+            if (DateTime.parse(session.expiresAt).isAfter(now)) {
+              _sessions[session.sessionToken] = session;
             }
           }
+        } else {
+          print(
+              'SessionStore: Corrupt sessions file at $filePath; quarantining');
+          if (fileExists) await _quarantineBestEffort(filePath);
+          if (backupExists) await _quarantineBestEffort(backupFile.path);
+          _sessions.clear();
         }
       } catch (e) {
-        // If file is corrupted, start fresh but log the error
         print('SessionStore: Error loading sessions.json: $e');
         _sessions.clear();
       }
@@ -72,6 +78,33 @@ class SessionStore {
     // Persist to remove any expired sessions that were filtered out
     if (_sessions.isNotEmpty) {
       await _persist();
+    }
+  }
+
+  Future<void> _quarantineBestEffort(String path) async {
+    try {
+      await quarantineFile(path);
+    } catch (e) {
+      print('SessionStore: Failed to quarantine $path: $e');
+    }
+  }
+
+  List<Session>? _parseSessions(String content) {
+    if (content.trim().isEmpty) return null;
+    try {
+      final jsonData = jsonDecode(content);
+      if (jsonData is! Map<String, dynamic>) return null;
+      final sessionsList = jsonData['sessions'];
+      if (sessionsList is! List<dynamic>) return null;
+      final parsed = <Session>[];
+      for (final item in sessionsList) {
+        final session = Session.fromJson(item as Map<String, dynamic>);
+        DateTime.parse(session.expiresAt);
+        parsed.add(session);
+      }
+      return parsed;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -292,7 +325,13 @@ class SessionStore {
 
       final jsonString = jsonEncode(data);
 
-      await writeFileAtomically(_filePath!, jsonString, ownerOnly: true);
+      await writeFileAtomically(
+        _filePath!,
+        jsonString,
+        flush: true,
+        ownerOnly: true,
+        keepBackup: true,
+      );
     });
 
     return _persistQueue;

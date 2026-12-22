@@ -9,6 +9,7 @@ import 'cli_state_service.dart';
 import 'cli_status_info.dart';
 import 'cli_tailscale_service.dart';
 import 'daemon_service.dart';
+import 'server_watchdog_isolate.dart';
 
 typedef ServerInfoFetcher = Future<Map<String, dynamic>?> Function(
   Uri uri,
@@ -47,6 +48,14 @@ class StatusSnapshot {
     this.accountCount,
     this.hasOwnerAccount,
     this.authReadable = true,
+    this.supervised = false,
+    this.supervisorPid,
+    this.restartCount = 0,
+    this.lastRestartAt,
+    this.lastRestartReason,
+    this.logFilePath,
+    this.healthy,
+    this.degradedStores = const [],
   });
 
   final String cliVersion;
@@ -70,6 +79,14 @@ class StatusSnapshot {
   final String metadataCacheFilePath;
   final String artworkCacheDirPath;
   final String transcodedCacheDirPath;
+  final bool supervised;
+  final int? supervisorPid;
+  final int restartCount;
+  final String? lastRestartAt;
+  final String? lastRestartReason;
+  final String? logFilePath;
+  final bool? healthy;
+  final List<String> degradedStores;
 }
 
 /// Collects and formats a health-check view for self-hosted Ariami installs.
@@ -92,6 +109,7 @@ class ServerStatusService {
     required StringLookup getMetadataCacheFilePath,
     required StringLookup getArtworkCacheDirPath,
     required StringLookup getTranscodedCacheDirPath,
+    required StringLookup getLogFilePath,
     required DateTimeLookup now,
   })  : _fetchServerInfo = fetchServerInfo,
         _isRunning = isRunning,
@@ -110,6 +128,7 @@ class ServerStatusService {
         _getMetadataCacheFilePath = getMetadataCacheFilePath,
         _getArtworkCacheDirPath = getArtworkCacheDirPath,
         _getTranscodedCacheDirPath = getTranscodedCacheDirPath,
+        _getLogFilePath = getLogFilePath,
         _now = now;
 
   factory ServerStatusService({
@@ -130,6 +149,7 @@ class ServerStatusService {
     StringLookup? getMetadataCacheFilePath,
     StringLookup? getArtworkCacheDirPath,
     StringLookup? getTranscodedCacheDirPath,
+    StringLookup? getLogFilePath,
     DateTimeLookup? now,
   }) {
     final daemonService = DaemonService();
@@ -160,6 +180,7 @@ class ServerStatusService {
       getTranscodedCacheDirPath:
           getTranscodedCacheDirPath ??
               CliStateService.getTranscodedCacheDirPath,
+      getLogFilePath: getLogFilePath ?? CliStateService.getLogFilePath,
       now: now ?? DateTime.now,
     );
   }
@@ -184,6 +205,7 @@ class ServerStatusService {
   final StringLookup _getMetadataCacheFilePath;
   final StringLookup _getArtworkCacheDirPath;
   final StringLookup _getTranscodedCacheDirPath;
+  final StringLookup _getLogFilePath;
   final DateTimeLookup _now;
 
   Future<StatusSnapshot> collectSnapshot() async {
@@ -192,15 +214,56 @@ class ServerStatusService {
     final configuredPort = await _getServerPort();
     final statePort = _readInt(serverState?['port']);
     var port = statePort ?? configuredPort ?? 8080;
-    final pid = running ? await _getServerPid() : null;
+    final supervisorPid = _readInt(serverState?['supervisor_pid']);
+    final supervised = serverState?['supervised'] == true;
+    final pid = running
+        ? (await _getServerPid() ??
+            _readInt(serverState?['pid']) ??
+            supervisorPid)
+        : null;
     final uptime = running ? _readUptime(serverState?['started_at']) : null;
+    final restartCount = _readInt(serverState?['restart_count']) ?? 0;
+    final lastRestartAt = serverState?['last_restart_at'] is String
+        ? serverState!['last_restart_at'] as String
+        : null;
+    final lastRestartReason = serverState?['last_restart_reason'] is String
+        ? serverState!['last_restart_reason'] as String
+        : null;
 
     Map<String, dynamic>? serverInfo;
+    Map<String, dynamic>? pingInfo;
     if (running) {
-      final uri = Uri.parse('http://127.0.0.1:$port/api/server-info');
-      serverInfo = await _fetchServerInfo(uri, serverInfoTimeout);
+      final bindHost = serverState?['host'] is String
+          ? serverState!['host'] as String
+          : null;
+      final results = await Future.wait([
+        _fetchServerInfo(
+          buildLocalProbeUri(
+            port: port,
+            path: '/api/server-info',
+            bindHost: bindHost,
+          ),
+          serverInfoTimeout,
+        ),
+        _fetchServerInfo(
+          buildLocalProbeUri(
+            port: port,
+            path: '/api/ping',
+            bindHost: bindHost,
+          ),
+          serverInfoTimeout,
+        ),
+      ]);
+      serverInfo = results[0];
+      pingInfo = results[1];
       port = _readInt(serverInfo?['port']) ?? port;
     }
+
+    final healthy =
+        pingInfo?['healthy'] is bool ? pingInfo!['healthy'] as bool : null;
+    final degradedStores = pingInfo?['degradedStores'] is List
+        ? (pingInfo!['degradedStores'] as List).whereType<String>().toList()
+        : const <String>[];
 
     final musicFolderPath = await _getMusicFolderPath();
     final musicFolderExists = musicFolderPath == null
@@ -240,6 +303,14 @@ class ServerStatusService {
       metadataCacheFilePath: _getMetadataCacheFilePath(),
       artworkCacheDirPath: _getArtworkCacheDirPath(),
       transcodedCacheDirPath: _getTranscodedCacheDirPath(),
+      supervised: supervised,
+      supervisorPid: supervisorPid,
+      restartCount: restartCount,
+      lastRestartAt: lastRestartAt,
+      lastRestartReason: lastRestartReason,
+      logFilePath: _getLogFilePath(),
+      healthy: healthy,
+      degradedStores: degradedStores,
     );
   }
 
@@ -252,6 +323,13 @@ class ServerStatusService {
 
     if (snapshot.isRunning) {
       lines.add(_line('Reachable', _formatReachable(snapshot)));
+      final healthLine = _formatHealth(snapshot);
+      if (healthLine != null) {
+        lines.add(_line('Health', healthLine));
+      }
+      if (snapshot.restartCount > 0) {
+        lines.add(_line('Restarts', _formatRestarts(snapshot)));
+      }
       if (snapshot.serverVersion != null &&
           snapshot.serverVersion != snapshot.cliVersion) {
         lines.add(_line(
@@ -270,6 +348,9 @@ class ServerStatusService {
         );
       }
     } else {
+      if (snapshot.restartCount > 0) {
+        lines.add(_line('Restarts', _formatRestarts(snapshot)));
+      }
       lines.add(_line('Start it with', 'ariami_cli start'));
     }
 
@@ -292,14 +373,17 @@ class ServerStatusService {
           '${_dirName(snapshot.artworkCacheDirPath)}, '
               '${_dirName(snapshot.transcodedCacheDirPath)}',
         )}',
-      )
-      ..add(
-        _line(
-          'Backup',
-          'back up the data directory above. Your music files live separately '
-              'in the music folder.',
-        ),
       );
+    if (snapshot.logFilePath != null && snapshot.logFilePath!.isNotEmpty) {
+      lines.add('  ${_line('Logs', snapshot.logFilePath!)}');
+    }
+    lines.add(
+      _line(
+        'Backup',
+        'back up the data directory above. Your music files live separately '
+            'in the music folder.',
+      ),
+    );
 
     return lines;
   }
@@ -313,6 +397,9 @@ class ServerStatusService {
     if (snapshot.pid != null) {
       details.add('PID ${snapshot.pid}');
     }
+    if (snapshot.supervised) {
+      details.add('supervised');
+    }
     if (snapshot.uptime != null) {
       details.add('up ${_formatDuration(snapshot.uptime!)}');
     }
@@ -320,6 +407,34 @@ class ServerStatusService {
       return 'running';
     }
     return 'running (${details.join(', ')})';
+  }
+
+  static String? _formatHealth(StatusSnapshot snapshot) {
+    if (snapshot.healthy == false) {
+      if (snapshot.degradedStores.isNotEmpty) {
+        return 'UNHEALTHY (degraded: ${snapshot.degradedStores.join(', ')})';
+      }
+      return 'UNHEALTHY — server reported unhealthy via /api/ping';
+    }
+    if (snapshot.degradedStores.isNotEmpty) {
+      return 'degraded (${snapshot.degradedStores.join(', ')})';
+    }
+    return null;
+  }
+
+  static String _formatRestarts(StatusSnapshot snapshot) {
+    final parts = <String>[];
+    if (snapshot.lastRestartReason != null &&
+        snapshot.lastRestartReason!.isNotEmpty) {
+      parts.add(snapshot.lastRestartReason!);
+    }
+    if (snapshot.lastRestartAt != null && snapshot.lastRestartAt!.isNotEmpty) {
+      parts.add('at ${snapshot.lastRestartAt!}');
+    }
+    if (parts.isEmpty) {
+      return '${snapshot.restartCount}';
+    }
+    return '${snapshot.restartCount} (last: ${parts.join(' ')})';
   }
 
   static String _formatReachable(StatusSnapshot snapshot) {

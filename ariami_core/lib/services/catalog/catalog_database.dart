@@ -1,6 +1,5 @@
-import 'dart:io';
-
 import 'package:ariami_core/services/catalog/catalog_migrations.dart';
+import 'package:ariami_core/services/common/sqlite_recovery.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 class CatalogDatabase {
@@ -8,8 +7,11 @@ class CatalogDatabase {
 
   final String databasePath;
   Database? _database;
+  bool _wasRecoveredFromCorruption = false;
 
   bool get isInitialized => _database != null;
+
+  bool get wasRecoveredFromCorruption => _wasRecoveredFromCorruption;
 
   Database get database {
     final db = _database;
@@ -28,27 +30,19 @@ class CatalogDatabase {
       return;
     }
 
-    final parentDirectory = File(databasePath).parent;
-    if (!parentDirectory.existsSync()) {
-      parentDirectory.createSync(recursive: true);
-    }
-
-    final db = sqlite3.open(databasePath);
-    try {
-      _applyRuntimePragmas(db);
-      CatalogMigrations.migrate(db);
-      _database = db;
-    } catch (_) {
-      db.close();
-      rethrow;
-    }
+    _wasRecoveredFromCorruption = false;
+    final result = openSqliteWithRecovery(
+      databasePath,
+      configurePragmas: _applyRuntimePragmas,
+      onOpen: CatalogMigrations.migrate,
+      recreateOnCorruption: true,
+    );
+    _database = result.database;
+    _wasRecoveredFromCorruption = result.recreatedFromCorruption;
   }
 
   static void _applyRuntimePragmas(Database db) {
-    db.execute('PRAGMA journal_mode=WAL;');
-    db.execute('PRAGMA synchronous=NORMAL;');
     db.execute('PRAGMA temp_store=MEMORY;');
-    db.execute('PRAGMA busy_timeout=5000;');
     db.execute('PRAGMA cache_size=-8192;');
   }
 

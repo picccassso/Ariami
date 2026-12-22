@@ -4,23 +4,19 @@ extension _ListeningStatsSchema on ListeningStatsStore {
   void _initializeStore() {
     if (_database != null) return;
 
-    final parentDirectory = File(databasePath).parent;
-    if (!parentDirectory.existsSync()) {
-      parentDirectory.createSync(recursive: true);
-    }
-
-    final db = sqlite3.open(databasePath);
-    try {
-      db.execute('PRAGMA journal_mode=WAL;');
-      db.execute('PRAGMA synchronous=NORMAL;');
-      db.execute('PRAGMA busy_timeout=5000;');
-      _createSchema(db);
-      _migrateEventColumns(db);
-      _backfillDerivedIfNeeded(db);
-      _database = db;
-    } catch (_) {
-      db.close();
-      rethrow;
+    final result = openSqliteWithRecovery(
+      databasePath,
+      onOpen: (db) {
+        _createSchema(db);
+        _migrateEventColumns(db);
+        _backfillDerivedIfNeeded(db);
+      },
+      allowBackupRestore: true,
+      recreateOnCorruption: true,
+    );
+    _database = result.database;
+    if (!result.recreatedFromCorruption) {
+      backupSqliteDatabase(result.database, databasePath);
     }
   }
 

@@ -152,6 +152,8 @@ $programArgs
   </array>
   <key>RunAtLoad</key>
   <true/>
+  <key>AbandonProcessGroup</key>
+  <true/>
   <key>StandardOutPath</key>
   <string>${_xmlEscape(logPath)}</string>
   <key>StandardErrorPath</key>

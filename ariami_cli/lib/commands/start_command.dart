@@ -97,10 +97,10 @@ class StartCommand {
       print('Starting Ariami CLI server in background...');
       print('');
 
-      final daemonPort = savedPort ?? preferredPort;
+      final daemonPort = preferredPort;
 
       final pid = await _daemonService.startServerInBackground([
-        '--server-mode',
+        '--supervisor-mode',
         '--port',
         daemonPort.toString(),
         '--host',
@@ -110,16 +110,21 @@ class StartCommand {
 
       if (pid == null) {
         print('ERROR: Failed to start server in background.');
-        print('Check logs for details.');
+        print('Check logs for details: ${CliStateService.getLogFilePath()}');
         exit(1);
       }
 
-      await _daemonService.saveServerState({
-        'port': daemonPort,
-        'pid': pid,
-        'host': activeBindHost,
-        'started_at': DateTime.now().toIso8601String(),
-      });
+      final existingState = await _daemonService.getServerState();
+      if (existingState?['supervisor_pid'] != pid) {
+        await _daemonService.saveServerState({
+          'port': daemonPort,
+          'supervisor_pid': pid,
+          'supervised': true,
+          'host': activeBindHost,
+          'started_at': DateTime.now().toIso8601String(),
+          'restart_count': 0,
+        });
+      }
 
       print('✓ Ariami CLI server started successfully!');
       print('');

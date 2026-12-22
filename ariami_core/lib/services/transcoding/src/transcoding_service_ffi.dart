@@ -293,9 +293,48 @@ class _SonicFfiAdapter {
   }) async {
     final libPath = libraryPath;
     final receivePort = ReceivePort();
+    final errorPort = ReceivePort();
+    final exitPort = ReceivePort();
     Isolate? isolate;
 
     try {
+      final done = Completer<_SonicFfiTranscodeResult>();
+
+      errorPort.listen((message) {
+        final errorText = (message is List && message.isNotEmpty)
+            ? message.first?.toString()
+            : message?.toString();
+        if (!done.isCompleted) {
+          done.complete(_SonicFfiTranscodeResult(
+            status: 1,
+            outputBytes: null,
+            errorMessage: 'Sonic transcode isolate error: $errorText',
+          ));
+        }
+      });
+
+      exitPort.listen((_) {
+        if (!done.isCompleted) {
+          done.complete(_SonicFfiTranscodeResult(
+            status: 1,
+            outputBytes: null,
+            errorMessage:
+                'Sonic transcode isolate exited without sending a result',
+          ));
+        }
+      });
+
+      receivePort.listen((message) {
+        if (!done.isCompleted) {
+          final values = message is List<Object?> ? message : const <Object?>[];
+          done.complete(_SonicFfiTranscodeResult(
+            status: (values.isNotEmpty ? values[0] : 1) as int,
+            outputBytes: null,
+            errorMessage: values.length > 1 ? values[1] as String? : null,
+          ));
+        }
+      });
+
       isolate = await Isolate.spawn<List<Object?>>(
         _sonicTranscodeFileIsolateMain,
         <Object?>[
@@ -307,17 +346,13 @@ class _SonicFfiAdapter {
           outputFormat._sonicValue,
         ],
         errorsAreFatal: true,
+        onError: errorPort.sendPort,
+        onExit: exitPort.sendPort,
       );
 
-      final result = await (timeout == null
-          ? receivePort.first
-          : receivePort.first.timeout(timeout));
-      final values = result as List<Object?>;
-      return _SonicFfiTranscodeResult(
-        status: (values.isNotEmpty ? values[0] : 1) as int,
-        outputBytes: null,
-        errorMessage: values.length > 1 ? values[1] as String? : null,
-      );
+      return await (timeout == null
+          ? done.future
+          : done.future.timeout(timeout));
     } on TimeoutException {
       isolate?.kill(priority: Isolate.immediate);
       return _SonicFfiTranscodeResult(
@@ -327,6 +362,8 @@ class _SonicFfiAdapter {
       );
     } finally {
       receivePort.close();
+      errorPort.close();
+      exitPort.close();
     }
   }
 }

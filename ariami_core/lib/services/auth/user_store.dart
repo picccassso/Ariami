@@ -26,34 +26,48 @@ class UserStore {
 
     _filePath = filePath;
     final file = File(filePath);
+    final backupFile = File('$filePath.bak');
+    final fileExists = await file.exists();
+    final backupExists = await backupFile.exists();
 
-    if (await file.exists()) {
-      // Tighten pre-existing installs where the file/dir were created with
-      // the default umask.
+    if (fileExists || backupExists) {
       await SecureFilePermissions.restrictDirectory(file.parent.path);
-      await SecureFilePermissions.restrictFile(filePath);
-      try {
-        final content = await file.readAsString();
-        if (content.isNotEmpty) {
-          final jsonData = jsonDecode(content);
-          if (jsonData is Map<String, dynamic>) {
-            final usersList = jsonData['users'] as List<dynamic>? ?? [];
-            for (final userJson in usersList) {
-              final user = User.fromJson(userJson as Map<String, dynamic>);
-              _users[user.userId] = user;
-              _usernameIndex[user.username.toLowerCase()] = user.userId;
-            }
-          }
-        }
-      } catch (e) {
-        // If file is corrupted, start fresh but log the error
-        print('UserStore: Error loading users.json: $e');
-        _users.clear();
-        _usernameIndex.clear();
+      if (fileExists) await SecureFilePermissions.restrictFile(filePath);
+      if (backupExists) {
+        await SecureFilePermissions.restrictFile(backupFile.path);
+      }
+
+      final content = await readFileWithBackupFallback(
+        filePath,
+        validate: (raw) => _parseUsers(raw) != null,
+        ownerOnly: true,
+      );
+      if (content == null) {
+        throw CorruptUserStoreException(filePath);
+      }
+
+      for (final user in _parseUsers(content)!) {
+        _users[user.userId] = user;
+        _usernameIndex[user.username.toLowerCase()] = user.userId;
       }
     }
 
     _initialized = true;
+  }
+
+  List<User>? _parseUsers(String content) {
+    if (content.trim().isEmpty) return null;
+    try {
+      final jsonData = jsonDecode(content);
+      if (jsonData is! Map<String, dynamic>) return null;
+      final usersList = jsonData['users'];
+      if (usersList is! List<dynamic>) return null;
+      return usersList
+          .map((e) => User.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Create a new user with the given username and password hash.
@@ -184,7 +198,13 @@ class UserStore {
 
       final jsonString = const JsonEncoder.withIndent('  ').convert(data);
 
-      await writeFileAtomically(_filePath!, jsonString, ownerOnly: true);
+      await writeFileAtomically(
+        _filePath!,
+        jsonString,
+        flush: true,
+        ownerOnly: true,
+        keepBackup: true,
+      );
     });
 
     return _persistQueue;
@@ -220,4 +240,18 @@ class UserExistsException implements Exception {
 
   @override
   String toString() => 'User with username "$username" already exists';
+}
+
+class CorruptUserStoreException implements Exception {
+  final String filePath;
+  final String message;
+
+  CorruptUserStoreException(this.filePath, [String? message])
+      : message = message ??
+            'User store at "$filePath" is corrupt and no valid backup was found. '
+                'Refusing to start in unauthenticated mode; restore from a backup '
+                'or remove the corrupt file explicitly to reset accounts.';
+
+  @override
+  String toString() => 'CorruptUserStoreException: $message';
 }

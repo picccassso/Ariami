@@ -18,6 +18,7 @@ import 'services/server_lifecycle_service.dart';
 import 'services/server_media_services_configurator.dart';
 import 'services/server_runtime_policy.dart';
 import 'services/server_setup_callbacks.dart';
+import 'services/server_watchdog_isolate.dart';
 import 'services/startup_summary.dart';
 import 'services/web_assets_resolver.dart';
 
@@ -93,12 +94,14 @@ class ServerRunner {
     required int port,
     required bool isSetupMode,
     bool isServerMode = false,
+    bool isSupervised = false,
     bool allowPortFallback = true,
     bool verbose = false,
     Future<void> Function(int port)? onHttpServerReady,
   }) async {
     print('Ariami Server starting...');
     _serverPort = port;
+    ServerWatchdogIsolate? watchdog;
 
     try {
       final featureFlags = _featureFlagService.loadFromEnvironment();
@@ -186,6 +189,18 @@ class ServerRunner {
       print(
           '✓ Server accessible at: http://$advertisedIp:$_advertisedServerPort');
 
+      if (ServerWatchdogIsolate.shouldEnable(
+        isServerMode: isServerMode,
+        isSupervised: isSupervised,
+      )) {
+        final activeBindHost = await _stateService.getBindHost();
+        watchdog = ServerWatchdogIsolate(
+          port: _serverPort,
+          host: activeBindHost,
+        );
+        await watchdog.start();
+      }
+
       if (!_containerEnvironment.updateChecksDisabled) {
         _httpServer.startPeriodicUpdateChecks(
           onUpdateAvailable: (info) {
@@ -223,8 +238,10 @@ class ServerRunner {
       );
 
       await _lifecycleService.waitForShutdown();
+      watchdog?.stop();
       await _lifecycleService.shutdown();
     } catch (e, stackTrace) {
+      watchdog?.stop();
       stderr.writeln('');
       stderr.writeln('ERROR: Ariami server failed to start');
       final cause = _formatStartupError(e);
@@ -463,6 +480,10 @@ class ServerRunner {
 
   String _formatStartupError(Object error) {
     if (error is PortBindingException) {
+      return error.toString();
+    }
+
+    if (error is CorruptUserStoreException) {
       return error.toString();
     }
 

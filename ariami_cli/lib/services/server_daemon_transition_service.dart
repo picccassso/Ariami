@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:ariami_core/ariami_core.dart';
 
+import 'cli_state_service.dart';
 import 'daemon_service.dart';
 import 'server_lifecycle_service.dart';
 
@@ -25,10 +26,13 @@ class ServerDaemonTransitionService {
     try {
       await _httpServer.stop();
 
+      final bindHost = await CliStateService().getBindHost();
       final pid = await _daemonService.startServerInBackground([
-        '--server-mode',
+        '--supervisor-mode',
         '--port',
         serverPort.toString(),
+        '--host',
+        bindHost,
       ]);
 
       if (pid == null) {
@@ -37,11 +41,17 @@ class ServerDaemonTransitionService {
         exit(1);
       }
 
-      await _daemonService.saveServerState({
-        'port': serverPort,
-        'pid': pid,
-        'started_at': DateTime.now().toIso8601String(),
-      });
+      final existingState = await _daemonService.getServerState();
+      if (existingState?['supervisor_pid'] != pid) {
+        await _daemonService.saveServerState({
+          'port': serverPort,
+          'supervisor_pid': pid,
+          'supervised': true,
+          'host': bindHost,
+          'started_at': DateTime.now().toIso8601String(),
+          'restart_count': 0,
+        });
+      }
 
       stdout.writeln('');
       stdout.writeln('Setup complete. Ariami is running in the background.');

@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart' as pkg_ffi;
 import 'package:path/path.dart' as p;
 import '../../models/quality_preset.dart';
+import '../../utils/process_runner.dart';
 
 part 'src/transcoding_service_environment.dart';
 part 'src/transcoding_service_process.dart';
