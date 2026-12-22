@@ -15,8 +15,6 @@ jobs:
     name: Build Web Player
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
 
     steps:
       - name: Checkout code
@@ -31,7 +29,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-web-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_web/pubspec.yaml') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-web-
@@ -53,8 +51,6 @@ jobs:
 
   build-android:
     runs-on: ubuntu-latest
-    env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
 
     steps:
       - name: Checkout code
@@ -76,7 +72,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-mobile-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_mobile/pubspec.yaml') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-mobile-
@@ -132,7 +128,6 @@ jobs:
     needs: build-web
     runs-on: macos-latest
     env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
 
@@ -151,7 +146,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-desktop-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_desktop/pubspec.yaml') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-desktop-
@@ -222,8 +217,6 @@ jobs:
   build-windows:
     needs: build-web
     runs-on: windows-latest
-    env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
 
     steps:
       - name: Checkout code
@@ -240,7 +233,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-desktop-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_desktop/pubspec.yaml') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-desktop-
@@ -303,8 +296,6 @@ jobs:
   build-linux:
     needs: build-web
     runs-on: ubuntu-22.04
-    env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
 
     steps:
       - name: Checkout code
@@ -326,7 +317,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-desktop-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_desktop/pubspec.yaml') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-desktop-

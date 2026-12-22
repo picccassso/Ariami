@@ -73,8 +73,6 @@ jobs:
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
 
     defaults:
       run:
@@ -92,7 +90,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ~/.pub-cache
           key: pub-${{ runner.os }}-${{ runner.arch }}-core-${{ hashFiles('ariami_core/pubspec.yaml') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-core-
@@ -110,8 +108,6 @@ jobs:
     if: needs.changes.outputs.has_flutter_packages == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
 
     strategy:
       fail-fast: false
@@ -135,7 +131,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ~/.pub-cache
           key: pub-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('ariami_core/pubspec.yaml', format('{0}/pubspec.yaml', matrix.package)) }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-

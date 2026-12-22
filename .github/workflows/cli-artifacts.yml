@@ -19,8 +19,6 @@ jobs:
     name: Build Web Assets
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
     outputs:
       version: ${{ steps.version.outputs.version }}
 
@@ -69,7 +67,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-cli-web-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_cli/pubspec.yaml', 'ariami_cli/pubspec.lock', 'ariami_web/pubspec.yaml', 'ariami_web/pubspec.lock') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-cli-web-
@@ -107,7 +105,6 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
       VERSION: ${{ needs.build-web.outputs.version }}
       RELEASE_NAME: ariami-cli-linux-x64-v${{ needs.build-web.outputs.version }}
 
@@ -137,7 +134,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-cli-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_cli/pubspec.yaml', 'ariami_cli/pubspec.lock') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-cli-
@@ -234,7 +231,6 @@ jobs:
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 45
     env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
       VERSION: ${{ needs.build-web.outputs.version }}
       RELEASE_NAME: ariami-cli-raspberry-pi-arm64-v${{ needs.build-web.outputs.version }}
 
@@ -277,7 +273,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-cli-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_cli/pubspec.yaml', 'ariami_cli/pubspec.lock') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-cli-
@@ -374,7 +370,6 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
       VERSION: ${{ needs.build-web.outputs.version }}
       RELEASE_NAME: ariami-cli-macos-arm64-v${{ needs.build-web.outputs.version }}
 
@@ -393,7 +388,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-cli-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_cli/pubspec.yaml', 'ariami_cli/pubspec.lock') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-cli-
@@ -490,7 +485,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     env:
-      PUB_CACHE: ${{ runner.temp }}/pub-cache
       VERSION: ${{ needs.build-web.outputs.version }}
       RELEASE_NAME: ariami-cli-windows-x64-v${{ needs.build-web.outputs.version }}
 
@@ -509,7 +503,7 @@ jobs:
       - name: Cache pub dependencies
         uses: actions/cache@v5
         with:
-          path: ${{ env.PUB_CACHE }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
           key: pub-${{ runner.os }}-${{ runner.arch }}-cli-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_cli/pubspec.yaml', 'ariami_cli/pubspec.lock') }}
           restore-keys: |
             pub-${{ runner.os }}-${{ runner.arch }}-cli-
