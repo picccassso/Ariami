@@ -189,6 +189,7 @@ extension _LibraryControllerLoading on LibraryController {
     _rawOnlineGenreIndex = library.genreIndex;
     _rawDurationsReady = library.durationsReady;
     _rawSyncWarningMessage = _buildSyncWarningMessage(library);
+    _rawCatalogRevision++;
 
     if (isAuthoritative) {
       final validSongIds = {for (final s in library.songs) s.id};

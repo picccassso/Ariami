@@ -66,10 +66,14 @@ class LibraryController extends ChangeNotifier {
   LibraryGenreIndex _rawOnlineGenreIndex = LibraryGenreIndex.empty;
   bool _rawDurationsReady = true;
   String? _rawSyncWarningMessage;
+  int _rawCatalogRevision = 0;
 
   List<AlbumModel> get rawAlbums => _rawOnlineAlbums;
   List<SongModel> get rawSongs => _rawOnlineSongs;
   List<ServerPlaylist> get rawServerPlaylists => _rawOnlineServerPlaylists;
+  int get rawCatalogRevision => _rawCatalogRevision;
+  bool get isInitialized => _isInitialized;
+  bool get isLoading => _isLibraryLoadInFlight || _state.isLoading;
   bool get hasRawCatalog =>
       _rawOnlineAlbums.isNotEmpty ||
       _rawOnlineSongs.isNotEmpty ||
@@ -287,6 +291,7 @@ class LibraryController extends ChangeNotifier {
     _rawOnlineAlbums = albums;
     _rawOnlineSongs = songs;
     _rawOnlineServerPlaylists = serverPlaylists;
+    _rawCatalogRevision++;
     notifyListeners();
   }
   @visibleForTesting

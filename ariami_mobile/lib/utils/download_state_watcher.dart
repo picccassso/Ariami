@@ -17,10 +17,14 @@ class DownloadStateWatcher {
   Timer? _refreshTimer;
   String _lastSignature = '';
 
-  void start() {
+  void start({bool emitInitial = true}) {
     _subscription?.cancel();
     _subscription = _downloadManager.queueStream.listen(_scheduleRefresh);
-    _emitCurrent();
+    if (emitInitial) {
+      _emitCurrent();
+    } else {
+      _lastSignature = buildCompletedDownloadsSignature(_downloadManager.queue);
+    }
   }
 
   void dispose() {

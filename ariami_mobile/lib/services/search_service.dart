@@ -13,6 +13,7 @@ class SearchService {
   final SearchSettingsService _settingsService;
   LibrarySearchWorker? _worker;
   Future<void>? _setCatalogInFlight;
+  int _catalogRequestGen = 0;
   bool _disposed = false;
   Map<String, SongModel> _songsById = const {};
   Map<String, AlbumModel> _albumsById = const {};
@@ -33,6 +34,9 @@ class SearchService {
     bool deduplicated = false,
   }) async {
     if (_disposed) return;
+    final gen = ++_catalogRequestGen;
+    await Future<void>.value();
+    if (_disposed || gen != _catalogRequestGen) return;
 
     final uniqueSongs = deduplicated ? songs : deduplicateSongs(songs);
     final uniqueAlbums = deduplicated ? albums : deduplicateAlbums(albums);
@@ -279,7 +283,7 @@ class SearchService {
   ) =>
       prefs.setStringList(
         recentSongsKey,
-        [for (final s in songs) jsonEncode(s.toJson())],
+        [for (final s in songs) jsonEncode(s.toJson()..remove('lyrics'))],
       );
 
   Future<List<SongModel>> getRecentSongs() => trimRecentSongs();

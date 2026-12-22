@@ -44,6 +44,7 @@ class SearchScreen extends StatefulWidget {
 
 class _SearchScreenState extends State<SearchScreen> {
   final _connection = ConnectionService();
+  final _library = LibraryController();
   final _search = SearchService();
   final _offline = OfflinePlaybackService();
   final _downloads = DownloadManager();
@@ -69,6 +70,10 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _isOffline = false;
   String? _errorMessage;
   int _searchGen = 0;
+  int _syncedLibraryRevision = -1;
+  int _offlineLoadGen = 0;
+  Timer? _offlineLyricsTimer;
+  bool _isSyncingCatalog = false;
   Future<void>? _catalogSyncInFlight;
   StreamSubscription<OfflineMode>? _offlineSub;
   StreamSubscription<WsMessage>? _wsSub;
@@ -77,44 +82,49 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void initState() {
     super.initState();
-    _downloadWatcher = DownloadStateWatcher(onChanged: _onDownloadsChanged)..start();
     _isOffline = _offline.isOfflineModeEnabled;
+    _downloadedIds = DownloadStateWatcher.completedSongIds(_downloads.queue);
+    _downloadWatcher = DownloadStateWatcher(onChanged: _onDownloadsChanged)
+      ..start(emitInitial: false);
     _settings
       ..initialize()
       ..addListener(_onSettingsChanged);
 
-    if (!_isOffline && widget.libraryBundleLoaderForTest == null && _seedFromController()) {
-      unawaited(_syncCatalog());
-    } else {
-      _loadLibrary();
+    if (widget.libraryBundleLoaderForTest == null) {
+      _library.addListener(_onLibraryControllerChanged);
     }
-
-    _loadRecentSongs();
-    _refreshDownloadedIds();
-    unawaited(_playlists.loadPlaylists());
     _playlists.addListener(_onPlaylistsChanged);
     _curation.addListener(_onCurationChanged);
     _controller.addListener(_onSearchChanged);
     _focusNode.addListener(_onFocusChanged);
     widget.reselectionRequests?.addListener(_onTabReselected);
 
-    if (widget.focusOnOpen ?? _settings.isSpotifyMode) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focusNode.requestFocus();
-      });
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.focusOnOpen ?? _settings.isSpotifyMode) {
+        _focusNode.requestFocus();
+      }
+      _startCatalogLoad();
+      unawaited(_loadRecentSongs());
+      unawaited(_playlists.loadPlaylists());
+    });
 
     _offlineSub = _offline.offlineModeStream.listen((_) {
       final wasOffline = _isOffline;
       setState(() => _isOffline = _offline.isOfflineModeEnabled);
       if (wasOffline != _isOffline) {
-        _loadLibrary();
+        _offlineLyricsTimer?.cancel();
+        _offlineLoadGen++;
+        _startCatalogLoad();
         _refreshDownloadedIds();
       }
     });
     _wsSub = _connection.webSocketMessages.listen((msg) {
-      if ((msg.type == WsMessageType.syncTokenAdvanced ||
-              msg.type == WsMessageType.libraryUpdated) &&
+      final shouldReload = msg.type == WsMessageType.libraryUpdated ||
+          (msg.type == WsMessageType.syncTokenAdvanced &&
+              (widget.libraryBundleLoaderForTest != null ||
+                  !_library.isInitialized));
+      if (shouldReload &&
           mounted &&
           !_isLoading &&
           !_offline.isOfflineModeEnabled) {
@@ -135,6 +145,11 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void dispose() {
     _settings.removeListener(_onSettingsChanged);
+    if (widget.libraryBundleLoaderForTest == null) {
+      _library.removeListener(_onLibraryControllerChanged);
+    }
+    _offlineLyricsTimer?.cancel();
+    _offlineLoadGen++;
     _downloadWatcher.dispose();
     _playlists.removeListener(_onPlaylistsChanged);
     _curation.removeListener(_onCurationChanged);
@@ -171,13 +186,75 @@ class _SearchScreenState extends State<SearchScreen> {
   void _onDownloadsChanged(Set<String> _) {
     if (!mounted) return;
     _refreshDownloadedIds();
-    if (_isOffline || _offline.isOfflineModeEnabled) unawaited(_loadDownloadedSongs());
+    if (_isOffline || _offline.isOfflineModeEnabled) _loadDownloadedSongs();
+  }
+
+  void _startCatalogLoad() {
+    if (_isOffline) {
+      _loadDownloadedSongs();
+      return;
+    }
+    if (widget.libraryBundleLoaderForTest != null) {
+      unawaited(_loadLibrary());
+      return;
+    }
+    if (_seedFromController()) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _errorMessage = null;
+        });
+      }
+      _syncAndRefresh();
+      return;
+    }
+    if (_library.isInitialized) {
+      if (!_library.isLoading && _library.state.errorMessage != null) {
+        setState(() {
+          _isLoading = false;
+          _errorMessage = _library.state.errorMessage;
+        });
+      }
+      return;
+    }
+    unawaited(_loadLibrary());
+  }
+
+  void _onLibraryControllerChanged() {
+    if (!mounted || _isOffline || widget.libraryBundleLoaderForTest != null) {
+      return;
+    }
+    if (_library.hasRawCatalog &&
+        _library.rawCatalogRevision != _syncedLibraryRevision) {
+      _seedFromController();
+      setState(() {
+        _isLoading = false;
+        _errorMessage = null;
+      });
+      _syncAndRefresh();
+    } else if (!_library.hasRawCatalog && !_library.isLoading) {
+      if (_library.state.errorMessage != null &&
+          _errorMessage != _library.state.errorMessage) {
+        setState(() {
+          _isLoading = false;
+          _errorMessage = _library.state.errorMessage;
+        });
+      } else if (_controller.text.trim().isNotEmpty && _results == null) {
+        unawaited(_performSearch(_controller.text));
+      }
+    }
   }
 
   bool _seedFromController() {
-    final c = LibraryController();
-    if (!c.hasRawCatalog || (c.rawSongs.isEmpty && c.rawAlbums.isEmpty)) return false;
-    _setRawCatalog(List<SongModel>.from(c.rawSongs), List<AlbumModel>.from(c.rawAlbums));
+    if (!_library.hasRawCatalog ||
+        (_library.rawSongs.isEmpty && _library.rawAlbums.isEmpty)) {
+      return false;
+    }
+    _setRawCatalog(
+      List<SongModel>.from(_library.rawSongs),
+      List<AlbumModel>.from(_library.rawAlbums),
+    );
+    _syncedLibraryRevision = _library.rawCatalogRevision;
     return true;
   }
 
@@ -188,12 +265,24 @@ class _SearchScreenState extends State<SearchScreen> {
     _applyCurationFilter();
   }
 
-  Future<void> _syncCatalog() => _catalogSyncInFlight = _search.setCatalog(
-        songs: _allSongs,
-        albums: _allAlbums,
-        playlists: _playlists.playlists,
-        deduplicated: true,
-      );
+  Future<void> _syncCatalog() {
+    _isSyncingCatalog = true;
+    late final Future<void> future;
+    future = _search.setCatalog(
+      songs: _allSongs,
+      albums: _allAlbums,
+      playlists: _playlists.playlists,
+      deduplicated: true,
+    ).whenComplete(() {
+      if (identical(_catalogSyncInFlight, future)) {
+        _isSyncingCatalog = false;
+        if (mounted && _controller.text.trim().isNotEmpty && _results == null) {
+          setState(() {});
+        }
+      }
+    });
+    return _catalogSyncInFlight = future;
+  }
 
   void _syncAndRefresh() {
     unawaited(_syncCatalog());
@@ -208,7 +297,7 @@ class _SearchScreenState extends State<SearchScreen> {
         _errorMessage = null;
         _isOffline = true;
       });
-      await _loadDownloadedSongs();
+      _loadDownloadedSongs();
       return;
     }
 
@@ -254,23 +343,24 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
-  Future<void> _loadDownloadedSongs() async {
-    final completed = _downloads.queue.where((t) => t.status == DownloadStatus.completed).toList();
-    final songs = await Future.wait(completed.map((t) async {
-      final lyrics = await _downloads.getDownloadedLyrics(t.songId);
-      final text = lyrics?.searchableText;
-      return SongModel(
-        id: t.songId,
-        title: t.title,
-        artist: t.artist,
-        albumId: t.albumId,
-        duration: t.duration,
-        trackNumber: t.trackNumber,
-        hasLyrics: lyrics != null || _downloads.hasDownloadedLyrics(t.songId),
-        lyrics: (text == null || text.isEmpty) ? null : text,
-      );
-    }));
-    if (!mounted) return;
+  void _loadDownloadedSongs() {
+    final gen = ++_offlineLoadGen;
+    _offlineLyricsTimer?.cancel();
+    final completed = _downloads.queue
+        .where((t) => t.status == DownloadStatus.completed)
+        .toList();
+    final songs = [
+      for (final t in completed)
+        SongModel(
+          id: t.songId,
+          title: t.title,
+          artist: t.artist,
+          albumId: t.albumId,
+          duration: t.duration,
+          trackNumber: t.trackNumber,
+          hasLyrics: _downloads.hasDownloadedLyrics(t.songId),
+        ),
+    ];
 
     final albumMap = <String, List<DownloadTask>>{};
     for (final t in completed) {
@@ -295,7 +385,66 @@ class _SearchScreenState extends State<SearchScreen> {
       _allAlbums = _search.deduplicateAlbums(albums);
       _albumsById = {for (final a in _allAlbums) a.id: a};
       _isLoading = false;
+      _errorMessage = null;
     });
+    _syncAndRefresh();
+
+    final lyricTasks = [
+      for (final t in completed)
+        if (_downloads.hasDownloadedLyrics(t.songId)) t,
+    ];
+    if (lyricTasks.isNotEmpty) {
+      _offlineLyricsTimer = Timer(
+        const Duration(milliseconds: 350),
+        () => unawaited(_hydrateDownloadedLyrics(gen, lyricTasks)),
+      );
+    }
+  }
+
+  Future<void> _hydrateDownloadedLyrics(
+    int gen,
+    List<DownloadTask> tasks,
+  ) async {
+    const batchSize = 16;
+    final lyricsBySongId = <String, String>{};
+    for (var i = 0; i < tasks.length; i += batchSize) {
+      if (!mounted || !_isOffline || gen != _offlineLoadGen) return;
+      final end = (i + batchSize < tasks.length) ? i + batchSize : tasks.length;
+      final batch = tasks.sublist(i, end);
+      await Future.wait(batch.map((t) async {
+        final lyrics = await _downloads.getDownloadedLyrics(t.songId);
+        final text = lyrics?.searchableText;
+        if (text != null && text.isNotEmpty) {
+          lyricsBySongId[t.songId] = text;
+        }
+      }));
+      if (end < tasks.length) await Future<void>.delayed(Duration.zero);
+    }
+    if (!mounted ||
+        !_isOffline ||
+        gen != _offlineLoadGen ||
+        lyricsBySongId.isEmpty) {
+      return;
+    }
+
+    _allSongs = [
+      for (final s in _allSongs)
+        if (lyricsBySongId[s.id] case final text?)
+          SongModel(
+            id: s.id,
+            title: s.title,
+            artist: s.artist,
+            genre: s.genre,
+            albumId: s.albumId,
+            duration: s.duration,
+            trackNumber: s.trackNumber,
+            hasLyrics: true,
+            isInstrumental: s.isInstrumental,
+            lyrics: text,
+          )
+        else
+          s,
+    ];
     _syncAndRefresh();
   }
 
@@ -352,7 +501,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _applyCurationFilter() {
-    if (_searchFullCatalog || _isOffline) {
+    if (_searchFullCatalog || _isOffline || _curation.filter.isPassThrough) {
       _allSongs = _rawSongs;
       _allAlbums = _rawAlbums;
     } else {
@@ -561,7 +710,17 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _buildSearchResults(ColorScheme scheme) {
     final results = _results;
-    if (results == null) return const SizedBox.shrink();
+    if (results == null) {
+      final waitingForCatalog = _isSyncingCatalog ||
+          (!_isOffline &&
+              widget.libraryBundleLoaderForTest == null &&
+              _library.isInitialized &&
+              _library.isLoading &&
+              !_library.hasRawCatalog);
+      return waitingForCatalog
+          ? const Center(child: CircularProgressIndicator())
+          : const SizedBox.shrink();
+    }
     if (results.isEmpty) {
       return _buildStatusState(
         Icons.search_off_rounded,
