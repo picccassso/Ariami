@@ -16,10 +16,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changed packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      core: ${{ steps.filter.outputs.core }}
+      flutter_packages: ${{ steps.matrix.outputs.packages }}
+      has_flutter_packages: ${{ steps.matrix.outputs.has_packages }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Filter changed paths
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            core:
+              - 'ariami_core/**'
+              - '.github/workflows/ci.yml'
+            cli:
+              - 'ariami_core/**'
+              - 'ariami_cli/**'
+              - '.github/workflows/ci.yml'
+            mobile:
+              - 'ariami_core/**'
+              - 'ariami_mobile/**'
+              - '.github/workflows/ci.yml'
+            desktop:
+              - 'ariami_core/**'
+              - 'ariami_desktop/**'
+              - '.github/workflows/ci.yml'
+
+      - name: Build Flutter matrix
+        id: matrix
+        shell: bash
+        run: |
+          pkgs='[]'
+          if [ "${{ steps.filter.outputs.cli }}" = "true" ]; then
+            pkgs="$(jq -c '. + [{"package":"ariami_cli","test_args":""}]' <<< "$pkgs")"
+          fi
+          if [ "${{ steps.filter.outputs.mobile }}" = "true" ]; then
+            pkgs="$(jq -c '. + [{"package":"ariami_mobile","test_args":"--concurrency=4"}]' <<< "$pkgs")"
+          fi
+          if [ "${{ steps.filter.outputs.desktop }}" = "true" ]; then
+            pkgs="$(jq -c '. + [{"package":"ariami_desktop","test_args":""}]' <<< "$pkgs")"
+          fi
+          echo "packages=${pkgs}" >> "$GITHUB_OUTPUT"
+          echo "has_packages=$(jq -r 'length > 0' <<< "$pkgs")" >> "$GITHUB_OUTPUT"
+
   ariami-core:
     name: ariami_core
+    needs: changes
+    if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      PUB_CACHE: ${{ runner.temp }}/pub-cache
 
     defaults:
       run:
@@ -34,27 +89,34 @@ jobs:
         with:
           sdk: '3.12.0'
 
+      - name: Cache pub dependencies
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.PUB_CACHE }}
+          key: pub-${{ runner.os }}-${{ runner.arch }}-core-${{ hashFiles('ariami_core/pubspec.yaml') }}
+          restore-keys: |
+            pub-${{ runner.os }}-${{ runner.arch }}-core-
+            pub-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Get dependencies
         run: dart pub get
 
       - name: Run tests
-        run: dart test
+        run: dart test -j4
 
   flutter-packages:
     name: ${{ matrix.package }}
+    needs: changes
+    if: needs.changes.outputs.has_flutter_packages == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      PUB_CACHE: ${{ runner.temp }}/pub-cache
 
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - package: ariami_cli
-            test_args: ''
-          - package: ariami_mobile
-            test_args: '--concurrency=1'
-          - package: ariami_desktop
-            test_args: ''
+        include: ${{ fromJson(needs.changes.outputs.flutter_packages) }}
 
     defaults:
       run:
@@ -69,6 +131,15 @@ jobs:
         with:
           flutter-version: '3.44.6'
           cache: true
+
+      - name: Cache pub dependencies
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.PUB_CACHE }}
+          key: pub-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-${{ hashFiles('ariami_core/pubspec.yaml', format('{0}/pubspec.yaml', matrix.package)) }}
+          restore-keys: |
+            pub-${{ runner.os }}-${{ runner.arch }}-${{ matrix.package }}-
+            pub-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Get dependencies
         run: flutter pub get

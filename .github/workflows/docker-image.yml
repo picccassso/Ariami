@@ -21,8 +21,61 @@ env:
   IMAGE_NAME: ${{ github.repository_owner }}/ariami-cli
 
 jobs:
+  build-web:
+    name: Build Web Assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PUB_CACHE: ${{ runner.temp }}/pub-cache
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.6'
+          cache: true
+
+      - name: Cache pub dependencies
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.PUB_CACHE }}
+          key: pub-${{ runner.os }}-${{ runner.arch }}-docker-web-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_cli/pubspec.yaml', 'ariami_cli/pubspec.lock', 'ariami_web/pubspec.yaml', 'ariami_web/pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-${{ runner.arch }}-docker-web-
+            pub-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build CLI web UI
+        working-directory: ariami_cli
+        run: |
+          flutter pub get
+          flutter build web -t lib/web/main.dart
+
+      - name: Build web player
+        working-directory: ariami_web
+        run: |
+          flutter pub get
+          flutter build web --release --base-href /play/
+
+      - name: Stage web assets
+        run: |
+          mkdir -p "${RUNNER_TEMP}/web-assets/web" "${RUNNER_TEMP}/web-assets/web_player"
+          cp -R ariami_cli/build/web/. "${RUNNER_TEMP}/web-assets/web/"
+          cp -R ariami_web/build/web/. "${RUNNER_TEMP}/web-assets/web_player/"
+
+      - name: Upload web assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: cli-web-assets
+          path: ${{ runner.temp }}/web-assets
+          if-no-files-found: error
+          retention-days: 1
+
   build:
     name: Build ${{ matrix.platform }}
+    needs: build-web
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -42,6 +95,12 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Download web assets
+        uses: actions/download-artifact@v8
+        with:
+          name: cli-web-assets
+          path: ${{ runner.temp }}/web-assets
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -59,9 +118,11 @@ jobs:
           context: .
           file: ariami_cli/docker/Dockerfile
           platforms: ${{ matrix.platform }}
+          build-contexts: |
+            web-assets=${{ runner.temp }}/web-assets
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=ariami-cli-${{ matrix.architecture }}
-          cache-to: type=gha,mode=min,scope=ariami-cli-${{ matrix.architecture }}
+          cache-to: type=gha,mode=max,scope=ariami-cli-${{ matrix.architecture }}
 
       - name: Export image digest
         env:

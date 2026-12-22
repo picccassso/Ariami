@@ -11,8 +11,51 @@ on:
         default: 'v0.0.0-test'
 
 jobs:
+  build-web:
+    name: Build Web Player
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PUB_CACHE: ${{ runner.temp }}/pub-cache
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.6'
+          cache: true
+
+      - name: Cache pub dependencies
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.PUB_CACHE }}
+          key: pub-${{ runner.os }}-${{ runner.arch }}-web-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_web/pubspec.yaml') }}
+          restore-keys: |
+            pub-${{ runner.os }}-${{ runner.arch }}-web-
+            pub-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build web player
+        working-directory: ariami_web
+        run: |
+          flutter pub get
+          flutter build web --release --base-href /play/
+
+      - name: Upload web player
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-web-player
+          path: ariami_web/build/web
+          if-no-files-found: error
+          retention-days: 1
+
   build-android:
     runs-on: ubuntu-latest
+    env:
+      PUB_CACHE: ${{ runner.temp }}/pub-cache
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -22,12 +65,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: 'gradle'
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.44.6'
           cache: true
+
+      - name: Cache pub dependencies
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.PUB_CACHE }}
+          key: pub-${{ runner.os }}-${{ runner.arch }}-mobile-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_mobile/pubspec.yaml') }}
+          restore-keys: |
+            pub-${{ runner.os }}-${{ runner.arch }}-mobile-
+            pub-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Get dependencies
         run: |
@@ -68,7 +121,7 @@ jobs:
 
       - name: Upload Artifact (for manual runs)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Ariami-Mobile-${{ steps.version.outputs.version }}-android
           path: |
@@ -76,7 +129,13 @@ jobs:
             ariami_mobile/Ariami-Mobile-${{ steps.version.outputs.version }}-android-debug.apk
 
   build-macos:
+    needs: build-web
     runs-on: macos-latest
+    env:
+      PUB_CACHE: ${{ runner.temp }}/pub-cache
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -89,6 +148,15 @@ jobs:
           flutter-version: '3.44.6'
           cache: true
 
+      - name: Cache pub dependencies
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.PUB_CACHE }}
+          key: pub-${{ runner.os }}-${{ runner.arch }}-desktop-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_desktop/pubspec.yaml') }}
+          restore-keys: |
+            pub-${{ runner.os }}-${{ runner.arch }}-desktop-
+            pub-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Get dependencies
         run: |
           cd ariami_core && dart pub get
@@ -99,16 +167,15 @@ jobs:
           cd ariami_desktop
           flutter build macos --release
 
-      - name: Build web player
-        working-directory: ariami_web
-        run: |
-          flutter pub get
-          flutter build web --release --base-href /play/
+      - name: Download web player
+        uses: actions/download-artifact@v8
+        with:
+          name: release-web-player
+          path: ariami_desktop/build/macos/Build/Products/Release/Ariami-Desktop.app/Contents/Resources/web_player
 
-      - name: Stage web player into macOS app
+      - name: Re-sign macOS app with bundled web player
         run: |
           app='ariami_desktop/build/macos/Build/Products/Release/Ariami-Desktop.app'
-          cp -R ariami_web/build/web "$app/Contents/Resources/web_player"
           codesign --force --sign - \
             --entitlements ariami_desktop/macos/Runner/Release.entitlements "$app"
 
@@ -147,13 +214,17 @@ jobs:
 
       - name: Upload Artifact (for manual runs)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Ariami-Desktop-${{ steps.version.outputs.version }}-macos
           path: ariami_desktop/Ariami-Desktop-${{ steps.version.outputs.version }}-macos.dmg
 
   build-windows:
+    needs: build-web
     runs-on: windows-latest
+    env:
+      PUB_CACHE: ${{ runner.temp }}/pub-cache
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -166,6 +237,15 @@ jobs:
           flutter-version: '3.44.6'
           cache: true
 
+      - name: Cache pub dependencies
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.PUB_CACHE }}
+          key: pub-${{ runner.os }}-${{ runner.arch }}-desktop-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_desktop/pubspec.yaml') }}
+          restore-keys: |
+            pub-${{ runner.os }}-${{ runner.arch }}-desktop-
+            pub-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Get dependencies
         run: |
           cd ariami_core && dart pub get
@@ -176,15 +256,11 @@ jobs:
           cd ariami_desktop
           flutter build windows --release
 
-      - name: Build web player
-        working-directory: ariami_web
-        run: |
-          flutter pub get
-          flutter build web --release --base-href /play/
-
       - name: Stage web player into Windows bundle
-        shell: pwsh
-        run: Copy-Item ariami_web/build/web ariami_desktop/build/windows/x64/runner/Release/web_player -Recurse
+        uses: actions/download-artifact@v8
+        with:
+          name: release-web-player
+          path: ariami_desktop/build/windows/x64/runner/Release/web_player
 
       - name: Get version
         id: version
@@ -197,9 +273,17 @@ jobs:
           fi
 
       - name: Create ZIP
+        shell: pwsh
         run: |
-          cd ariami_desktop/build/windows/x64/runner/Release
-          Compress-Archive -Path * -DestinationPath "../../../../../Ariami-Desktop-${{ steps.version.outputs.version }}-windows.zip"
+          Push-Location ariami_desktop/build/windows/x64/runner/Release
+          try {
+            & 7z a -tzip -bso0 -bsp0 "../../../../../Ariami-Desktop-${{ steps.version.outputs.version }}-windows.zip" *
+            if ($LASTEXITCODE -ne 0) {
+              throw "7z failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Pop-Location
+          }
 
       - name: Upload to Release
         if: github.event_name == 'release'
@@ -211,13 +295,17 @@ jobs:
 
       - name: Upload Artifact (for manual runs)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Ariami-Desktop-${{ steps.version.outputs.version }}-windows
           path: ariami_desktop/Ariami-Desktop-${{ steps.version.outputs.version }}-windows.zip
 
   build-linux:
+    needs: build-web
     runs-on: ubuntu-22.04
+    env:
+      PUB_CACHE: ${{ runner.temp }}/pub-cache
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -227,13 +315,22 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libgtk-3-dev libblkid-dev liblzma-dev libayatana-appindicator3-dev
+          sudo apt-get install -y --no-install-recommends ninja-build libgtk-3-dev libblkid-dev liblzma-dev libayatana-appindicator3-dev
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.44.6'
           cache: true
+
+      - name: Cache pub dependencies
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.PUB_CACHE }}
+          key: pub-${{ runner.os }}-${{ runner.arch }}-desktop-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_desktop/pubspec.yaml') }}
+          restore-keys: |
+            pub-${{ runner.os }}-${{ runner.arch }}-desktop-
+            pub-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Get dependencies
         run: |
@@ -245,14 +342,11 @@ jobs:
           cd ariami_desktop
           flutter build linux --release
 
-      - name: Build web player
-        working-directory: ariami_web
-        run: |
-          flutter pub get
-          flutter build web --release --base-href /play/
-
       - name: Stage web player into Linux bundle
-        run: cp -R ariami_web/build/web ariami_desktop/build/linux/x64/release/bundle/web_player
+        uses: actions/download-artifact@v8
+        with:
+          name: release-web-player
+          path: ariami_desktop/build/linux/x64/release/bundle/web_player
 
       - name: Get version
         id: version
@@ -329,7 +423,7 @@ jobs:
 
       - name: Upload Artifact (for manual runs)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Ariami-Desktop-${{ steps.version.outputs.version }}-linux
           path: ariami_desktop/Ariami-Desktop-${{ steps.version.outputs.version }}-linux.AppImage

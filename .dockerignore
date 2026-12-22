@@ -11,6 +11,7 @@
 
 ariami_cli/build/
 ariami_web/build/
+**/.dart_tool/
 ariami_cli/*.zip
 ariami_cli/**/*.zip
 sonic/target/
