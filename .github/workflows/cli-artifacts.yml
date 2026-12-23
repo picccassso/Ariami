@@ -58,13 +58,22 @@ jobs:
 
           echo "version=${CLI_VERSION}" >> "${GITHUB_OUTPUT}"
 
+      - name: Cache built web assets
+        id: web-build-cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/cli-web-assets
+          key: cli-web-assets-3.44.6-${{ hashFiles('ariami_core/pubspec.yaml', 'ariami_core/lib/**', 'ariami_cli/pubspec.*', 'ariami_cli/lib/**', 'ariami_cli/web/**', 'ariami_cli/assets/**', 'ariami_web/pubspec.*', 'ariami_web/lib/**', 'ariami_web/web/**', 'ariami_web/assets/**', 'ariami_web/shaders/**') }}
+
       - name: Setup Flutter
+        if: steps.web-build-cache.outputs.cache-hit != 'true'
         uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.44.6'
           cache: true
 
       - name: Cache pub dependencies
+        if: steps.web-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache@v5
         with:
           path: ${{ runner.os == 'Windows' && '~/AppData/Local/Pub/Cache' || '~/.pub-cache' }}
@@ -74,18 +83,21 @@ jobs:
             pub-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Build CLI web UI
+        if: steps.web-build-cache.outputs.cache-hit != 'true'
         working-directory: ariami_cli
         run: |
           flutter pub get
           flutter build web -t lib/web/main.dart
 
       - name: Build web player
+        if: steps.web-build-cache.outputs.cache-hit != 'true'
         working-directory: ariami_web
         run: |
           flutter pub get
           flutter build web --release --base-href /play/
 
       - name: Stage web assets
+        if: steps.web-build-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p "${RUNNER_TEMP}/cli-web-assets/web" "${RUNNER_TEMP}/cli-web-assets/web_player"
           cp -R ariami_cli/build/web/. "${RUNNER_TEMP}/cli-web-assets/web/"
