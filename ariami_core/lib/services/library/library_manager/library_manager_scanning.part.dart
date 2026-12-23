@@ -361,6 +361,10 @@ extension _LibraryManagerScanningPart on LibraryManager {
     _songArtworkCache.clear();
     _lyricsCache.clear();
     _durationsReady = false;
+    _catalogDatabase?.close();
+    _catalogDatabase = null;
+    _catalogWriter = null;
+    _latestCatalogToken = 0;
     print('[LibraryManager] Library cleared');
   }
 
