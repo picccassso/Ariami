@@ -87,15 +87,15 @@ extension _LibraryManagerScanningPart on LibraryManager {
       _durationsReady = true;
       _durationCache.clear();
 
+      await _updateMetadataCacheForIncrementalChanges(
+        update: update,
+        sourceChanges: changes,
+      );
+
       await _writeCatalogBatchForChanges(
         update: update,
         previousLibrary: currentLibrary,
         updatedLibrary: updatedLibrary,
-      );
-
-      await _updateMetadataCacheForIncrementalChanges(
-        update: update,
-        sourceChanges: changes,
       );
 
       print('[LibraryManager] Applied file-change batch '
