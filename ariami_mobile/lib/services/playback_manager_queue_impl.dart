@@ -38,7 +38,7 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
 
     await _playCurrentSongImpl();
     _notifyStateChanged();
-    await _saveStateImpl();
+    _scheduleSaveState();
   }
 
   void _finishQueueEdit() {
@@ -49,7 +49,7 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     );
     unawaited(_refreshGaplessQueueImpl());
     _notifyStateChanged();
-    unawaited(_saveStateImpl());
+    _scheduleSaveState();
   }
 
   int _addAllToQueueImpl(List<Song> songs) {
@@ -109,7 +109,7 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
         await _audioPlayer.pauseLocal();
         await _saveStateImpl();
       } else if (currentSong != null) {
-        if (_audioPlayer.currentSong?.id != currentSong!.id ||
+        if (_audioPlayer.loadedLocalSongId != currentSong!.id ||
             _restoredPosition != null) {
           await _playCurrentSongImpl(isResume: true);
         } else {
@@ -128,6 +128,7 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     required int generation,
     bool completedNaturally = false,
     bool consumePreviousOneShot = false,
+    bool immediate = false,
     int? previousIndex,
     Song? previousSong,
     Song? expectedSong,
@@ -142,7 +143,9 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     _pendingUiPosition = null;
     _notifyStateChanged();
 
-    await Future.delayed(const Duration(milliseconds: 700));
+    if (!immediate) {
+      await Future.delayed(const Duration(milliseconds: 150));
+    }
     if (!_localPlaybackGuard.isCurrent(generation)) return;
     if (expectedSong != null) {
       if (_queue.currentIndex < 0 ||
@@ -156,12 +159,13 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
 
     await _playCurrentSongImpl();
     _notifyStateChanged();
-    await _saveStateImpl();
+    _scheduleSaveState();
   }
 
   Future<void> _skipNextImpl({
     bool completedNaturally = false,
     bool preserveRepeatMode = false,
+    bool immediate = false,
   }) async {
     final generation = _localPlaybackGuard.generation;
     if (_localPlaybackGuard.isSuspended || _connectRemote != null) return;
@@ -206,6 +210,7 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
         generation: generation,
         completedNaturally: completedNaturally,
         consumePreviousOneShot: true,
+        immediate: immediate,
         previousIndex: prevIdx,
         previousSong: prevSong,
         expectedSong: _queue.songs[nextIndex],
@@ -215,7 +220,7 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     }
   }
 
-  Future<void> _skipPreviousImpl() async {
+  Future<void> _skipPreviousImpl({bool immediate = false}) async {
     final generation = _localPlaybackGuard.generation;
     if (_localPlaybackGuard.isSuspended || _connectRemote != null) return;
     _castFailureSkipStreak = 0;
@@ -242,7 +247,11 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
       if (!_localPlaybackGuard.isCurrent(generation) || prevIndex == null) {
         return;
       }
-      await _transitionToQueueIndex(prevIndex, generation: generation);
+      await _transitionToQueueIndex(
+        prevIndex,
+        generation: generation,
+        immediate: immediate,
+      );
     } catch (e) {
       debugPrint('[PlaybackManager] Error skipping previous: $e');
     }
@@ -351,13 +360,14 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     final wasEmpty = _queue.isEmpty;
     final wasPlaying = isPlaying;
     final clamped = index.clamp(0, _queue.length);
-    final restoreAsCurrent = wasEmpty || clamped == _queue.currentIndex;
     _queue.insertSong(clamped, song);
-    if (restoreAsCurrent) {
-      _queue.jumpToIndex(clamped);
+    if (wasEmpty) {
+      _queue.jumpToIndex(0);
       _restoredPosition = null;
       _pendingUiPosition = null;
-      unawaited(_playCurrentSongImpl(autoPlay: wasPlaying));
+      if (!_localPlaybackGuard.isSuspended) {
+        unawaited(_playCurrentSongImpl(autoPlay: wasPlaying));
+      }
     }
     _finishQueueEdit();
   }
@@ -543,7 +553,7 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     }
     _notifyStateChanged();
     unawaited(_refreshGaplessQueueImpl());
-    await _saveStateImpl();
+    _scheduleSaveState();
   }
 
   void _reorderQueueFromDisplayOrderImpl(int oldDisplay, int newDisplay) {
@@ -573,7 +583,7 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     _repeatMode = _repeatMode.next;
     unawaited(_refreshGaplessQueueImpl());
     _notifyStateChanged();
-    await _saveStateImpl();
+    _scheduleSaveState();
   }
 
   Future<void> _clearUpcomingImpl() async {
@@ -585,7 +595,7 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     _lastWarmupKey = null;
     unawaited(_refreshGaplessQueueImpl());
     _notifyStateChanged();
-    await _saveStateImpl();
+    _scheduleSaveState();
   }
 
   Future<void> _clearQueueImpl() async {
@@ -689,13 +699,33 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
 
   // Persistence & rehydration
 
+  void _scheduleSaveState() {
+    if (_saveInFlight) {
+      _savePending = true;
+      return;
+    }
+    unawaited(_drainSaveState());
+  }
+
+  Future<void> _drainSaveState() async {
+    _saveInFlight = true;
+    try {
+      do {
+        _savePending = false;
+        await _saveStateImpl();
+      } while (_savePending);
+    } finally {
+      _saveInFlight = false;
+    }
+  }
+
   Future<void> _saveStateImpl() async {
     if (_queue.isEmpty) return;
     await _stateManager.saveCompletePlaybackState(
       queue: _queue,
       isShuffleEnabled: _isShuffleEnabled,
       repeatMode: _repeatMode,
-      position: position,
+      position: _localPosition,
       originalQueue: _isShuffleEnabled && _shuffleService.originalQueue.isNotEmpty
           ? _shuffleService.originalQueue.cast<Song>()
           : null,
@@ -710,10 +740,12 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
       final saved = await _stateManager.loadCompletePlaybackState(
         userId: _connectionService.userId,
       );
-      if (saved == null) return;
+      if (saved == null || restoreGen != _restoreGeneration || _connectRemote != null) {
+        return;
+      }
 
       final restoredSongs = await _rehydrateSongsImpl(saved.queue.songs);
-      if (restoreGen != _restoreGeneration) return;
+      if (restoreGen != _restoreGeneration || _connectRemote != null) return;
       _queue = PlaybackQueue(
         songs: restoredSongs,
         currentIndex: saved.queue.currentIndex,
@@ -722,13 +754,17 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
       _isShuffleEnabled = saved.isShuffleEnabled;
       if (_isShuffleEnabled && saved.originalQueue != null) {
         final orig = await _rehydrateSongsImpl(saved.originalQueue!);
-        _shuffleService.enableShuffle(orig, _queue.currentSong);
+        if (restoreGen != _restoreGeneration || _connectRemote != null) return;
+        _shuffleService.restoreShuffled(
+          originalQueue: orig,
+          shuffledQueue: _queue.songs,
+        );
         _shuffleService.synchronizeQueue(_queue.songs);
       }
       _repeatMode = saved.repeatMode;
 
       if (_queue.currentSong != null && saved.position > Duration.zero) {
-        if (restoreGen != _restoreGeneration) return;
+        if (restoreGen != _restoreGeneration || _connectRemote != null) return;
         _restoredPosition = saved.position;
         _pendingUiPosition = saved.position;
       }
@@ -746,8 +782,16 @@ extension _PlaybackManagerQueueImpl on PlaybackManager {
     final downloadedById = <String, DownloadTask>{};
 
     try {
-      for (final s in await _libraryRepository.getSongs()) {
-        libraryById[s.id] = s;
+      final uniqueIds = {for (final s in songs) s.id};
+      if (uniqueIds.length <= 100) {
+        for (final id in uniqueIds) {
+          final found = await _libraryRepository.getSongById(id);
+          if (found != null) libraryById[id] = found;
+        }
+      } else {
+        for (final s in await _libraryRepository.getSongs()) {
+          if (uniqueIds.contains(s.id)) libraryById[s.id] = s;
+        }
       }
     } catch (_) {}
 

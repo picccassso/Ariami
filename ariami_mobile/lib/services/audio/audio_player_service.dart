@@ -20,12 +20,14 @@ class AudioPlayerService {
     String streamUrl, {
     Uri? artworkUri,
     GaplessPlaybackItem? upcoming,
+    Duration initialPosition = Duration.zero,
   }) =>
       _requireHandler.loadSong(
         song,
         streamUrl,
         artworkUri: artworkUri,
         upcoming: upcoming,
+        initialPosition: initialPosition,
       );
 
   Future<void> playSong(
@@ -33,16 +35,19 @@ class AudioPlayerService {
     String streamUrl, {
     Uri? artworkUri,
     GaplessPlaybackItem? upcoming,
+    Duration initialPosition = Duration.zero,
   }) =>
       _requireHandler.playSong(
         song,
         streamUrl,
         artworkUri: artworkUri,
         upcoming: upcoming,
+        initialPosition: initialPosition,
       );
 
   Future<void> pause() async => audioHandler?.pause();
   Future<void> pauseLocal() async => audioHandler?.pauseLocal();
+  Future<void> clearLocalSource() async => audioHandler?.clearLocalSource();
   Future<void> resume() async => audioHandler?.play();
   Future<void> resumeLocal() async => audioHandler?.playLocal();
   Future<void> seekLocal(Duration position) async =>
@@ -88,6 +93,7 @@ class AudioPlayerService {
   Duration get position => audioHandler?.position ?? Duration.zero;
   Duration? get duration => audioHandler?.duration;
   Song? get currentSong => audioHandler?.currentSong;
+  String? get loadedLocalSongId => audioHandler?.loadedLocalSongId;
   Duration get bufferedPosition =>
       audioHandler?.bufferedPosition ?? Duration.zero;
   bool get isPlaying => audioHandler?.isPlaying ?? false;

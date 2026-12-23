@@ -75,6 +75,10 @@ class AudioController extends ChangeNotifier {
     _wireStreams();
     _gapless.addListener(_onGaplessPreferenceChanged);
     _castService?.addListener(_onCastServiceChanged);
+    if (_castService != null &&
+        !identical(_castService.positionListenable, _castService)) {
+      _castService.positionListenable.addListener(_onCastPositionTick);
+    }
     _castService?.onTrackCompleted = _onCastTrackCompleted;
   }
 
@@ -83,12 +87,43 @@ class AudioController extends ChangeNotifier {
   final GaplessPlaybackService _gapless = GaplessPlaybackService();
   final PlayerCastBridge? _castService;
   PlayerApiClient? _client;
+  bool _wasCastActive = false;
+  bool _transitioningCast = false;
+  bool _isHandoffPausing = false;
+
+  /// True while silencing local/Cast playback for an outgoing Connect transfer.
+  bool get isHandoffPausing => _isHandoffPausing;
+
+  /// Wired by [AriamiConnectController] so starting Cast locally while
+  /// mirroring another device immediately claims Connect ownership.
+  void Function()? onLocalTakeoverIntent;
 
   PlayerCastBridge? get castService => _castService;
   bool get isCastActive => _castService?.isConnected ?? false;
   String? get castDeviceName => _castService?.connectedDeviceName;
 
-  void _onCastServiceChanged() => notifyListeners();
+  void _onCastPositionTick() {
+    if (_transitioningCast || _remote != null || !isCastActive) return;
+    _position = _castService?.remotePosition ?? _position;
+    _progress.tick();
+  }
+
+  void _onCastServiceChanged() {
+    if (_transitioningCast) return;
+    final castActive = isCastActive;
+    if (_wasCastActive && !castActive) {
+      // External Cast disconnect (speaker stopped/dropped): preserve the last
+      // Cast position and keep local player paused; _loadedLocalTrackId was
+      // cleared on Cast adoption so pressing Play reloads the current track.
+      _isPlaying = false;
+      final lastPos = _castService?.remotePosition;
+      if (lastPos != null && lastPos > Duration.zero) {
+        _position = lastPos;
+      }
+    }
+    _wasCastActive = castActive;
+    notifyListeners();
+  }
 
   void _onCastTrackCompleted() {
     debugPrint(
@@ -207,6 +242,16 @@ class AudioController extends ChangeNotifier {
   List<int> _playOrder = <int>[]; // indices into _queue
   int _orderPos = -1; // position within _playOrder
 
+  List<Map<String, dynamic>>? _cachedConnectQueue;
+  List<int>? _cachedConnectBackingOrder;
+  List<Map<String, dynamic>>? _cachedPersistQueueJson;
+
+  void _invalidateConnectQueueCache() {
+    _cachedConnectQueue = null;
+    _cachedConnectBackingOrder = null;
+    _cachedPersistQueueJson = null;
+  }
+
   /// Keeps the mutable playback queue owned by this controller. Copy before
   /// clearing so callers may safely pass a view backed by [_queue] itself.
   void _replaceQueue(Iterable<Track> tracks) {
@@ -214,6 +259,7 @@ class AudioController extends ChangeNotifier {
     _queue
       ..clear()
       ..addAll(replacement);
+    _invalidateConnectQueueCache();
   }
 
   /// Permanently drops backing entries that are no longer reachable from the
@@ -221,6 +267,7 @@ class AudioController extends ChangeNotifier {
   /// resolved playback order. Keeping both structures canonical prevents a
   /// later shuffle or restore from resurrecting removed tracks.
   void _compactQueueToPlayOrder() {
+    _invalidateConnectQueueCache();
     if (_playOrder.isEmpty) {
       _queue.clear();
       _orderPos = -1;
@@ -285,6 +332,7 @@ class AudioController extends ChangeNotifier {
   /// starts playback when it lands rather than playing into an idle engine.
   bool _pendingAutoplay = false;
   bool _loadInFlight = false;
+  String? _loadedLocalTrackId;
   String? _errorRecoveryTrackId;
   DateTime? _errorRecoveryAt;
   ProcessingState _lastLocalProcessingState = ProcessingState.idle;
@@ -296,6 +344,30 @@ class AudioController extends ChangeNotifier {
   String? _errorMessage;
 
   final _localPlaybackGuard = PlaybackOperationGuard();
+
+  bool get _needsLocalSourceReload =>
+      _localCurrentTrack != null &&
+      (_loadedLocalTrackId != _localCurrentTrack!.id ||
+          _player.processingState == ProcessingState.completed);
+
+  Future<void> _clearLocalPlayerSource() async {
+    _loadedLocalTrackId = null;
+    _nativePlaylistOrderPositions = <int>[];
+    _activeNativeIndex = null;
+    _gaplessTailGeneration++;
+    _gaplessTailPending = false;
+    _lastSource = null;
+    _isPlaying = false;
+    if (_player.playing || _player.processingState != ProcessingState.idle) {
+      try {
+        await _player.stop();
+      } catch (_) {
+        try {
+          await _player.pause();
+        } catch (_) {}
+      }
+    }
+  }
 
   void _invalidateLocalPlayback({bool suspend = false}) {
     _localPlaybackGuard.invalidate(suspend: suspend);
@@ -380,6 +452,12 @@ class AudioController extends ChangeNotifier {
   /// The Google Cast device the active Connect device is casting to, if any.
   String? get remoteCastDeviceName => _remote?.snapshot.castDeviceName;
 
+  void _clearRemoteSuppression() {
+    _remoteSuppressedAt = null;
+    _remoteSuppressionTimer?.cancel();
+    _remoteSuppressionTimer = null;
+  }
+
   /// Wires (or clears) the remote mirror. Called by the Connect controller on
   /// every hub update; [remote] is null whenever this device is the active
   /// player or no remote session exists.
@@ -392,9 +470,7 @@ class AudioController extends ChangeNotifier {
       // The Connect controller calls this when the hub confirms that this
       // device owns playback. The takeover is no longer speculative, so a
       // later transfer away must not inherit the old suppression window.
-      _remoteSuppressedAt = null;
-      _remoteSuppressionTimer?.cancel();
-      _remoteSuppressionTimer = null;
+      _clearRemoteSuppression();
     }
     if (remote != null && _remoteSuppressedAt != null) {
       final sinceIntent = DateTime.now().difference(_remoteSuppressedAt!);
@@ -416,21 +492,48 @@ class AudioController extends ChangeNotifier {
       _remoteSuppressedAt = null;
     }
     _sendRemoteCommand = sendCommand ?? _sendRemoteCommand;
-    final unchanged = identical(_remote?.snapshot, remote?.snapshot) &&
-        _remote?.deviceId == remote?.deviceId;
+    final prev = _remote;
+    final unchanged = identical(prev?.snapshot, remote?.snapshot) &&
+        prev?.deviceId == remote?.deviceId;
+    if (unchanged) return;
+
+    final reuseTracks = remote != null &&
+        prev != null &&
+        identical(prev.snapshot.queue, remote.snapshot.queue);
+    final positionOnly = reuseTracks &&
+        prev.deviceId == remote.deviceId &&
+        prev.deviceName == remote.deviceName &&
+        prev.deviceType == remote.deviceType &&
+        prev.snapshot.currentIndex == remote.snapshot.currentIndex &&
+        prev.snapshot.durationMs == remote.snapshot.durationMs &&
+        prev.snapshot.isPlaying == remote.snapshot.isPlaying &&
+        prev.snapshot.shuffle == remote.snapshot.shuffle &&
+        prev.snapshot.repeatMode == remote.snapshot.repeatMode &&
+        (prev.snapshot.volume - remote.snapshot.volume).abs() < 0.005 &&
+        prev.snapshot.sourceId == remote.snapshot.sourceId &&
+        prev.snapshot.castDeviceName == remote.snapshot.castDeviceName;
+    if (positionOnly) {
+      _remote = remote;
+      _syncRemoteTicker();
+      _progress.tick();
+      return;
+    }
+
     // Parse the queue before adopting the mirror, tolerating malformed items,
     // so a bad payload can never leave the mirror half-updated.
     final tracks = remote == null
         ? const <Track>[]
-        : _tracksFromConnectQueue(remote.snapshot.queue);
-    if (remote != null && _remote?.deviceId != remote.deviceId) {
+        : (reuseTracks
+            ? _remoteTracks
+            : _tracksFromConnectQueue(remote.snapshot.queue));
+    if (remote != null && prev?.deviceId != remote.deviceId) {
       _invalidateLocalPlayback(suspend: true);
     }
     _remote = remote;
     _remoteTracks = tracks;
     if (remote == null) _sendRemoteCommand = null;
     _syncRemoteTicker();
-    if (!unchanged) notifyListeners();
+    notifyListeners();
   }
 
   static const _stateKey = 'player_playback_state_v1';
@@ -572,14 +675,22 @@ class AudioController extends ChangeNotifier {
   /// Playback order is serialized rather than the backing queue so a shuffled
   /// handoff preserves exactly what the listener expects to hear next.
   AriamiPlaybackSnapshot get connectSnapshot {
-    final resolvedOrder = _playOrder
-        .where((index) => index >= 0 && index < _queue.length)
-        .toList(growable: false);
-    final ordered = resolvedOrder
-        .map((index) => _queue[index].toConnectJson())
-        .toList(growable: false);
-    final backingOrder = connectBackingOrderFor(resolvedOrder, _queue.length);
-    return AriamiPlaybackSnapshot(
+    var ordered = _cachedConnectQueue;
+    var backingOrder = _cachedConnectBackingOrder;
+    if (ordered == null || backingOrder == null) {
+      final resolvedOrder = _playOrder
+          .where((index) => index >= 0 && index < _queue.length)
+          .toList(growable: false);
+      ordered = List<Map<String, dynamic>>.unmodifiable(
+        resolvedOrder.map((index) => _queue[index].toConnectJson()),
+      );
+      backingOrder = List<int>.unmodifiable(
+        connectBackingOrderFor(resolvedOrder, _queue.length),
+      );
+      _cachedConnectQueue = ordered;
+      _cachedConnectBackingOrder = backingOrder;
+    }
+    return AriamiPlaybackSnapshot.fromValidatedQueue(
       queue: ordered,
       backingOrder: backingOrder,
       currentIndex:
@@ -590,7 +701,7 @@ class AudioController extends ChangeNotifier {
           .inMilliseconds,
       durationMs: (isCastActive
               ? (_castService?.remoteDuration ??
-                  currentTrack?.duration ??
+                  _localCurrentTrack?.duration ??
                   Duration.zero)
               : (_duration ?? _localCurrentTrack?.duration ?? Duration.zero))
           .inMilliseconds,
@@ -605,8 +716,78 @@ class AudioController extends ChangeNotifier {
     );
   }
 
-  Future<void> applyConnectSnapshot(AriamiPlaybackSnapshot snapshot) async {
+  /// Fired by [AriamiConnectClient] on transfer `commit` — including
+  /// Cast-preserving transfers where `play`/`pause`/`seek` are skipped — so
+  /// [_localPlaybackGuard] never stays stuck suspended after taking Cast control.
+  Future<void> confirmConnectTransferCommit(
+    AriamiPlaybackSnapshot snapshot,
+  ) async {
+    if (snapshot.castDeviceName != null || isCastActive) {
+      _invalidateLocalPlayback();
+      notifyListeners();
+    }
+  }
+
+  Future<PlayerCastDevice?> _waitForCastDevice(
+    PlayerCastBridge cast,
+    String targetName,
+  ) async {
+    PlayerCastDevice? find() {
+      for (final d in cast.devices) {
+        if (d.name.trim().toLowerCase() == targetName) return d;
+      }
+      return null;
+    }
+
+    final existing = find();
+    if (existing != null) return existing;
+
+    final wasDiscoveryActive = cast.isDiscoveryActive;
+    final found = Completer<PlayerCastDevice?>();
+    void listener() {
+      final match = find();
+      if (match != null && !found.isCompleted) {
+        found.complete(match);
+      }
+    }
+
+    cast.addListener(listener);
+    Timer? timer;
+    try {
+      if (!wasDiscoveryActive) {
+        await cast.startDiscovery();
+      }
+      final immediate = find();
+      if (immediate != null && !found.isCompleted) {
+        found.complete(immediate);
+      }
+      timer = Timer(const Duration(seconds: 5), () {
+        if (!found.isCompleted) found.complete(null);
+      });
+      return await found.future;
+    } finally {
+      timer?.cancel();
+      cast.removeListener(listener);
+      if (!wasDiscoveryActive) {
+        unawaited(cast.stopDiscovery());
+      }
+    }
+  }
+
+  Future<void> applyConnectSnapshot(
+    AriamiPlaybackSnapshot snapshot, {
+    bool preserveCurrentCast = false,
+  }) async {
+    _clearRemoteSuppression();
     _invalidateLocalPlayback(suspend: !snapshot.isPlaying);
+    final cast = _castService;
+    if (!preserveCurrentCast &&
+        snapshot.castDeviceName == null &&
+        cast != null &&
+        cast.attachedToExistingPlayback) {
+      _wasCastActive = false;
+      await cast.disconnect(stopReceiver: false);
+    }
     if (snapshot.queue.isEmpty) {
       await clear();
       _shuffle = snapshot.shuffle;
@@ -641,16 +822,10 @@ class AudioController extends ChangeNotifier {
       _ => PlayerRepeatMode.off,
     };
     _sourceId = snapshot.sourceId;
-
-    final cast = _castService;
-    if (snapshot.castDeviceName == null &&
-        cast != null &&
-        cast.attachedToExistingPlayback) {
-      await cast.disconnect(stopReceiver: false);
-    }
+    _invalidateConnectQueueCache();
 
     var preservedExistingCast = false;
-    if (snapshot.castDeviceName != null) {
+    if (!preserveCurrentCast && snapshot.castDeviceName != null) {
       if (cast == null) {
         throw StateError('Google Cast is unavailable on this device.');
       }
@@ -665,42 +840,36 @@ class AudioController extends ChangeNotifier {
         }
         preservedExistingCast = true;
       } else {
-        var device = cast.devices.cast<PlayerCastDevice?>().firstWhere(
-              (d) => d?.name.trim().toLowerCase() == targetName,
-              orElse: () => null,
-            );
-        if (device == null) {
-          final wasDiscoveryActive = cast.isDiscoveryActive;
-          if (!wasDiscoveryActive) {
-            await cast.startDiscovery();
-          }
-          final deadline =
-              DateTime.now().add(const Duration(milliseconds: 5000));
-          while (DateTime.now().isBefore(deadline) && device == null) {
-            await Future.delayed(const Duration(milliseconds: 100));
-            device = cast.devices.cast<PlayerCastDevice?>().firstWhere(
-                  (d) => d?.name.trim().toLowerCase() == targetName,
-                  orElse: () => null,
-                );
-          }
-          if (!wasDiscoveryActive) {
-            unawaited(cast.stopDiscovery());
-          }
-        }
+        final device = await _waitForCastDevice(cast, targetName);
         if (device == null) {
           throw StateError(
             'Could not find ${snapshot.castDeviceName} for Cast handoff.',
           );
         }
-        await cast.attachToExistingPlayback(device);
+        await cast.attachToExistingPlayback(
+          device,
+          currentTrackId: _localCurrentTrack?.id,
+        );
+        _wasCastActive = true;
         preservedExistingCast = true;
       }
     }
 
-    if (!isCastActive) {
-      await _player.setVolume(volumeToGain(_volume));
-    }
-    if (!preservedExistingCast) {
+    if (preservedExistingCast) {
+      // Clear any previously loaded local audio source (e.g. old Song A) so
+      // disconnecting Cast later can never play stale local audio.
+      await _clearLocalPlayerSource();
+      _position = Duration(milliseconds: snapshot.positionMs);
+      final current = _localCurrentTrack;
+      _duration = current != null && current.durationSeconds > 0
+          ? current.duration
+          : null;
+    } else {
+      if (!isCastActive) {
+        await _player.setVolume(volumeToGain(_volume));
+      } else {
+        await _clearLocalPlayerSource();
+      }
       await _loadCurrent(
         autoplay: snapshot.isPlaying,
         initialPosition: Duration(milliseconds: snapshot.positionMs),
@@ -787,7 +956,9 @@ class AudioController extends ChangeNotifier {
               snapshot.copyWith(
                 repeatMode:
                     repeatModeAfterExplicitTrackChange(snapshot.repeatMode),
+                clearCastDeviceName: true,
               ),
+              preserveCurrentCast: true,
             );
           }
       }
@@ -796,6 +967,20 @@ class AudioController extends ChangeNotifier {
 
     switch (command) {
       case AriamiConnectCommand.play:
+        if (_awaitingSourceLoad) {
+          _deferPlayToLoad();
+          return;
+        }
+        if (_needsLocalSourceReload) {
+          final restart = _player.processingState == ProcessingState.completed;
+          await _loadCurrent(
+            autoplay: true,
+            initialPosition: restart
+                ? Duration.zero
+                : (_position > Duration.zero ? _position : null),
+          );
+          return;
+        }
         // just_audio's play() future completes when playback ends, pauses, or
         // stops—not when playback starts. Awaiting it would keep a Connect
         // transfer in "applying" state for the entire first track.
@@ -849,7 +1034,9 @@ class AudioController extends ChangeNotifier {
             snapshot.copyWith(
               repeatMode:
                   repeatModeAfterExplicitTrackChange(snapshot.repeatMode),
+              clearCastDeviceName: true,
             ),
+            preserveCurrentCast: true,
           );
         }
     }
@@ -911,6 +1098,7 @@ class AudioController extends ChangeNotifier {
     if (target == oldIndex) return;
     final entry = _playOrder.removeAt(base + oldIndex);
     _playOrder.insert(base + target, entry);
+    _invalidateConnectQueueCache();
     notifyListeners();
     unawaited(_refreshGaplessTail());
   }
@@ -931,6 +1119,7 @@ class AudioController extends ChangeNotifier {
     }
     final landing = target.clamp(0, upcomingLength - moved.length);
     _playOrder.insertAll(base + landing, moved);
+    _invalidateConnectQueueCache();
     notifyListeners();
     unawaited(_refreshGaplessTail());
   }
@@ -981,7 +1170,7 @@ class AudioController extends ChangeNotifier {
   @override
   void notifyListeners() {
     super.notifyListeners();
-    _scheduleSave();
+    if (_remote == null) _scheduleSave();
   }
 
   final _progress = _ProgressNotifier();
@@ -1005,7 +1194,7 @@ class AudioController extends ChangeNotifier {
 
   void _notifyProgress({bool now = false}) {
     _progress.tick(now: now);
-    _scheduleSave();
+    if (_remote == null) _scheduleSave();
   }
 
   /// Restores the last session's queue (loaded but paused at the saved
@@ -1161,6 +1350,7 @@ class AudioController extends ChangeNotifier {
     _sourceId = sourceId;
     _buildPlayOrder(startQueueIndex: startIndex.clamp(0, tracks.length - 1));
     _orderPos = 0;
+    _invalidateConnectQueueCache();
     await _loadCurrent(autoplay: true);
   }
 
@@ -1192,6 +1382,7 @@ class AudioController extends ChangeNotifier {
     _sourceId = sourceId;
     _playOrder = List<int>.generate(_queue.length, (i) => i)..shuffle(Random());
     _orderPos = 0;
+    _invalidateConnectQueueCache();
     await _loadCurrent(autoplay: true);
   }
 
@@ -1262,6 +1453,7 @@ class AudioController extends ChangeNotifier {
     for (var i = 0; i < tracks.length; i++) {
       _playOrder.add(startLen + i);
     }
+    _invalidateConnectQueueCache();
     if (wasEmpty) {
       _orderPos = 0;
       unawaited(_loadCurrent(autoplay: false));
@@ -1293,6 +1485,7 @@ class AudioController extends ChangeNotifier {
     final newIndices = List<int>.generate(picks.length, (i) => startLen + i);
     _playOrder.insertAll(at, newIndices);
     _playNextTail = picks.last;
+    _invalidateConnectQueueCache();
     notifyListeners();
     unawaited(_refreshGaplessTail());
     return at;
@@ -1358,8 +1551,14 @@ class AudioController extends ChangeNotifier {
       return;
     }
     _invalidateLocalPlayback();
-    if (_player.processingState == ProcessingState.completed) {
-      await _loadCurrent(autoplay: true);
+    if (_needsLocalSourceReload) {
+      final restart = _player.processingState == ProcessingState.completed;
+      await _loadCurrent(
+        autoplay: true,
+        initialPosition: restart
+            ? Duration.zero
+            : (_position > Duration.zero ? _position : null),
+      );
       return;
     }
     unawaited(_playLocalPlayer());
@@ -1367,15 +1566,30 @@ class AudioController extends ChangeNotifier {
 
   /// Always pauses this device's own engine, bypassing the remote mirror.
   /// Connect handoffs and takeovers must silence the local player even while
-  /// the UI mirrors another device.
-  Future<void> pauseLocal() async {
+  /// the UI mirrors another device. When [forTransfer] is true, detaching Cast
+  /// suppresses intermediate non-Cast notifications so the outgoing source
+  /// never leaks a stale `castDeviceName: null` snapshot mid-handoff.
+  Future<void> pauseLocal({bool forTransfer = false}) async {
     _invalidateLocalPlayback(suspend: true);
     _autoplayBlocked = false;
-    final cast = _castService;
-    if (cast != null && isCastActive) {
-      await cast.disconnect(stopReceiver: false);
+    if (forTransfer) {
+      _clearRemoteSuppression();
+      _isHandoffPausing = true;
+      _transitioningCast = true;
     }
-    await _player.pause();
+    try {
+      final cast = _castService;
+      if (cast != null && isCastActive) {
+        _wasCastActive = false;
+        await cast.disconnect(stopReceiver: false);
+      }
+      await _player.pause();
+    } finally {
+      if (forTransfer) {
+        _transitioningCast = false;
+        _isHandoffPausing = false;
+      }
+    }
   }
 
   Future<void> next() async {
@@ -1479,32 +1693,39 @@ class AudioController extends ChangeNotifier {
     final pos = position;
     final wasPlaying = isPlaying;
 
-    if (wasRemote && remoteSnapshot != null) {
-      _sendRemote(AriamiConnectCommand.pause);
-      final resolved =
-          remoteSnapshot.queue.map(Track.fromJson).toList(growable: false);
-      if (resolved.isNotEmpty) {
-        _replaceQueue(
-            remoteSnapshot.backingOrder.map((index) => resolved[index]));
-        _playOrder = List<int>.filled(resolved.length, 0, growable: true);
-        for (var i = 0; i < resolved.length; i++) {
-          _playOrder[remoteSnapshot.backingOrder[i]] = i;
-        }
-        _orderPos = remoteSnapshot.currentIndex.clamp(0, resolved.length - 1);
-        _shuffle = remoteSnapshot.shuffle;
-        _repeat = switch (remoteSnapshot.repeatMode) {
-          'all' => PlayerRepeatMode.all,
-          'one' => PlayerRepeatMode.one,
-          _ => PlayerRepeatMode.off,
-        };
-        _sourceId = remoteSnapshot.sourceId;
-      }
-      _suppressRemoteMirror();
-    }
-
-    await _player.pause();
+    _transitioningCast = true;
     try {
+      if (wasRemote && remoteSnapshot != null) {
+        _sendRemote(AriamiConnectCommand.pause);
+        final resolved =
+            remoteSnapshot.queue.map(Track.fromJson).toList(growable: false);
+        if (resolved.isNotEmpty) {
+          _replaceQueue(
+              remoteSnapshot.backingOrder.map((index) => resolved[index]));
+          _playOrder = List<int>.filled(resolved.length, 0, growable: true);
+          for (var i = 0; i < resolved.length; i++) {
+            _playOrder[remoteSnapshot.backingOrder[i]] = i;
+          }
+          _orderPos = remoteSnapshot.currentIndex.clamp(0, resolved.length - 1);
+          _shuffle = remoteSnapshot.shuffle;
+          _repeat = switch (remoteSnapshot.repeatMode) {
+            'all' => PlayerRepeatMode.all,
+            'one' => PlayerRepeatMode.one,
+            _ => PlayerRepeatMode.off,
+          };
+          _sourceId = remoteSnapshot.sourceId;
+          _invalidateConnectQueueCache();
+        }
+        _suppressRemoteMirror();
+        onLocalTakeoverIntent?.call();
+      } else {
+        _invalidateLocalPlayback();
+      }
+
+      _position = pos;
+      await _clearLocalPlayerSource();
       await cast.connect(device);
+      _wasCastActive = isCastActive;
 
       if (track != null && _client != null) {
         final synced = await cast.syncFromPlayback(
@@ -1519,13 +1740,18 @@ class AudioController extends ChangeNotifier {
           await _loadCurrent(autoplay: true, initialPosition: pos);
         }
       }
+      if (wasRemote) {
+        onLocalTakeoverIntent?.call();
+      }
     } catch (e) {
       _errorMessage = 'Could not connect to ${device.name}: $e';
+      _wasCastActive = false;
       await cast.disconnect();
-      if (wasPlaying && track != null) {
-        await _loadCurrent(autoplay: true, initialPosition: pos);
+      if (track != null && (wasPlaying || wasRemote)) {
+        await _loadCurrent(autoplay: wasPlaying, initialPosition: pos);
       }
     } finally {
+      _transitioningCast = false;
       notifyListeners();
     }
   }
@@ -1533,11 +1759,26 @@ class AudioController extends ChangeNotifier {
   Future<void> stopCastingAndResumeLocal() async {
     final cast = _castService;
     if (cast == null || !isCastActive) return;
-    final track = currentTrack;
+    final track = _localCurrentTrack;
     final pos = cast.remotePosition;
+    final dur = cast.remoteDuration ??
+        (track != null && track.durationSeconds > 0 ? track.duration : null);
     final wasPlaying = cast.isRemotePlaying;
 
-    await cast.disconnect();
+    // Defensively unsuspend so _loadCurrent cannot silently abort after a
+    // Cast-preserving Connect takeover.
+    _invalidateLocalPlayback();
+    _position = pos;
+    _duration = dur;
+    _wasCastActive = false;
+    _transitioningCast = true;
+    try {
+      // Clear local Cast state immediately and stop/close the receiver in the
+      // background so local audio begins loading without waiting on Cast TCP.
+      await cast.disconnect(awaitCleanup: false);
+    } finally {
+      _transitioningCast = false;
+    }
 
     if (track != null) {
       await _loadCurrent(autoplay: wasPlaying, initialPosition: pos);
@@ -1658,6 +1899,7 @@ class AudioController extends ChangeNotifier {
         ...remaining,
       ];
     }
+    _invalidateConnectQueueCache();
     notifyListeners();
     unawaited(_refreshGaplessTail());
   }
@@ -1665,6 +1907,7 @@ class AudioController extends ChangeNotifier {
   Future<void> clear() async {
     _loadGeneration++;
     _loadInFlight = false;
+    _loadedLocalTrackId = null;
     _errorRecoveryTrackId = null;
     _errorRecoveryAt = null;
     _autoplayBlocked = false;
@@ -1674,6 +1917,7 @@ class AudioController extends ChangeNotifier {
     await _player.stop();
     _queue.clear();
     _playOrder = <int>[];
+    _invalidateConnectQueueCache();
     _nativePlaylistOrderPositions = <int>[];
     _activeNativeIndex = null;
     _gaplessTailGeneration++;
@@ -1697,6 +1941,10 @@ class AudioController extends ChangeNotifier {
   void dispose() {
     _gapless.removeListener(_onGaplessPreferenceChanged);
     _castService?.removeListener(_onCastServiceChanged);
+    if (_castService != null &&
+        !identical(_castService.positionListenable, _castService)) {
+      _castService.positionListenable.removeListener(_onCastPositionTick);
+    }
     if (_castService?.onTrackCompleted == _onCastTrackCompleted) {
       _castService?.onTrackCompleted = null;
     }

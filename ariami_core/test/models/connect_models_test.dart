@@ -435,6 +435,36 @@ void main() {
 
       final copy = snapshot.copyWith(castDeviceName: 'Bedroom Speaker');
       expect(copy.castDeviceName, 'Bedroom Speaker');
+
+      final cleared = copy.copyWith(clearCastDeviceName: true);
+      expect(cleared.castDeviceName, isNull);
+      expect(cleared.queueFingerprint, hasLength(32));
+    });
+
+    test('validates split state scalars and zero-alloc UTF-8 limits', () {
+      expect(
+        () => validateConnectSplitStatePayload(
+            const <String, dynamic>{'isPlaying': 'yes'}),
+        throwsFormatException,
+      );
+      expect(
+        () => validateConnectSplitStatePayload(
+            const <String, dynamic>{'volume': 1.5}),
+        throwsFormatException,
+      );
+      expect(
+        () => validateConnectSplitStatePayload(
+            const <String, dynamic>{'repeatMode': 'loop'}),
+        throwsFormatException,
+      );
+      expect(
+        () => validateConnectSplitStatePayload(
+            <String, dynamic>{'castDeviceName': 'x' * 257}),
+        throwsFormatException,
+      );
+      final emojiAtLimit = '🎵' * (kMaxConnectRawMessageBytes ~/ 4);
+      expect(isConnectRawMessageWithinLimit(emojiAtLimit), isTrue);
+      expect(isConnectRawMessageWithinLimit('$emojiAtLimit!'), isFalse);
     });
   });
 }

@@ -20,6 +20,9 @@ class ChromeCastService extends ChangeNotifier {
 
   static const _defaultCastAppId = 'CC1AD845';
   static const _volumeEpsilon = 0.01;
+  static const _pendingPlayingGrace = Duration(seconds: 4);
+
+  final ValueNotifier<Duration> positionNotifier = ValueNotifier(Duration.zero);
 
   final ConnectionService _connectionService = ConnectionService();
   final QualitySettingsService _qualityService = QualitySettingsService();
@@ -47,6 +50,8 @@ class ChromeCastService extends ChangeNotifier {
 
   Duration? _pendingTargetPosition;
   DateTime? _pendingTargetSetAt;
+  bool? _pendingPlayingState;
+  DateTime? _pendingPlayingSetAt;
   bool _isConnectingHandoff = false;
   double? _requestedVolume;
   double? _reportedVolumeAtRequest;
@@ -102,7 +107,19 @@ class ChromeCastService extends ChangeNotifier {
       GoogleCastRemoteMediaClient.instance.playerPosition;
   Duration get remotePosition => _estimateRemotePosition();
   Duration? get remoteDuration => mediaStatus?.mediaInformation?.duration;
-  bool get isRemotePlaying => _isAdvancingState(mediaStatus?.playerState);
+  bool get isRemotePlaying {
+    final reported = _isAdvancingState(mediaStatus?.playerState);
+    final pending = _pendingPlayingState;
+    final setAt = _pendingPlayingSetAt;
+    if (pending != null && setAt != null) {
+      if (DateTime.now().difference(setAt) < _pendingPlayingGrace) {
+        return pending;
+      }
+      _pendingPlayingState = null;
+      _pendingPlayingSetAt = null;
+    }
+    return reported;
+  }
   bool get isRemoteBuffering =>
       mediaStatus?.playerState == CastMediaPlayerState.buffering ||
       mediaStatus?.playerState == CastMediaPlayerState.loading;
@@ -149,7 +166,9 @@ class ChromeCastService extends ChangeNotifier {
           .listen((_) => _handleMediaStatusChanged());
       _positionSub ??= GoogleCastRemoteMediaClient.instance.playerPositionStream
           .listen((pos) {
-        if (isConnected && applyRemotePositionUpdate(pos)) notifyListeners();
+        if (isConnected && applyRemotePositionUpdate(pos)) {
+          positionNotifier.value = remotePosition;
+        }
       });
 
       _isInitialized = true;
@@ -222,7 +241,52 @@ class ChromeCastService extends ChangeNotifier {
     }
   }
 
-  Future<void> attachToExistingPlayback(GoogleCastDevice device) async {
+  GoogleCastDevice? findDeviceByName(String normalizedName) {
+    for (final d in _devices) {
+      if (d.friendlyName.trim().toLowerCase() == normalizedName) return d;
+    }
+    return null;
+  }
+
+  Future<GoogleCastDevice?> findOrWaitForDevice(
+    String normalizedName, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final immediate = findDeviceByName(normalizedName);
+    if (immediate != null) return immediate;
+
+    final wasDiscovering = _isDiscoveryActive;
+    if (!wasDiscovering) await startDiscovery();
+    final afterStart = findDeviceByName(normalizedName);
+    if (afterStart != null) {
+      if (!wasDiscovering) unawaited(stopDiscovery());
+      return afterStart;
+    }
+
+    final completer = Completer<GoogleCastDevice?>();
+    void onUpdate() {
+      final found = findDeviceByName(normalizedName);
+      if (found != null && !completer.isCompleted) completer.complete(found);
+    }
+
+    addListener(onUpdate);
+    final timer = Timer(timeout, () {
+      if (!completer.isCompleted) completer.complete(null);
+    });
+    try {
+      return await completer.future;
+    } finally {
+      timer.cancel();
+      removeListener(onUpdate);
+      if (!wasDiscovering) unawaited(stopDiscovery());
+    }
+  }
+
+  Future<void> attachToExistingPlayback(
+    GoogleCastDevice device, {
+    String? songId,
+    Duration? initialPosition,
+  }) async {
     try {
       await connectToDevice(device);
       final status = mediaStatus ??
@@ -233,6 +297,13 @@ class ChromeCastService extends ChangeNotifier {
         throw StateError('The Cast receiver has no active media to hand off.');
       }
       _attachedToExistingPlayback = true;
+      _lastCastedSongId = songId;
+      _lastSentPlaying = _isAdvancingState(status.playerState);
+      if (initialPosition != null &&
+          initialPosition > Duration.zero &&
+          rawRemotePosition == Duration.zero) {
+        _recordRemotePosition(initialPosition);
+      }
       _handleMediaStatusChanged();
       notifyListeners();
     } catch (_) {
@@ -254,19 +325,46 @@ class ChromeCastService extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _setPendingPlaying(bool playing) {
+    _pendingPlayingState = playing;
+    _pendingPlayingSetAt = DateTime.now();
+  }
+
+  void _clearPendingPlaying() {
+    _pendingPlayingState = null;
+    _pendingPlayingSetAt = null;
+  }
+
   Future<void> play() async {
     if (!isConnected) return;
-    await GoogleCastRemoteMediaClient.instance.play();
+    _setPendingPlaying(true);
     _lastRemotePlayerState = CastMediaPlayerState.playing;
     _lastRemotePositionUpdatedAt = DateTime.now();
+    notifyListeners();
+    try {
+      await GoogleCastRemoteMediaClient.instance.play();
+    } catch (_) {
+      _clearPendingPlaying();
+      notifyListeners();
+      rethrow;
+    }
   }
 
   Future<void> pause() async {
     if (!isConnected) return;
     final frozen = _estimateRemotePosition();
-    await GoogleCastRemoteMediaClient.instance.pause();
+    _setPendingPlaying(false);
     _recordRemotePosition(frozen);
     _lastRemotePlayerState = CastMediaPlayerState.paused;
+    positionNotifier.value = frozen;
+    notifyListeners();
+    try {
+      await GoogleCastRemoteMediaClient.instance.pause();
+    } catch (_) {
+      _clearPendingPlaying();
+      notifyListeners();
+      rethrow;
+    }
   }
 
   Future<void> stopForAppTermination({String reason = 'app-termination'}) async {
@@ -307,6 +405,8 @@ class ChromeCastService extends ChangeNotifier {
   Future<void> seek(Duration position, {required bool playAfterSeek}) async {
     if (!isConnected) return;
     _setPendingTargetPosition(position);
+    _setPendingPlaying(playAfterSeek);
+    positionNotifier.value = position;
     await GoogleCastRemoteMediaClient.instance.seek(
       GoogleCastMediaSeekOption(
         position: position,
@@ -386,6 +486,7 @@ class ChromeCastService extends ChangeNotifier {
       );
 
       _setOrClearTarget(position);
+      _setPendingPlaying(isPlaying);
       _lastRemotePlayerState = isPlaying
           ? CastMediaPlayerState.playing
           : CastMediaPlayerState.paused;
@@ -396,6 +497,7 @@ class ChromeCastService extends ChangeNotifier {
         artworkUri: artworkUri,
         position: position,
       );
+      positionNotifier.value = position;
       return true;
     } finally {
       _isSyncing = false;
@@ -483,6 +585,7 @@ class ChromeCastService extends ChangeNotifier {
     _lastSentPlaying = null;
     _lastSyncPayload = null;
     _attachedToExistingPlayback = false;
+    _clearPendingPlaying();
     if (resetForceLocal) _forceLocalPlayback = false;
   }
 
@@ -501,10 +604,10 @@ class ChromeCastService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> beginLocalPlaybackHandoff({
+  void detachForLocalPlaybackHandoff({
     required Duration capturedPosition,
     required bool wasPlaying,
-  }) async {
+  }) {
     if (!hasActiveSession) return;
     _clearPendingTargetPosition();
     _recordRemotePosition(capturedPosition);
@@ -512,28 +615,24 @@ class ChromeCastService extends ChangeNotifier {
         wasPlaying ? CastMediaPlayerState.playing : CastMediaPlayerState.paused;
     _forceLocalPlayback = true;
     notifyListeners();
-    if (!wasPlaying) return;
-
-    await _runWithTimeout(
-      () async {
-        await GoogleCastRemoteMediaClient.instance.pause();
-        _recordRemotePosition(capturedPosition);
-        _lastRemotePlayerState = CastMediaPlayerState.paused;
-      },
-      const Duration(milliseconds: 750),
-      'local-handoff/pause',
-    );
-  }
-
-  void disconnectInBackground() {
-    if (!hasActiveSession) return;
-    unawaited(
-      _runWithTimeout(
+    unawaited(() async {
+      if (wasPlaying) {
+        await _runWithTimeout(
+          () async {
+            await GoogleCastRemoteMediaClient.instance.pause();
+            _recordRemotePosition(capturedPosition);
+            _lastRemotePlayerState = CastMediaPlayerState.paused;
+          },
+          const Duration(milliseconds: 750),
+          'local-handoff/pause',
+        );
+      }
+      await _runWithTimeout(
         disconnect,
         const Duration(seconds: 5),
         'background-disconnect',
-      ),
-    );
+      );
+    }());
   }
 
   Future<void> _runWithTimeout(
@@ -565,7 +664,17 @@ class ChromeCastService extends ChangeNotifier {
     } else if (!wasAdvancing && isAdvancing) {
       _lastRemotePositionUpdatedAt = now;
     }
+    if (nextState == CastMediaPlayerState.playing ||
+        nextState == CastMediaPlayerState.paused ||
+        nextState == CastMediaPlayerState.idle) {
+      if (_pendingPlayingState == null ||
+          _isAdvancingState(nextState) == _pendingPlayingState ||
+          nextState == CastMediaPlayerState.idle) {
+        _clearPendingPlaying();
+      }
+    }
     _lastRemotePlayerState = nextState;
+    positionNotifier.value = _estimateRemotePosition(now: now);
     notifyListeners();
   }
 
@@ -604,11 +713,15 @@ class ChromeCastService extends ChangeNotifier {
   }
 
   @visibleForTesting
+  void handleSessionUpdateForTest() => _handleSessionUpdate();
+
+  @visibleForTesting
   void resetPositionStateForTest() {
     _isConnectingHandoff = false;
     _isSyncing = false;
     _forceLocalPlayback = false;
     _clearPendingTargetPosition();
+    _clearPendingPlaying();
     _lastKnownRemotePosition = Duration.zero;
     _lastRemotePositionUpdatedAt = null;
     _lastRemotePlayerState = null;

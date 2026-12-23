@@ -48,7 +48,7 @@ class PlaybackManager extends ChangeNotifier {
   static const Set<String> connectSupportedCommands =
       AriamiConnectCommand.supportedWithoutVolume;
   static const _saveDebounceDuration = Duration(seconds: 30);
-  static const _connectSuppression = Duration(seconds: 5);
+  static const _connectSuppression = Duration(milliseconds: 1500);
   static const _backgroundMirrorIdleTimeout = Duration(minutes: 5);
 
   static final PlaybackManager _instance = PlaybackManager._internal();
@@ -79,6 +79,7 @@ class PlaybackManager extends ChangeNotifier {
   PlaybackQueue _queue = PlaybackQueue();
   PlaybackQueue? _connectQueueCacheOwner;
   int _connectQueueCacheRevision = -1;
+  bool _connectQueueCacheShuffled = false;
   List<Map<String, dynamic>> _connectQueueJsonCache = const [];
   List<int> _connectBackingOrderCache = const [];
   final HashSet<Song> _oneShotQueuedSongs = HashSet<Song>.identity();
@@ -92,12 +93,21 @@ class PlaybackManager extends ChangeNotifier {
 
   bool _pausedBySilence = false;
   Timer? _saveTimer;
+  bool _saveInFlight = false;
+  bool _savePending = false;
   Duration? _restoredPosition;
   Duration? _pendingUiPosition;
   bool _isInitialized = false;
   int _restoreGeneration = 0;
 
   bool _isCastTransitionInProgress = false;
+  bool _isHandoffPausing = false;
+  bool _lastCastConnected = false;
+  String? _lastCastDeviceName;
+  bool _lastCastPlaying = false;
+  bool _lastCastBuffering = false;
+  double _lastCastVolume = -1;
+  Duration _lastCastPosition = Duration.zero;
   CastMediaPlayerState? _lastObservedCastPlayerState;
   bool _isHandlingCastCompletion = false;
   late final CastPlaybackWatchdog _castPlaybackWatchdog;
@@ -133,6 +143,7 @@ class PlaybackManager extends ChangeNotifier {
   String? _pendingVolumeOutputId;
   Timer? _connectSuppressionTimer;
   DateTime? _connectSuppressedAt;
+  String? _connectSuppressedDeviceId;
   String? _connectMirrorSongId;
   Uri? _connectMirrorArtwork;
   bool _isAppInForeground = true;
@@ -195,6 +206,9 @@ class PlaybackManager extends ChangeNotifier {
       (_queue.isNotEmpty && _repeatMode.allowsBoundaryRestart);
 
   bool get isCastTransitionInProgress => _isCastTransitionInProgress;
+  bool get isCastActive => _castService.isConnected;
+  bool get isHandoffPausing => _isHandoffPausing;
+  void Function()? onLocalTakeoverIntent;
   Song? get localCurrentSong => _localCurrentSong;
   bool get localIsPlaying => _localIsPlaying;
   bool get isLocalPlaybackAllowed => !_localPlaybackGuard.isSuspended;
@@ -218,7 +232,9 @@ class PlaybackManager extends ChangeNotifier {
   String? get volumeOutputId {
     final remote = _connectRemote;
     if (remote != null) {
-      if (remote.deviceType != 'desktop' ||
+      final supportsRemoteOutput = remote.deviceType == 'desktop' ||
+          remote.snapshot.castDeviceName != null;
+      if (!supportsRemoteOutput ||
           !_connectSupportsVolume ||
           _sendConnectCommand == null) {
         return null;
@@ -277,12 +293,18 @@ class PlaybackManager extends ChangeNotifier {
   ({List<Map<String, dynamic>> queue, List<int> backingOrder})
       get _connectQueueData {
     if (!identical(_connectQueueCacheOwner, _queue) ||
-        _connectQueueCacheRevision != _queue.revision) {
+        _connectQueueCacheRevision != _queue.revision ||
+        _connectQueueCacheShuffled != _isShuffleEnabled) {
       final songs = _queue.songs;
       _connectQueueCacheOwner = _queue;
       _connectQueueCacheRevision = _queue.revision;
-      _connectQueueJsonCache = [for (final s in songs) s.toJson()];
-      _connectBackingOrderCache = _shuffleService.backingOrderFor(songs);
+      _connectQueueCacheShuffled = _isShuffleEnabled;
+      _connectQueueJsonCache = List<Map<String, dynamic>>.unmodifiable(
+        [for (final s in songs) s.toJson()],
+      );
+      _connectBackingOrderCache = List<int>.unmodifiable(
+        _shuffleService.backingOrderFor(songs),
+      );
     }
     return (
       queue: _connectQueueJsonCache,
@@ -327,14 +349,17 @@ class PlaybackManager extends ChangeNotifier {
   void _useRepeatAllForNewSongSelection() =>
       _repeatMode = _repeatMode.forNewSongSelection;
 
-  void _enterCastNotificationMode(Song song, bool isPlaying) {
+  void _enterCastNotificationMode(
+    Song song,
+    bool isPlaying, {
+    Duration? position,
+  }) {
     final payload = _castService.lastSyncPayload;
-    if (payload == null) return;
     audioHandler?.enterCastMode(
       song,
-      payload.streamUrl,
-      payload.artworkUri,
-      payload.position,
+      payload?.streamUrl,
+      payload?.artworkUri,
+      position ?? payload?.position ?? _castService.remotePosition,
       isPlaying,
     );
   }
@@ -359,6 +384,7 @@ class PlaybackManager extends ChangeNotifier {
     _castService
       ..initialize()
       ..addListener(_onCastStateChanged);
+    _castService.positionNotifier.addListener(_onCastPositionTick);
 
     _subscriptions.addAll([
       _qualityService.networkTypeStream.listen((_) {
@@ -391,7 +417,7 @@ class PlaybackManager extends ChangeNotifier {
       _audioPlayer.durationStream.listen((dur) {
         if (dur != null &&
             dur > Duration.zero &&
-            _audioPlayer.currentSong?.id == _queue.currentSong?.id) {
+            _audioPlayer.loadedLocalSongId == _queue.currentSong?.id) {
           _updateCurrentSongDurationImpl(dur);
         }
         notifyListeners();
@@ -451,7 +477,7 @@ class PlaybackManager extends ChangeNotifier {
       playing: state.playing &&
           _connectRemote == null &&
           !_castService.isConnected &&
-          _audioPlayer.currentSong?.id == _queue.currentSong?.id,
+          _audioPlayer.loadedLocalSongId == _queue.currentSong?.id,
       ready: state.processingState == ProcessingState.ready,
       completed: state.processingState == ProcessingState.completed,
     );
@@ -508,6 +534,21 @@ class PlaybackManager extends ChangeNotifier {
     }
   }
 
+  void _onCastPositionTick() {
+    if (!_castService.isConnected) return;
+    final pos = _castService.positionNotifier.value;
+    _lastCastConnected = true;
+    _lastCastPosition = pos;
+    _statsService.updatePosition(pos);
+    positionNotifier.value = pos;
+    audioHandler?.updateCastPlaybackState(
+      position: pos,
+      isPlaying: _castService.isRemotePlaying,
+      duration: _castService.remoteDuration ?? currentSong?.duration,
+      isBuffering: _castService.isRemoteBuffering,
+    );
+  }
+
   void _onCastStateChanged() {
     final status = _castService.mediaStatus;
     final nextState = status?.playerState;
@@ -529,19 +570,50 @@ class PlaybackManager extends ChangeNotifier {
         _lastObservedCastPlayerState == CastMediaPlayerState.playing ||
             _lastObservedCastPlayerState == CastMediaPlayerState.buffering ||
             _lastObservedCastPlayerState == CastMediaPlayerState.loading;
-    final completedRemotely = wasAdvancing &&
+    final completedRemotely = !_isCastTransitionInProgress &&
+        wasAdvancing &&
         nextState == CastMediaPlayerState.idle &&
         idleReason == GoogleCastMediaIdleReason.finished;
     _lastObservedCastPlayerState = nextState;
 
-    if (!_castService.isConnected) {
+    final wasConnected = _lastCastConnected;
+    final connected = _castService.isConnected;
+    final deviceName = _castService.connectedDeviceName;
+    final remotePlaying = _castService.isRemotePlaying;
+    final remoteBuffering = _castService.isRemoteBuffering;
+    final volume = connected ? _castService.deviceVolume : -1.0;
+    if (connected) {
+      _lastCastPosition = _castService.remotePosition;
+    }
+    final structuralChanged = connected != wasConnected ||
+        deviceName != _lastCastDeviceName ||
+        remotePlaying != _lastCastPlaying ||
+        remoteBuffering != _lastCastBuffering ||
+        (volume - _lastCastVolume).abs() >= 0.005;
+    _lastCastConnected = connected;
+    _lastCastDeviceName = deviceName;
+    _lastCastPlaying = remotePlaying;
+    _lastCastBuffering = remoteBuffering;
+    _lastCastVolume = volume;
+
+    if (!connected) {
+      if (wasConnected &&
+          !_isHandoffPausing &&
+          _connectRemote == null &&
+          _queue.currentSong != null &&
+          _lastCastPosition > Duration.zero) {
+        _restoredPosition = _lastCastPosition;
+        _pendingUiPosition = _lastCastPosition;
+        positionNotifier.value = _lastCastPosition;
+      }
+      _lastCastPosition = Duration.zero;
       audioHandler?.exitCastMode();
       _lastObservedCastPlayerState = null;
       _castFailureRecoveryPending = false;
       _castStatsForwardTimer?.cancel();
       _castStatsForwardTimer = null;
       _statsService.setPlaybackActive(false);
-      notifyListeners();
+      if (structuralChanged) notifyListeners();
       return;
     }
 
@@ -550,18 +622,16 @@ class PlaybackManager extends ChangeNotifier {
             _queue.hasNext ||
             (_repeatMode == RepeatMode.all && _queue.songs.isNotEmpty));
 
-    _statsService.setPlaybackActive(
-      _castService.isRemotePlaying && !_castService.isRemoteBuffering,
-    );
+    _statsService.setPlaybackActive(remotePlaying && !remoteBuffering);
     positionNotifier.value = _castService.remotePosition;
     audioHandler?.updateCastPlaybackState(
       position: _castService.remotePosition,
-      isPlaying: willAutoAdvance || _castService.isRemotePlaying,
+      isPlaying: willAutoAdvance || remotePlaying,
       duration: _castService.remoteDuration ?? currentSong?.duration,
-      isBuffering: willAutoAdvance || _castService.isRemoteBuffering,
+      isBuffering: willAutoAdvance || remoteBuffering,
     );
 
-    if (_castService.isRemotePlaying) {
+    if (remotePlaying) {
       _castStatsForwardTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
         if (_castService.isConnected && _castService.isRemotePlaying) {
           final pos = _castService.remotePosition;
@@ -586,7 +656,7 @@ class PlaybackManager extends ChangeNotifier {
         }
       }());
     }
-    notifyListeners();
+    if (structuralChanged) notifyListeners();
   }
 
   void setConnectRemoteMirror(
@@ -611,6 +681,9 @@ class PlaybackManager extends ChangeNotifier {
 
   Future<void> applyConnectSnapshot(AriamiPlaybackSnapshot snapshot) =>
       _applyConnectSnapshotImpl(snapshot);
+
+  Future<void> onConnectTransferCommitted(AriamiPlaybackSnapshot snapshot) =>
+      _onConnectTransferCommittedImpl(snapshot);
 
   Future<void> playNowKeepingQueue(Song song, {Duration? startPosition}) async {
     final hasQueue = _connectRemote != null
@@ -784,9 +857,15 @@ class PlaybackManager extends ChangeNotifier {
       : _toggleShuffleImpl();
 
   void reorderQueueFromDisplayOrder(int oldDisplayIndex, int newDisplayIndex) {
-    if (_connectRemote == null) {
-      _reorderQueueFromDisplayOrderImpl(oldDisplayIndex, newDisplayIndex);
+    if (_connectRemote case final remote?) {
+      _reorderConnectQueueFromDisplayOrder(
+        remote,
+        oldDisplayIndex,
+        newDisplayIndex,
+      );
+      return;
     }
+    _reorderQueueFromDisplayOrderImpl(oldDisplayIndex, newDisplayIndex);
   }
 
   void toggleRepeat() => _connectRemote != null
@@ -850,6 +929,7 @@ class PlaybackManager extends ChangeNotifier {
   void dispose() {
     _isInitialized = false;
     _castService.removeListener(_onCastStateChanged);
+    _castService.positionNotifier.removeListener(_onCastPositionTick);
     _castPlaybackWatchdog.dispose();
     _castStatsForwardTimer?.cancel();
     _connectTicker?.cancel();

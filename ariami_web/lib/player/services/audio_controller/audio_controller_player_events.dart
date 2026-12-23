@@ -5,13 +5,27 @@ extension _AudioControllerPlayerEvents on AudioController {
     _player.playerStateStream.listen(
       (state) {
         final previousState = _lastLocalProcessingState;
+        final previousPlaying = _isPlaying;
+        final previousLoading = _isLoading;
+        final previousAutoplayBlocked = _autoplayBlocked;
         _lastLocalProcessingState = state.processingState;
+        if (state.processingState == ProcessingState.idle &&
+            previousState != ProcessingState.idle &&
+            !_loadInFlight &&
+            !_settingNativePlaylist) {
+          _loadedLocalTrackId = null;
+        }
         _isPlaying = state.playing;
         if (state.playing) _autoplayBlocked = false;
         _isLoading = state.processingState == ProcessingState.loading ||
             state.processingState == ProcessingState.buffering;
         _observeLocalPlayerState(state.playing, state.processingState);
-        notifyListeners();
+        if (state.processingState != previousState ||
+            _isPlaying != previousPlaying ||
+            _isLoading != previousLoading ||
+            _autoplayBlocked != previousAutoplayBlocked) {
+          notifyListeners();
+        }
         if (state.playing &&
             state.processingState == ProcessingState.idle &&
             previousState != ProcessingState.idle) {
@@ -102,6 +116,7 @@ extension _AudioControllerPlayerEvents on AudioController {
     _orderPos = nextOrderPosition;
     _position = Duration.zero;
     final track = _localCurrentTrack;
+    _loadedLocalTrackId = track?.id;
     _duration =
         track != null && track.durationSeconds > 0 ? track.duration : null;
     _errorMessage = null;

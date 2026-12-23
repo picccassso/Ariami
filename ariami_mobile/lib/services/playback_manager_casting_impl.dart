@@ -68,12 +68,12 @@ extension _PlaybackManagerCastingImpl on PlaybackManager {
         final songs = List<Song>.from(_connectRemoteSongs);
         if (songs.isNotEmpty) _adoptConnectQueueState(songs, remoteSnapshot);
         _suppressConnectMirror();
-        await _audioPlayer.pause();
+        onLocalTakeoverIntent?.call();
+        await _audioPlayer.clearLocalSource();
         _pendingUiPosition = snapshot.position;
         _notifyStateChanged();
       } else if (snapshot.wasPlaying || _audioPlayer.isLoading) {
         await _audioPlayer.pause();
-        await Future.delayed(const Duration(milliseconds: 120));
         final frozenSong = currentSong;
         if (initialSongId != null && frozenSong?.id != initialSongId) {
           throw StateError(
@@ -112,7 +112,12 @@ extension _PlaybackManagerCastingImpl on PlaybackManager {
             'Chromecast session connected but the media handoff failed.',
           );
         }
-        _enterCastNotificationMode(snapshot.song!, snapshot.wasPlaying);
+        _enterCastNotificationMode(
+          snapshot.song!,
+          snapshot.wasPlaying,
+          position: snapshot.position,
+        );
+        if (remoteSnapshot != null) onLocalTakeoverIntent?.call();
       }
       _notifyStateChanged();
     } catch (_) {
@@ -128,47 +133,42 @@ extension _PlaybackManagerCastingImpl on PlaybackManager {
     if (!_castService.isConnected) return;
     _castService.logDebugSnapshot('playback-manager-pre-disconnect');
     final snapshot = (
-      song: currentSong,
+      song: _localCurrentSong,
       position: _castService.remotePosition,
       wasPlaying: _castService.isRemotePlaying,
     );
 
+    _invalidateLocalPlayback(suspend: false);
     audioHandler?.exitCastMode();
-    await _castService.beginLocalPlaybackHandoff(
+    _castService.detachForLocalPlaybackHandoff(
       capturedPosition: snapshot.position,
       wasPlaying: snapshot.wasPlaying,
     );
     if (snapshot.song == null) {
-      _castService.disconnectInBackground();
       _notifyStateChanged();
       return;
     }
     await _restoreLocalPlaybackSnapshotImpl(snapshot);
-    _castService.disconnectInBackground();
-    await _saveStateImpl();
+    _scheduleSaveState();
   }
 
   Future<void> _restoreLocalPlaybackSnapshotImpl(
     _PlaybackHandoffState snapshot,
   ) async {
     if (snapshot.song == null) return;
+    _invalidateLocalPlayback(suspend: false);
     _pendingUiPosition = snapshot.position;
 
-    if (_audioPlayer.currentSong?.id != snapshot.song?.id) {
+    if (_audioPlayer.loadedLocalSongId != snapshot.song?.id) {
       await _reloadLocalFromSnapshot(snapshot);
       _notifyStateChanged();
       return;
     }
 
     try {
-      await _audioPlayer.seek(snapshot.position);
+      await _audioPlayer.seekLocal(snapshot.position);
       if (snapshot.wasPlaying) {
-        await _audioPlayer.resume();
-        await Future.delayed(const Duration(milliseconds: 900));
-        if (_audioPlayer.position <
-            snapshot.position + const Duration(milliseconds: 250)) {
-          await _reloadLocalFromSnapshot(snapshot);
-        }
+        await _audioPlayer.resumeLocal();
       }
     } catch (_) {
       await _reloadLocalFromSnapshot(snapshot);

@@ -38,6 +38,12 @@ class AriamiConnectController extends ChangeNotifier {
   int _generation = 0;
   int _connectGeneration = 0;
 
+  bool? _lastUiConnected;
+  String? _lastUiActiveDeviceId;
+  String? _lastUiErrorMessage;
+  String? _lastUiRemoteCastName;
+  List<AriamiConnectDevice>? _lastUiDevices;
+
   List<AriamiConnectDevice> get devices => _client?.devices ?? const [];
   AriamiConnectDevice? get activeDevice => _client?.activeDevice;
   String? get activeDeviceId => _client?.activeDeviceId;
@@ -54,6 +60,7 @@ class AriamiConnectController extends ChangeNotifier {
     if (!_started) {
       _started = true;
       _generation++;
+      playback.onLocalTakeoverIntent = _requestLocalTakeover;
       playback.addListener(_onPlaybackChanged);
       playback.positionNotifier.addListener(_onPlaybackPositionTick);
       _serverSub = _connection.serverInfoStream
@@ -127,6 +134,7 @@ class AriamiConnectController extends ChangeNotifier {
       handleCommand: (cmd, args) async =>
           _playback?.handleConnectCommand(cmd, args),
       pauseForTransfer: playback.pauseLocal,
+      onTransferCommitted: playback.onConnectTransferCommitted,
       supportedCommands: PlaybackManager.connectSupportedCommands,
       supportedFeatures: const {AriamiConnectFeature.preserveCastHandoff},
       onChanged: _onClientChanged,
@@ -170,24 +178,41 @@ class AriamiConnectController extends ChangeNotifier {
     );
   }
 
+  void _requestLocalTakeover() {
+    final client = _client;
+    if (client == null) {
+      _pendingLocalTakeover = true;
+    } else if (!client.isThisDeviceActive) {
+      client.requestLocalTakeover();
+    }
+  }
+
   void _onPlaybackChanged() {
     final playback = _playback;
     final client = _client;
-    if (playback == null || (client?.isApplyingRemoteState ?? false)) return;
+    if (playback == null ||
+        playback.isHandoffPausing ||
+        (client?.isApplyingRemoteState ?? false)) {
+      return;
+    }
     _publishTimer?.cancel();
     _publishTimer = null;
     if (playback.isConnectRemoteActive) return;
 
     final trackId = playback.localCurrentSong?.id;
     final playing = playback.localIsPlaying;
+    final isAlreadyActive = client?.isThisDeviceActive ?? false;
     final activate = playback.isLocalPlaybackAllowed &&
         playing &&
-        ((trackId != null && trackId != _lastTrackId) ||
-            (!_lastPlaying && !(client?.isThisDeviceActive ?? false)));
+        !isAlreadyActive &&
+        ((trackId != null && trackId != _lastTrackId) || !_lastPlaying);
     _lastTrackId = trackId;
     _lastPlaying = playing;
 
-    if (!playing || trackId == null || !playback.isLocalPlaybackAllowed) {
+    final castingHere = playback.isCastActive && trackId != null;
+    if ((!playing && !castingHere) ||
+        trackId == null ||
+        !playback.isLocalPlaybackAllowed) {
       _pendingLocalTakeover = false;
       client?.cancelLocalTakeover();
     }
@@ -199,7 +224,9 @@ class AriamiConnectController extends ChangeNotifier {
       }
       return;
     }
-    client?.publishState();
+    if (client != null && client.isThisDeviceActive) {
+      client.publishState();
+    }
   }
 
   void _onPlaybackPositionTick() {
@@ -207,6 +234,9 @@ class AriamiConnectController extends ChangeNotifier {
     final client = _client;
     if (playback == null ||
         client == null ||
+        !client.isThisDeviceActive ||
+        !playback.localIsPlaying ||
+        playback.isHandoffPausing ||
         client.isApplyingRemoteState ||
         playback.isConnectRemoteActive ||
         (_publishTimer?.isActive ?? false)) {
@@ -214,7 +244,9 @@ class AriamiConnectController extends ChangeNotifier {
     }
     _publishTimer = Timer(const Duration(seconds: 1), () {
       _publishTimer = null;
-      _client?.publishState();
+      if (_client?.isThisDeviceActive ?? false) {
+        _client?.publishState();
+      }
     });
   }
 
@@ -225,7 +257,42 @@ class AriamiConnectController extends ChangeNotifier {
 
   void _onClientChanged() {
     _syncRemoteMirror();
+    final connected = isConnected;
+    final activeId = activeDeviceId;
+    final error = errorMessage;
+    final remoteCast = _client?.remoteSnapshot?.castDeviceName;
+    final currentDevices = devices;
+    if (connected == _lastUiConnected &&
+        activeId == _lastUiActiveDeviceId &&
+        error == _lastUiErrorMessage &&
+        remoteCast == _lastUiRemoteCastName &&
+        _sameDevices(_lastUiDevices, currentDevices)) {
+      return;
+    }
+    _lastUiConnected = connected;
+    _lastUiActiveDeviceId = activeId;
+    _lastUiErrorMessage = error;
+    _lastUiRemoteCastName = remoteCast;
+    _lastUiDevices = currentDevices;
     notifyListeners();
+  }
+
+  static bool _sameDevices(
+    List<AriamiConnectDevice>? a,
+    List<AriamiConnectDevice> b,
+  ) {
+    if (a == null) return false;
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id ||
+          a[i].name != b[i].name ||
+          a[i].type != b[i].type ||
+          a[i].isActive != b[i].isActive) {
+        return false;
+      }
+    }
+    return true;
   }
 
   void _syncRemoteMirror() {
@@ -250,6 +317,10 @@ class AriamiConnectController extends ChangeNotifier {
         active == null ||
         snapshot == null) {
       playback.setConnectRemoteMirror(null);
+      if (client != null && !client.isApplyingRemoteState) {
+        _lastTrackId = playback.localCurrentSong?.id;
+        _lastPlaying = playback.localIsPlaying;
+      }
       return;
     }
     playback.setConnectRemoteMirror(
@@ -297,7 +368,8 @@ class AriamiConnectController extends ChangeNotifier {
       if (notifyWhenMissing) notifyListeners();
       return;
     }
-    if (_ownsAudibleSession(client)) {
+    if (_ownsAudibleSession(client) ||
+        (client.isConnected && !notifyWhenMissing)) {
       client.probeConnection();
     } else {
       await client.refreshState();
@@ -324,6 +396,7 @@ class AriamiConnectController extends ChangeNotifier {
     final localWasPlaying = playback != null &&
         !playback.isConnectRemoteActive &&
         playback.localIsPlaying;
+    playback?.onLocalTakeoverIntent = null;
     playback?.removeListener(_onPlaybackChanged);
     playback?.positionNotifier.removeListener(_onPlaybackPositionTick);
     playback?.setConnectRemoteMirror(null);

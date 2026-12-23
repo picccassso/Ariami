@@ -34,6 +34,12 @@ class AriamiConnectController extends ChangeNotifier {
   bool _disposed = false;
   int _attachGeneration = 0;
 
+  bool? _lastUiConnected;
+  String? _lastUiActiveDeviceId;
+  String? _lastUiErrorMessage;
+  String? _lastUiRemoteCastName;
+  List<AriamiConnectDevice>? _lastUiDevices;
+
   List<AriamiConnectDevice> get devices =>
       _client?.devices ?? const <AriamiConnectDevice>[];
   String? get activeDeviceId => _client?.activeDeviceId;
@@ -60,6 +66,7 @@ class AriamiConnectController extends ChangeNotifier {
     _pendingLocalTakeover = _lastPlaying && audio.localCurrentTrack != null;
     // Listen before resolving the persisted device id: the user can press
     // play while that asynchronous startup work is still in flight.
+    audio.onLocalTakeoverIntent = _requestLocalTakeover;
     audio.addTickingListener(_onAudioChanged);
     final deviceId = await connection.connectDeviceId;
     if (_disposed || generation != _attachGeneration) return;
@@ -73,8 +80,9 @@ class AriamiConnectController extends ChangeNotifier {
       clientType: clientType,
       snapshotProvider: () => audio.connectSnapshot,
       applySnapshot: audio.applyConnectSnapshot,
+      onTransferCommitted: audio.confirmConnectTransferCommit,
       handleCommand: _handleCommand,
-      pauseForTransfer: audio.pauseLocal,
+      pauseForTransfer: () => audio.pauseLocal(forTransfer: true),
       supportedCommands: AudioController.connectSupportedCommands,
       supportedFeatures: supportedFeatures,
       onChanged: _notifyChanged,
@@ -115,25 +123,42 @@ class AriamiConnectController extends ChangeNotifier {
     _notifyChanged();
   }
 
+  void _requestLocalTakeover() {
+    final client = _client;
+    if (client == null) {
+      _pendingLocalTakeover = true;
+    } else if (!client.isThisDeviceActive) {
+      client.requestLocalTakeover();
+    }
+  }
+
   void _onAudioChanged() {
     final audio = _audio;
     final client = _client;
-    if (audio == null || (client?.isApplyingRemoteState ?? false)) return;
-    // While mirroring another device there is no local playback worth
-    // publishing; the mirror's own notifications must not look like takeovers.
-    if (audio.isRemoteActive) return;
+    if (audio == null) return;
+    if ((client?.isApplyingRemoteState ?? false) ||
+        audio.isRemoteActive ||
+        audio.isHandoffPausing) {
+      _lastTrackId = audio.localCurrentTrack?.id;
+      _lastPlaying = audio.localIsPlaying;
+      return;
+    }
     final trackId = audio.localCurrentTrack?.id;
     final playing = audio.localIsPlaying;
-    // Starting music locally is a takeover; a mere track change while paused
-    // (e.g. queueing into an empty queue) is not.
-    final activate = audio.isLocalPlaybackAllowed &&
-        ((playing && trackId != null && trackId != _lastTrackId) ||
-            (playing &&
-                !_lastPlaying &&
-                !(client?.isThisDeviceActive ?? false)));
+    final isActive = client?.isThisDeviceActive ?? false;
+    // Starting music locally while not active is a takeover; advancing tracks
+    // while already active must stay on the steady-state split publish path.
+    final activate = !isActive &&
+        audio.isLocalPlaybackAllowed &&
+        playing &&
+        trackId != null &&
+        (trackId != _lastTrackId || !_lastPlaying);
     _lastTrackId = trackId;
     _lastPlaying = playing;
-    if (!playing || trackId == null || !audio.isLocalPlaybackAllowed) {
+    final castingHere = audio.isCastActive && trackId != null;
+    if ((!playing && !castingHere) ||
+        trackId == null ||
+        !audio.isLocalPlaybackAllowed) {
       _pendingLocalTakeover = false;
       client?.cancelLocalTakeover();
     }
@@ -147,7 +172,9 @@ class AriamiConnectController extends ChangeNotifier {
       }
       return;
     }
-    client?.publishState();
+    if (isActive) {
+      client?.publishState();
+    }
   }
 
   Future<void> _handleCommand(
@@ -168,7 +195,24 @@ class AriamiConnectController extends ChangeNotifier {
 
   void _notifyChanged() {
     _syncRemoteMirror();
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    final connected = isConnected;
+    final activeId = activeDeviceId;
+    final error = errorMessage;
+    final remoteCast = _client?.remoteSnapshot?.castDeviceName;
+    final currentDevices = devices;
+    final uiChanged = _lastUiConnected != connected ||
+        _lastUiActiveDeviceId != activeId ||
+        _lastUiErrorMessage != error ||
+        _lastUiRemoteCastName != remoteCast ||
+        !identical(_lastUiDevices, currentDevices);
+    if (!uiChanged) return;
+    _lastUiConnected = connected;
+    _lastUiActiveDeviceId = activeId;
+    _lastUiErrorMessage = error;
+    _lastUiRemoteCastName = remoteCast;
+    _lastUiDevices = currentDevices;
+    notifyListeners();
   }
 
   /// Feeds the audio controller a mirror of the active device's playback
@@ -209,6 +253,9 @@ class AriamiConnectController extends ChangeNotifier {
 
   Future<void> detach({bool invalidateAttach = true}) async {
     if (invalidateAttach) _attachGeneration++;
+    if (_audio?.onLocalTakeoverIntent == _requestLocalTakeover) {
+      _audio?.onLocalTakeoverIntent = null;
+    }
     _audio?.removeTickingListener(_onAudioChanged);
     _audio?.setRemoteMirror(null);
     _audio = null;

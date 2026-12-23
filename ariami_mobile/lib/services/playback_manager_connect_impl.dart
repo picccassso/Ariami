@@ -17,17 +17,21 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
   }) {
     if (remote == null) {
       _connectSuppressedAt = null;
+      _connectSuppressedDeviceId = null;
       _connectSuppressionTimer?.cancel();
       _connectSuppressionTimer = null;
     } else if (_connectSuppressedAt case final suppressedAt?) {
+      final sameDevice = _connectSuppressedDeviceId == null ||
+          _connectSuppressedDeviceId == remote.deviceId;
       final elapsed = DateTime.now().difference(suppressedAt);
-      if (elapsed < PlaybackManager._connectSuppression) {
+      if (sameDevice && elapsed < PlaybackManager._connectSuppression) {
         _connectSuppressionTimer?.cancel();
         _connectSuppressionTimer = Timer(
           PlaybackManager._connectSuppression - elapsed,
           () {
             _connectSuppressionTimer = null;
             _connectSuppressedAt = null;
+            _connectSuppressedDeviceId = null;
             setConnectRemoteMirror(
               remote,
               sendCommand: sendCommand,
@@ -38,6 +42,13 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
         return;
       }
       _connectSuppressedAt = null;
+      _connectSuppressedDeviceId = null;
+      _connectSuppressionTimer?.cancel();
+      _connectSuppressionTimer = null;
+    }
+
+    if (remote != null) {
+      _invalidatePendingRestoreImpl('connect-mirror');
     }
 
     final previousOutputId = volumeOutputId;
@@ -59,8 +70,8 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     if (remote == null) {
       _clearConnectMirrorFields();
     } else {
-      final queueChanged =
-          !identical(previous?.snapshot.queue, remote.snapshot.queue);
+      final queueChanged = previous == null ||
+          !_sameConnectQueue(previous.snapshot, remote.snapshot);
       final incoming = queueChanged
           ? remote.snapshot.queue
               .map(_songFromConnectJson)
@@ -90,6 +101,21 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     if (presentationChanged || capabilityChanged) _notifyStateChanged();
   }
 
+  bool _sameConnectQueue(
+    AriamiPlaybackSnapshot a,
+    AriamiPlaybackSnapshot b,
+  ) {
+    if (identical(a.queue, b.queue) &&
+        identical(a.backingOrder, b.backingOrder) &&
+        a.sourceId == b.sourceId) {
+      return true;
+    }
+    if (a.queue.length != b.queue.length || a.sourceId != b.sourceId) {
+      return false;
+    }
+    return a.queueFingerprint == b.queueFingerprint;
+  }
+
   bool _connectPresentationChanged(
     AriamiRemotePlayback? prev,
     AriamiRemotePlayback? next,
@@ -100,8 +126,7 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     return prev.deviceId != next.deviceId ||
         prev.deviceName != next.deviceName ||
         prev.deviceType != next.deviceType ||
-        !identical(a.queue, b.queue) ||
-        !identical(a.backingOrder, b.backingOrder) ||
+        !_sameConnectQueue(a, b) ||
         a.currentIndex != b.currentIndex ||
         a.durationMs != b.durationMs ||
         a.isPlaying != b.isPlaying ||
@@ -180,6 +205,7 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     _connectSuppressionTimer?.cancel();
     _connectSuppressionTimer = null;
     _connectSuppressedAt = DateTime.now();
+    _connectSuppressedDeviceId = _connectRemote?.deviceId;
     if (_connectRemote == null) return;
     _cancelConnectVolume();
     _clearConnectMirrorFields();
@@ -204,25 +230,39 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
   void _sendConnect(String command, [Map<String, dynamic>? arguments]) =>
       _sendConnectCommand?.call(command, arguments);
 
+  List<int> _backingOrderAfterRemove(List<int> order, int removed) => [
+        for (final pos in order)
+          if (pos != removed) pos > removed ? pos - 1 : pos,
+      ];
+
+  List<int> _backingOrderAfterInsert(List<int> order, int inserted) => [
+        for (final pos in order) pos >= inserted ? pos + 1 : pos,
+        inserted,
+      ];
+
   void _mirrorUpdatedConnectSnapshot(
     AriamiRemotePlayback remote, {
     required List<Map<String, dynamic>> queue,
     required int currentIndex,
+    List<int>? backingOrder,
     int? positionMs,
+    int? durationMs,
   }) {
     final s = remote.snapshot;
     setConnectRemoteMirror(
       remote.copyWithSnapshot(
         AriamiPlaybackSnapshot(
           queue: queue,
+          backingOrder: backingOrder ?? s.backingOrder,
           currentIndex: currentIndex,
           positionMs: positionMs ?? remote.positionMs,
-          durationMs: s.durationMs,
+          durationMs: durationMs ?? s.durationMs,
           isPlaying: s.isPlaying,
           shuffle: s.shuffle,
           repeatMode: s.repeatMode,
           volume: s.volume,
           sourceId: s.sourceId,
+          castDeviceName: s.castDeviceName,
         ),
       ),
     );
@@ -262,11 +302,15 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     AriamiRemotePlayback remote,
     AriamiPlaybackSnapshot snapshot,
   ) {
+    final wireSnapshot = snapshot.copyWith(clearCastDeviceName: true);
     _sendConnect(AriamiConnectCommand.playContext, {
-      'snapshot': snapshot.toJson(includeBackingOrder: true),
+      'snapshot': wireSnapshot.toJson(includeBackingOrder: true),
     });
     _connectPlayNextTail = null;
-    setConnectRemoteMirror(remote.copyWithSnapshot(snapshot));
+    final mirrorSnapshot = remote.snapshot.castDeviceName != null
+        ? snapshot.copyWith(castDeviceName: remote.snapshot.castDeviceName)
+        : snapshot;
+    setConnectRemoteMirror(remote.copyWithSnapshot(mirrorSnapshot));
   }
 
   Future<void> Function() _captureConnectQueueForUndo() {
@@ -296,11 +340,14 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
 
   void _playNowOnConnectKeepingQueue(AriamiRemotePlayback remote, Song song) {
     final prev = remote.snapshot;
-    final index = prev.currentIndex;
+    final index = prev.queue.isEmpty
+        ? 0
+        : prev.currentIndex.clamp(0, prev.queue.length - 1);
     final order = [
       for (final pos in prev.backingOrder) pos >= index ? pos + 1 : pos,
     ];
-    order.insert(order.indexOf(index + 1), index);
+    final insertPos = order.indexOf(index + 1);
+    order.insert(insertPos >= 0 ? insertPos : order.length, index);
     _sendConnectSnapshot(
       remote,
       AriamiPlaybackSnapshot(
@@ -318,6 +365,7 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
         repeatMode: prev.repeatMode,
         volume: prev.volume,
         sourceId: prev.sourceId,
+        castDeviceName: prev.castDeviceName,
       ),
     );
   }
@@ -343,11 +391,22 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     var currentIndex = s.currentIndex;
     if (index < currentIndex) currentIndex--;
     if (currentIndex >= queue.length) currentIndex = queue.length - 1;
+    int? nextDurationMs;
+    if (wasCurrent) {
+      if (currentIndex >= 0 && currentIndex < queue.length) {
+        final nextSong = _songFromConnectJson(queue[currentIndex]);
+        nextDurationMs = nextSong?.duration.inMilliseconds ?? 0;
+      } else {
+        nextDurationMs = 0;
+      }
+    }
     _mirrorUpdatedConnectSnapshot(
       remote,
       queue: queue,
+      backingOrder: _backingOrderAfterRemove(s.backingOrder, index),
       currentIndex: currentIndex,
       positionMs: wasCurrent ? 0 : remote.positionMs,
+      durationMs: nextDurationMs,
     );
     return QueueItemRemoval(
       song: song,
@@ -378,26 +437,32 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     _mirrorUpdatedConnectSnapshot(
       remote,
       queue: queue,
+      backingOrder: _backingOrderAfterInsert(s.backingOrder, clamped),
       currentIndex: currentIndex,
       positionMs: removal.wasCurrent ? 0 : remote.positionMs,
+      durationMs: removal.wasCurrent ? removal.song.duration.inMilliseconds : null,
     );
   }
 
   int _appendConnectQueue(AriamiRemotePlayback remote, List<Song> songs) {
     if (songs.isEmpty) return -1;
     final queue = List<Map<String, dynamic>>.from(remote.snapshot.queue);
+    var order = List<int>.from(remote.snapshot.backingOrder);
     final firstIndex = queue.length;
     for (final song in songs) {
       final track = song.toJson();
+      final insertIdx = queue.length;
       _sendConnect(AriamiConnectCommand.insertQueueTrack, {
-        'index': queue.length,
+        'index': insertIdx,
         'track': track,
       });
       queue.add(track);
+      order = _backingOrderAfterInsert(order, insertIdx);
     }
     _mirrorUpdatedConnectSnapshot(
       remote,
       queue: queue,
+      backingOrder: order,
       currentIndex: remote.snapshot.currentIndex,
     );
     return firstIndex;
@@ -423,9 +488,54 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     _mirrorUpdatedConnectSnapshot(
       remote,
       queue: queue,
+      backingOrder: _backingOrderAfterInsert(remote.snapshot.backingOrder, index),
       currentIndex: remote.snapshot.currentIndex,
     );
     return index;
+  }
+
+  void _reorderConnectQueueFromDisplayOrder(
+    AriamiRemotePlayback remote,
+    int oldDisplay,
+    int newDisplay,
+  ) {
+    final s = remote.snapshot;
+    if (s.queue.isEmpty) return;
+    final c = s.currentIndex.clamp(0, s.queue.length - 1);
+    final displayedLen = s.queue.length - c;
+    if (oldDisplay <= 0 ||
+        oldDisplay >= displayedLen ||
+        newDisplay <= 0 ||
+        newDisplay >= displayedLen ||
+        oldDisplay == newDisplay) {
+      return;
+    }
+    final absOld = c + oldDisplay;
+    final absNew = c + newDisplay;
+    final track = s.queue[absOld];
+    final trackId = track['id'] as String?;
+    if (trackId == null || trackId.isEmpty) return;
+
+    _sendConnect(AriamiConnectCommand.removeQueueIndex, {
+      'index': absOld,
+      'id': trackId,
+    });
+    _sendConnect(AriamiConnectCommand.insertQueueTrack, {
+      'index': absNew,
+      'track': track,
+    });
+
+    final queue = List<Map<String, dynamic>>.from(s.queue);
+    final moved = queue.removeAt(absOld);
+    queue.insert(absNew, moved);
+    final afterRemove = _backingOrderAfterRemove(s.backingOrder, absOld);
+    final afterInsert = _backingOrderAfterInsert(afterRemove, absNew);
+    _mirrorUpdatedConnectSnapshot(
+      remote,
+      queue: queue,
+      backingOrder: afterInsert,
+      currentIndex: s.currentIndex,
+    );
   }
 
   void _clearConnectQueue(AriamiRemotePlayback remote) {
@@ -438,6 +548,7 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     _mirrorUpdatedConnectSnapshot(
       remote,
       queue: [queue[currentIndex]],
+      backingOrder: const [0],
       currentIndex: 0,
     );
   }
@@ -477,7 +588,12 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
       case AriamiConnectCommand.play:
         if (!_localIsPlaying) await _togglePlayPauseImpl();
       case AriamiConnectCommand.pause:
-        if (_localIsPlaying) {
+        if (_castService.isConnected) {
+          _invalidateLocalPlayback(suspend: true);
+          await _statsService.onSongStopped();
+          await _castService.pause();
+          _notifyStateChanged();
+        } else if (_localIsPlaying) {
           await _togglePlayPauseImpl();
         } else {
           _invalidateLocalPlayback(suspend: true);
@@ -486,15 +602,23 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
       case AriamiConnectCommand.toggle:
         await _togglePlayPauseImpl();
       case AriamiConnectCommand.next:
-        await _skipNextImpl(completedNaturally: false);
+        await _skipNextImpl(completedNaturally: false, immediate: true);
       case AriamiConnectCommand.previous:
-        await _skipPreviousImpl();
+        await _skipPreviousImpl(immediate: true);
       case AriamiConnectCommand.seek:
         await _seekImpl(
           Duration(
             milliseconds: (arguments['positionMs'] as num?)?.toInt() ?? 0,
           ),
         );
+      case AriamiConnectCommand.setVolume:
+        if (_castService.isConnected) {
+          final v = (arguments['volume'] as num?)?.toDouble();
+          if (v != null && v.isFinite) {
+            _castService.setDeviceVolume(v);
+            _notifyStateChanged();
+          }
+        }
       case AriamiConnectCommand.toggleShuffle:
         _toggleShuffleImpl();
       case AriamiConnectCommand.cycleRepeat:
@@ -522,28 +646,57 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
         if (arguments['snapshot'] case final Map raw) {
           final snap =
               AriamiPlaybackSnapshot.fromJson(Map<String, dynamic>.from(raw));
-          await applyConnectSnapshot(
+          await _applyConnectSnapshotImpl(
             snap.copyWith(
               repeatMode: repeatModeAfterExplicitTrackChange(snap.repeatMode),
             ),
+            preserveCurrentCast: true,
           );
         }
     }
   }
 
   Future<void> _pauseLocalImpl() async {
-    _invalidateLocalPlayback(suspend: true);
-    if (_castService.isConnected || _castService.hasActiveSession) {
-      try {
-        await _castService.disconnect(stopCasting: false);
-      } catch (e) {
-        debugPrint('[PlaybackManager] Error disconnecting cast on handoff: $e');
-      }
-    }
+    _isHandoffPausing = true;
+    _connectSuppressedAt = null;
+    _connectSuppressedDeviceId = null;
+    _connectSuppressionTimer?.cancel();
+    _connectSuppressionTimer = null;
     try {
-      await _audioPlayer.pauseLocal();
-    } catch (e) {
-      debugPrint('[PlaybackManager] Error pausing local audio on handoff: $e');
+      _invalidateLocalPlayback(suspend: true);
+      if (_castService.isConnected || _castService.hasActiveSession) {
+        try {
+          await _castService.disconnect(stopCasting: false);
+        } catch (e) {
+          debugPrint('[PlaybackManager] Error disconnecting cast on handoff: $e');
+        }
+      }
+      try {
+        await _audioPlayer.pauseLocal();
+      } catch (e) {
+        debugPrint('[PlaybackManager] Error pausing local audio on handoff: $e');
+      }
+    } finally {
+      _isHandoffPausing = false;
+    }
+  }
+
+  Future<void> _onConnectTransferCommittedImpl(
+    AriamiPlaybackSnapshot snapshot,
+  ) async {
+    if (snapshot.castDeviceName != null && _castService.isConnected) {
+      _invalidateLocalPlayback(suspend: false);
+      _restoredPosition = null;
+      _pendingUiPosition = null;
+      final song = _queue.currentSong;
+      if (song != null) {
+        _enterCastNotificationMode(
+          song,
+          snapshot.isPlaying,
+          position: Duration(milliseconds: snapshot.positionMs),
+        );
+      }
+      _notifyStateChanged();
     }
   }
 
@@ -568,17 +721,16 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     _repeatMode = PlaybackManager._repeatModeFromConnect(snapshot.repeatMode);
   }
 
-  GoogleCastDevice? _findCastDeviceByName(String normalizedName) {
-    for (final d in _castService.devices) {
-      if (d.friendlyName.trim().toLowerCase() == normalizedName) return d;
-    }
-    return null;
-  }
-
   Future<void> _applyConnectSnapshotImpl(
-    AriamiPlaybackSnapshot snapshot,
-  ) async {
+    AriamiPlaybackSnapshot snapshot, {
+    bool preserveCurrentCast = false,
+  }) async {
     _invalidateLocalPlayback(suspend: !snapshot.isPlaying);
+    if (!preserveCurrentCast &&
+        snapshot.castDeviceName == null &&
+        _castService.attachedToExistingPlayback) {
+      await _castService.disconnect(stopCasting: false);
+    }
     if (snapshot.queue.isEmpty) {
       await _clearQueueImpl();
       _sourceId = null;
@@ -600,13 +752,9 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
     _restoredPosition = Duration(milliseconds: snapshot.positionMs);
     _pendingUiPosition = _restoredPosition;
 
-    if (snapshot.castDeviceName == null &&
-        _castService.attachedToExistingPlayback) {
-      await _castService.disconnect(stopCasting: false);
-    }
-
     var preservedExistingCast = false;
-    if (snapshot.castDeviceName case final castName?) {
+    if (!preserveCurrentCast && snapshot.castDeviceName != null) {
+      final castName = snapshot.castDeviceName!;
       final targetName = castName.trim().toLowerCase();
       if (_castService.isConnected) {
         final sameReceiver =
@@ -619,32 +767,34 @@ extension _PlaybackManagerConnectImpl on PlaybackManager {
         }
         preservedExistingCast = true;
       } else {
-        var device = _findCastDeviceByName(targetName);
-        if (device == null) {
-          final wasDiscovering = _castService.isDiscoveryActive;
-          if (!wasDiscovering) await _castService.startDiscovery();
-          final deadline = DateTime.now().add(const Duration(seconds: 5));
-          while (DateTime.now().isBefore(deadline) && device == null) {
-            await Future.delayed(const Duration(milliseconds: 100));
-            device = _findCastDeviceByName(targetName);
-          }
-          if (!wasDiscovering) unawaited(_castService.stopDiscovery());
-        }
+        final device = await _castService.findOrWaitForDevice(targetName);
         if (device == null) {
           throw StateError('Could not find $castName for Cast handoff.');
         }
-        await _castService.attachToExistingPlayback(device);
+        await _castService.attachToExistingPlayback(
+          device,
+          songId: _queue.currentSong?.id,
+          initialPosition: _restoredPosition,
+        );
         preservedExistingCast = true;
       }
     }
 
-    if (_castService.isConnected && !preservedExistingCast) {
+    if (preservedExistingCast) {
+      await _audioPlayer.clearLocalSource();
+    }
+    if (_castService.isConnected &&
+        !preservedExistingCast &&
+        !preserveCurrentCast) {
       _castService.setDeviceVolume(snapshot.volume);
     }
     if (!preservedExistingCast) {
-      await _playCurrentSongImpl(autoPlay: snapshot.isPlaying);
+      await _playCurrentSongImpl(
+        autoPlay: snapshot.isPlaying,
+        deferGaplessPrep: !snapshot.isPlaying,
+      );
     }
-    await _saveStateImpl();
+    _scheduleSaveState();
     _notifyStateChanged();
   }
 

@@ -238,7 +238,10 @@ extension _AudioControllerSources on AudioController {
   }
 
   void _onGaplessPreferenceChanged() {
-    if (_localCurrentTrack == null || (!_offlinePlayback && _client == null)) {
+    if (_remote != null ||
+        isCastActive ||
+        _localCurrentTrack == null ||
+        (!_offlinePlayback && _client == null)) {
       return;
     }
     final autoplay = _player.playing;

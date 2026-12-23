@@ -48,6 +48,7 @@ class AriamiAudioHandler extends BaseAudioHandler
 
   int _sourceGeneration = 0;
   Song? _currentSong;
+  String? _loadedLocalSongId;
   List<GaplessPlaybackItem> _playlistItems = const [];
   int? _activePlaylistIndex;
   bool _isCastMode = false;
@@ -101,6 +102,7 @@ class AriamiAudioHandler extends BaseAudioHandler
       }
       final previous = _playlistItems[previousIndex];
       final current = _playlistItems[currentIndex];
+      _loadedLocalSongId = current.song.id;
       _activatePlaylistItem(current);
       _gaplessTransitionController.add(
         GaplessPlaybackTransition(previous.song, current.song),
@@ -154,6 +156,14 @@ class AriamiAudioHandler extends BaseAudioHandler
     }
   }
 
+  Future<void> clearLocalSource() async {
+    _sourceGeneration++;
+    _loadedLocalSongId = null;
+    _playlistItems = const [];
+    _activePlaylistIndex = null;
+    await _player.stop();
+  }
+
   Future<void> pauseLocal() async {
     _sourceGeneration++;
     await _player.pause();
@@ -167,6 +177,7 @@ class AriamiAudioHandler extends BaseAudioHandler
     String streamUrl, {
     Uri? artworkUri,
     GaplessPlaybackItem? upcoming,
+    Duration initialPosition = Duration.zero,
   }) async {
     _sourceGeneration++;
     final current = GaplessPlaybackItem(
@@ -176,6 +187,7 @@ class AriamiAudioHandler extends BaseAudioHandler
     );
     _playlistItems = [current, if (upcoming != null) upcoming];
     _activePlaylistIndex = 0;
+    _loadedLocalSongId = song.id;
     _activatePlaylistItem(current);
 
     await _player.setAudioSources(
@@ -184,7 +196,9 @@ class AriamiAudioHandler extends BaseAudioHandler
           AudioSource.uri(Uri.parse(item.streamUrl), tag: item.song.id),
       ],
       initialIndex: 0,
-      initialPosition: Duration.zero,
+      initialPosition: initialPosition > Duration.zero
+          ? initialPosition
+          : Duration.zero,
     );
   }
 
@@ -193,9 +207,16 @@ class AriamiAudioHandler extends BaseAudioHandler
     String streamUrl, {
     Uri? artworkUri,
     GaplessPlaybackItem? upcoming,
+    Duration initialPosition = Duration.zero,
   }) async {
     final generation = _sourceGeneration + 1;
-    await loadSong(song, streamUrl, artworkUri: artworkUri, upcoming: upcoming);
+    await loadSong(
+      song,
+      streamUrl,
+      artworkUri: artworkUri,
+      upcoming: upcoming,
+      initialPosition: initialPosition,
+    );
     if (generation != _sourceGeneration) return;
     unawaited(_player.play());
   }
@@ -315,7 +336,7 @@ class AriamiAudioHandler extends BaseAudioHandler
 
   void enterCastMode(
     Song song,
-    String streamUrl,
+    String? streamUrl,
     Uri? artworkUri,
     Duration position,
     bool isPlaying,
@@ -448,6 +469,7 @@ class AriamiAudioHandler extends BaseAudioHandler
 
     mediaItem.add(null);
     _currentSong = null;
+    _loadedLocalSongId = null;
     _playlistItems = const [];
     _activePlaylistIndex = null;
     queue.add(const []);
@@ -518,6 +540,7 @@ class AriamiAudioHandler extends BaseAudioHandler
 
   Duration get bufferedPosition => _player.bufferedPosition;
   Song? get currentSong => _currentSong;
+  String? get loadedLocalSongId => _loadedLocalSongId;
   Stream<PlayerState> get playerStateStream => _player.playerStateStream;
   Stream<Duration> get positionStream => _player.positionStream;
   Stream<Duration?> get durationStream => _player.durationStream;

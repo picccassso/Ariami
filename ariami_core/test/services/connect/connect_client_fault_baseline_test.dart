@@ -141,6 +141,7 @@ void main() {
       final socket = _FakeWebSocketChannel();
       final factory = _SocketFactory(clock, <_FakeWebSocketChannel>[socket]);
       final commands = <String>[];
+      AriamiPlaybackSnapshot? committedSnapshot;
       final castSnapshot = AriamiPlaybackSnapshot(
         queue: const <Map<String, dynamic>>[
           <String, dynamic>{'id': 'song-1'},
@@ -163,13 +164,17 @@ void main() {
         snapshotProvider: () => AriamiPlaybackSnapshot.fromJson(const {}),
         applySnapshot: (_) async {},
         handleCommand: (command, _) async => commands.add(command),
+        onTransferCommitted: (snapshot) async => committedSnapshot = snapshot,
       );
       addTearDown(client.dispose);
       await client.connect(baseUrl: 'http://ariami.test');
 
       expect(
         socket.sentMessages.first.data?['features'],
-        <String>[AriamiConnectFeature.preserveCastHandoff],
+        <String>[
+          AriamiConnectFeature.fastQueueSync,
+          AriamiConnectFeature.preserveCastHandoff,
+        ],
       );
       socket.serverMessage(
         AriamiConnectMessageType.welcome,
@@ -218,6 +223,198 @@ void main() {
 
       expect(commands, isEmpty,
           reason: 'the attached receiver is already playing continuously');
+      expect(committedSnapshot?.castDeviceName, 'Home Mini');
+      expect(committedSnapshot?.currentTrackId, 'song-1');
+    });
+
+    test('fast_queue_sync sends inline state and settles on ackOnly without '
+        'redundant state frame', () async {
+      final clock = _FakeTimerClock();
+      final socket = _FakeWebSocketChannel();
+      final factory = _SocketFactory(clock, <_FakeWebSocketChannel>[socket]);
+      var playing = true;
+      final tracks = const <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'song-1', 'title': 'Song 1'},
+      ];
+      final client = _client(
+        factory,
+        clock,
+        snapshotProvider: () => AriamiPlaybackSnapshot(
+          queue: tracks,
+          currentIndex: 0,
+          positionMs: 3000,
+          durationMs: 60000,
+          isPlaying: playing,
+          shuffle: false,
+          repeatMode: 'off',
+          volume: 0.9,
+        ),
+      );
+      addTearDown(client.dispose);
+      await client.connect(baseUrl: 'http://ariami.test');
+      socket.serverMessage(
+        AriamiConnectMessageType.welcome,
+        <String, dynamic>{
+          ..._authority(epoch: 1, owner: 'fault-client'),
+          'protocolVersion': 3,
+          'queueCounter': 0,
+          'stateRevision': 0,
+          'features': <String>[AriamiConnectFeature.fastQueueSync],
+        },
+      );
+      await _pumpTwice();
+
+      client.publishState();
+      final queueMsg = socket.sentMessages.lastWhere(
+          (message) => message.type == AriamiConnectMessageType.queue);
+      expect((queueMsg.data?['state'] as Map)['positionMs'], 3000);
+      expect(
+        socket.sentMessages
+            .where((message) => message.type == AriamiConnectMessageType.state),
+        isEmpty,
+      );
+
+      final fp = canonicalConnectQueueFingerprint(
+        queue: tracks,
+        backingOrder: const <int>[0],
+        sourceId: null,
+      );
+      socket.serverMessage(
+        AriamiConnectMessageType.queue,
+        <String, dynamic>{
+          'ackOnly': true,
+          'ownerEpoch': 1,
+          'activeDeviceId': 'fault-client',
+          'queueCounter': 1,
+          'queueFingerprint': fp,
+          'stateRevision': 1,
+        },
+      );
+      await _pumpTwice();
+      // Unchanged discrete state needs no extra connect_state frame.
+      expect(
+        socket.sentMessages
+            .where((message) => message.type == AriamiConnectMessageType.state),
+        isEmpty,
+      );
+
+      // Discrete change after ack publishes split state immediately.
+      playing = false;
+      client.publishState();
+      expect(
+        socket.sentMessages
+            .where((message) => message.type == AriamiConnectMessageType.state),
+        hasLength(1),
+      );
+    });
+
+    test('fast_queue_sync ackOnly reconciles takeover, marks session ready, '
+        'and keeps Cast volume jitter throttled', () async {
+      final clock = _FakeTimerClock();
+      final socket = _FakeWebSocketChannel();
+      final factory = _SocketFactory(clock, <_FakeWebSocketChannel>[socket]);
+      var volume = 0.5;
+      var positionMs = 1000;
+      final tracks = const <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'song-1', 'title': 'Song 1'},
+      ];
+      final client = _client(
+        factory,
+        clock,
+        supportedFeatures: const <String>{
+          AriamiConnectFeature.preserveCastHandoff,
+        },
+        snapshotProvider: () => AriamiPlaybackSnapshot(
+          queue: tracks,
+          currentIndex: 0,
+          positionMs: positionMs,
+          durationMs: 60000,
+          isPlaying: true,
+          shuffle: false,
+          repeatMode: 'off',
+          volume: volume,
+          castDeviceName: 'Home Mini',
+        ),
+      );
+      addTearDown(client.dispose);
+      client.requestLocalTakeover();
+      await client.connect(baseUrl: 'http://ariami.test');
+      socket.serverMessage(
+        AriamiConnectMessageType.welcome,
+        <String, dynamic>{
+          ..._authority(epoch: 2, owner: 'fault-client'),
+          'protocolVersion': 3,
+          'queueCounter': 1,
+          'stateRevision': 1,
+          'features': <String>[
+            AriamiConnectFeature.fastQueueSync,
+            AriamiConnectFeature.preserveCastHandoff,
+          ],
+        },
+      );
+      await _pumpTwice();
+      expect(client.hasPendingLocalTakeover, isTrue);
+
+      final fp = canonicalConnectQueueFingerprint(
+        queue: tracks,
+        backingOrder: const <int>[0],
+        sourceId: null,
+      );
+      socket.serverMessage(
+        AriamiConnectMessageType.queue,
+        <String, dynamic>{
+          'ackOnly': true,
+          'ownerEpoch': 2,
+          'activeDeviceId': 'fault-client',
+          'queueCounter': 2,
+          'queueFingerprint': fp,
+          'stateRevision': 2,
+        },
+      );
+      await _pumpTwice();
+      expect(client.hasPendingLocalTakeover, isFalse);
+      expect(client.isSessionReady, isTrue);
+
+      // A subsequent state echo at queueCounter 2 reconstructs tracks from
+      // the queue retained across ackOnly.
+      socket.serverMessage(
+        AriamiConnectMessageType.state,
+        <String, dynamic>{
+          'ownerEpoch': 2,
+          'activeDeviceId': 'fault-client',
+          'queueCounter': 2,
+          'currentIndex': 0,
+          'positionMs': 2000,
+          'durationMs': 60000,
+          'isPlaying': true,
+          'shuffle': false,
+          'repeatMode': 'off',
+          'volume': 0.5,
+          'castDeviceName': 'Home Mini',
+          'stateRevision': 3,
+        },
+      );
+      await _pumpTwice();
+      expect(client.remoteSnapshot?.queue, hasLength(1));
+      expect(client.remoteSnapshot?.currentTrackId, 'song-1');
+
+      // Cast float32 volume jitter <= 0.005 must stay throttled.
+      volume = 0.50000006;
+      positionMs = 1200;
+      client.publishState();
+      expect(
+        socket.sentMessages
+            .where((message) => message.type == AriamiConnectMessageType.state),
+        isEmpty,
+      );
+      // Real volume change (> 0.005) publishes immediately.
+      volume = 0.6;
+      client.publishState();
+      expect(
+        socket.sentMessages
+            .where((message) => message.type == AriamiConnectMessageType.state),
+        hasLength(1),
+      );
     });
   });
 
@@ -1551,6 +1748,7 @@ AriamiConnectClient _client(
   void Function()? onChanged,
   void Function()? onAuthenticationRequired,
   Future<void> Function()? pauseForTransfer,
+  Future<void> Function(AriamiPlaybackSnapshot snapshot)? onTransferCommitted,
   ConnectCommandHandler? handleCommand,
   Future<void> Function(AriamiPlaybackSnapshot snapshot)? applySnapshot,
   AriamiPlaybackSnapshot Function()? snapshotProvider,
@@ -1566,6 +1764,7 @@ AriamiConnectClient _client(
       applySnapshot: applySnapshot ?? (_) async {},
       handleCommand: handleCommand ?? (_, __) async {},
       pauseForTransfer: pauseForTransfer ?? () async {},
+      onTransferCommitted: onTransferCommitted,
       supportedCommands: supportedCommands,
       supportedFeatures: supportedFeatures,
       commandAckTimeout: commandAckTimeout,

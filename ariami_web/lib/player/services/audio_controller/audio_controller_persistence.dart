@@ -7,7 +7,7 @@ T _enumByIndex<T>(List<T> values, int? index, T fallback) {
 
 extension _AudioControllerPersistence on AudioController {
   void _scheduleSave() {
-    if (_restoring) return;
+    if (_restoring || _remote != null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final elapsed = now - _lastSaveMs;
     if (elapsed >= AudioController._saveIntervalMs) {
@@ -34,8 +34,10 @@ extension _AudioControllerPersistence on AudioController {
     // hits corrupt state.
     if (_queue.isEmpty || _orderPos < 0) return;
     _prefs ??= await SharedPreferences.getInstance();
+    final queueJson =
+        _cachedPersistQueueJson ??= _queue.map((t) => t.toJson()).toList();
     final data = <String, dynamic>{
-      'queue': _queue.map((t) => t.toJson()).toList(),
+      'queue': queueJson,
       'playOrder': _playOrder,
       'orderPos': _orderPos,
       'shuffle': _shuffle,
@@ -47,7 +49,7 @@ extension _AudioControllerPersistence on AudioController {
       // preference key below survives disconnects and mode changes.
       'quality': quality.index,
       'volume': _volume,
-      'positionMs': position.inMilliseconds,
+      'positionMs': _position.inMilliseconds,
     };
     final encoded = jsonEncode(data);
     if (_prefs!.getString(AudioController._stateKey) == encoded) return;

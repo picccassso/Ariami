@@ -2336,6 +2336,687 @@ void main() {
     expect(devices.data?['activeDeviceId'], 'tv');
     expect(devices.data?['ownerEpoch'], 1);
   });
+
+  test('fast_queue_sync applies queue+state in 1 RTT with ackOnly to sender',
+      () {
+    final hub = AriamiConnectHub();
+    addTearDown(hub.dispose);
+    final owner = _FakeChannel();
+    final peer = _FakeChannel();
+    for (final entry in <(_FakeChannel, String)>[
+      (owner, 'owner'),
+      (peer, 'peer'),
+    ]) {
+      hub.handle(
+        entry.$1,
+        WsMessage(
+          type: AriamiConnectMessageType.hello,
+          data: const <String, dynamic>{
+            'protocolVersions': <int>[3, 2],
+            'features': <String>[AriamiConnectFeature.fastQueueSync],
+          },
+        ),
+      );
+      _registerDevice(hub, entry.$1, entry.$2);
+    }
+
+    hub.handle(
+      owner,
+      WsMessage(
+        type: AriamiConnectMessageType.queue,
+        data: const <String, dynamic>{
+          'activate': true,
+          'ownerEpoch': 0,
+          'tracks': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'song-1', 'title': 'Song 1'},
+          ],
+          'backingOrder': <int>[0],
+          'state': <String, dynamic>{
+            'currentIndex': 0,
+            'positionMs': 4200,
+            'durationMs': 60000,
+            'isPlaying': true,
+            'shuffle': false,
+            'repeatMode': 'off',
+            'volume': 0.8,
+          },
+        },
+      ),
+    );
+
+    final ownerAck = _lastMessage(owner, AriamiConnectMessageType.queue);
+    expect(ownerAck.data?['ackOnly'], isTrue);
+    expect(ownerAck.data?.containsKey('tracks'), isFalse);
+    expect(ownerAck.data?['queueCounter'], 1);
+    expect(ownerAck.data?['stateRevision'], 1);
+
+    final peerQueue = _lastMessage(peer, AriamiConnectMessageType.queue);
+    expect(peerQueue.data?['tracks'], hasLength(1));
+    final peerState = _lastMessage(peer, AriamiConnectMessageType.state);
+    expect(peerState.data?['positionMs'], 4200);
+    expect(peerState.data?['isPlaying'], isTrue);
+  });
+
+  test('malformed v3 connect_state returns INVALID_STATE without throwing', () {
+    final hub = AriamiConnectHub();
+    addTearDown(hub.dispose);
+    final owner = _FakeChannel();
+    hub.handle(owner, _helloFromWire('[3, 2]'));
+    _registerDevice(hub, owner, 'owner');
+    hub.handle(owner, _v3QueueMessage(activate: true, ownerEpoch: 0));
+
+    hub.handle(
+      owner,
+      WsMessage(
+        type: AriamiConnectMessageType.state,
+        data: const <String, dynamic>{
+          'ownerEpoch': 1,
+          'queueCounter': 1,
+          'isPlaying': 'not-a-bool',
+        },
+      ),
+    );
+    expect(
+      _lastMessage(owner, AriamiConnectMessageType.error).data?['code'],
+      'INVALID_STATE',
+    );
+  });
+
+  test('socket replacement cancels target transfer and rebinds command reply',
+      () {
+    final hub = AriamiConnectHub();
+    addTearDown(hub.dispose);
+    final owner = _FakeChannel();
+    final target1 = _FakeChannel();
+    final target2 = _FakeChannel();
+    _registerDevice(hub, owner, 'owner');
+    _registerDevice(hub, target1, 'target');
+    hub.handle(owner, _stateMessage(activate: true));
+
+    // Pending command from target1 + pending transfer to target1.
+    _sendPauseCommand(hub, target1, 'cmd-rebind');
+    hub.handle(
+      owner,
+      WsMessage(
+        type: AriamiConnectMessageType.transfer,
+        data: const <String, dynamic>{
+          'targetDeviceId': 'target',
+          'ownerEpoch': 1,
+        },
+      ),
+    );
+    expect(_transferPrepares(target1), hasLength(1));
+
+    // Replacing target's socket cancels the stranded prepare immediately and
+    // delivers the pending command result to the new socket.
+    _registerDevice(hub, target2, 'target');
+    expect(
+      _lastMessage(owner, AriamiConnectMessageType.error).data?['code'],
+      'DEVICE_OFFLINE',
+    );
+    hub.handle(
+      owner,
+      WsMessage(
+        type: AriamiConnectMessageType.commandResult,
+        data: const <String, dynamic>{
+          'commandId': 'cmd-rebind',
+          'ok': true,
+          'ownerEpoch': 1,
+        },
+      ),
+    );
+    expect(
+      _lastMessage(target2, AriamiConnectMessageType.commandResult)
+          .data?['commandId'],
+      'cmd-rebind',
+    );
+  });
+
+  test('Cast float32 volume jitter does not cancel an in-flight handoff', () {
+    final hub = AriamiConnectHub();
+    addTearDown(hub.dispose);
+    final tablet = _FakeChannel();
+    final laptop = _FakeChannel();
+    for (final entry in <(_FakeChannel, String)>[
+      (tablet, 'tablet'),
+      (laptop, 'laptop'),
+    ]) {
+      hub.handle(
+        entry.$1,
+        WsMessage(
+          type: AriamiConnectMessageType.hello,
+          data: const <String, dynamic>{
+            'protocolVersions': <int>[3, 2],
+            'features': <String>[AriamiConnectFeature.preserveCastHandoff],
+          },
+        ),
+      );
+      _registerDevice(hub, entry.$1, entry.$2);
+    }
+    hub.handle(tablet, _v3QueueMessage(activate: true, ownerEpoch: 0));
+    hub.handle(
+      tablet,
+      WsMessage(
+        type: AriamiConnectMessageType.state,
+        data: const <String, dynamic>{
+          'ownerEpoch': 1,
+          'queueCounter': 1,
+          'currentIndex': 0,
+          'positionMs': 5000,
+          'durationMs': 60000,
+          'isPlaying': true,
+          'shuffle': false,
+          'repeatMode': 'off',
+          'volume': 0.5,
+          'castDeviceName': 'Home Mini',
+        },
+      ),
+    );
+    hub.handle(
+      laptop,
+      WsMessage(
+        type: AriamiConnectMessageType.transfer,
+        data: const <String, dynamic>{
+          'targetDeviceId': 'laptop',
+          'ownerEpoch': 1,
+        },
+      ),
+    );
+    final prepare = _lastMessage(laptop, AriamiConnectMessageType.transfer);
+    // Simulate Cast SDK float32 jitter while laptop is discovering Chromecast.
+    hub.handle(
+      tablet,
+      WsMessage(
+        type: AriamiConnectMessageType.state,
+        data: const <String, dynamic>{
+          'ownerEpoch': 1,
+          'queueCounter': 1,
+          'currentIndex': 0,
+          'positionMs': 6000,
+          'durationMs': 60000,
+          'isPlaying': true,
+          'shuffle': false,
+          'repeatMode': 'off',
+          'volume': 0.50000006,
+          'castDeviceName': 'Home Mini',
+        },
+      ),
+    );
+    hub.handle(
+      laptop,
+      WsMessage(
+        type: AriamiConnectMessageType.transferResult,
+        data: <String, dynamic>{
+          'transferId': prepare.data?['transferId'],
+          'ok': true,
+          'ownerEpoch': 1,
+          'queueCounter': prepare.data?['queueCounter'],
+          'semanticGeneration': prepare.data?['semanticGeneration'],
+        },
+      ),
+    );
+    expect(
+      _lastMessage(laptop, AriamiConnectMessageType.transfer).data?['phase'],
+      'commit',
+    );
+  });
+
+  test('mid-session peer joining with fast_queue_sync receives full queue and state',
+      () {
+    final hub = AriamiConnectHub();
+    addTearDown(hub.dispose);
+    final owner = _FakeChannel();
+    final latePeer = _FakeChannel();
+    hub.handle(
+      owner,
+      WsMessage(
+        type: AriamiConnectMessageType.hello,
+        data: const <String, dynamic>{
+          'protocolVersions': <int>[3, 2],
+          'features': <String>[AriamiConnectFeature.fastQueueSync],
+        },
+      ),
+    );
+    _registerDevice(hub, owner, 'owner');
+    hub.handle(
+      owner,
+      WsMessage(
+        type: AriamiConnectMessageType.queue,
+        data: const <String, dynamic>{
+          'activate': true,
+          'ownerEpoch': 0,
+          'tracks': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'song-1', 'title': 'Song 1'},
+            <String, dynamic>{'id': 'song-2', 'title': 'Song 2'},
+          ],
+          'backingOrder': <int>[1, 0],
+          'state': <String, dynamic>{
+            'currentIndex': 1,
+            'positionMs': 9500,
+            'durationMs': 180000,
+            'isPlaying': true,
+            'shuffle': true,
+            'repeatMode': 'all',
+            'volume': 0.75,
+          },
+        },
+      ),
+    );
+
+    hub.handle(
+      latePeer,
+      WsMessage(
+        type: AriamiConnectMessageType.hello,
+        data: const <String, dynamic>{
+          'protocolVersions': <int>[3, 2],
+          'features': <String>[AriamiConnectFeature.fastQueueSync],
+        },
+      ),
+    );
+    _registerDevice(hub, latePeer, 'late-peer');
+
+    final queue = _lastMessage(latePeer, AriamiConnectMessageType.queue);
+    expect(queue.data?['ackOnly'], isNull);
+    expect(queue.data?['tracks'], hasLength(2));
+    expect(queue.data?['backingOrder'], <int>[1, 0]);
+    final state = _lastMessage(latePeer, AriamiConnectMessageType.state);
+    expect(state.data?['currentIndex'], 1);
+    expect(state.data?['positionMs'], 9500);
+    expect(state.data?['queueCounter'], queue.data?['queueCounter']);
+  });
+
+  test('Cast transfer_prepare rejection preserves source owner epoch and castDeviceName',
+      () {
+    final hub = AriamiConnectHub();
+    addTearDown(hub.dispose);
+    final tablet = _FakeChannel();
+    final laptop = _FakeChannel();
+    for (final entry in <(_FakeChannel, String)>[
+      (tablet, 'tablet'),
+      (laptop, 'laptop'),
+    ]) {
+      hub.handle(
+        entry.$1,
+        WsMessage(
+          type: AriamiConnectMessageType.hello,
+          data: const <String, dynamic>{
+            'protocolVersions': <int>[3, 2],
+            'features': <String>[
+              AriamiConnectFeature.fastQueueSync,
+              AriamiConnectFeature.preserveCastHandoff,
+            ],
+          },
+        ),
+      );
+      _registerDevice(hub, entry.$1, entry.$2);
+    }
+    hub.handle(
+      tablet,
+      WsMessage(
+        type: AriamiConnectMessageType.queue,
+        data: const <String, dynamic>{
+          'activate': true,
+          'ownerEpoch': 0,
+          'tracks': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'cast-song', 'title': 'Cast Song'},
+          ],
+          'backingOrder': <int>[0],
+          'state': <String, dynamic>{
+            'currentIndex': 0,
+            'positionMs': 12000,
+            'durationMs': 200000,
+            'isPlaying': true,
+            'shuffle': false,
+            'repeatMode': 'off',
+            'volume': 0.6,
+            'castDeviceName': 'Home Mini',
+          },
+        },
+      ),
+    );
+    hub.handle(
+      laptop,
+      WsMessage(
+        type: AriamiConnectMessageType.transfer,
+        data: const <String, dynamic>{
+          'targetDeviceId': 'laptop',
+          'ownerEpoch': 1,
+        },
+      ),
+    );
+    final prepare = _lastMessage(laptop, AriamiConnectMessageType.transfer);
+    hub.handle(
+      laptop,
+      WsMessage(
+        type: AriamiConnectMessageType.transferResult,
+        data: <String, dynamic>{
+          'transferId': prepare.data?['transferId'],
+          'ok': false,
+          'message': 'Could not find Home Mini for Cast handoff.',
+          'ownerEpoch': 1,
+          'queueCounter': prepare.data?['queueCounter'],
+          'semanticGeneration': prepare.data?['semanticGeneration'],
+        },
+      ),
+    );
+
+    expect(
+      _lastMessage(laptop, AriamiConnectMessageType.error).data?['code'],
+      'TRANSFER_FAILED',
+    );
+    expect(
+      _lastMessage(laptop, AriamiConnectMessageType.transfer).data?['phase'],
+      'cancel',
+    );
+    // Source remains active in epoch 1 with intact castDeviceName.
+    final lateWatcher = _FakeChannel();
+    hub.handle(
+      lateWatcher,
+      WsMessage(
+        type: AriamiConnectMessageType.hello,
+        data: const <String, dynamic>{
+          'protocolVersions': <int>[3, 2],
+          'features': <String>[AriamiConnectFeature.preserveCastHandoff],
+        },
+      ),
+    );
+    _registerDevice(hub, lateWatcher, 'watcher');
+    final watcherState = _lastMessage(lateWatcher, AriamiConnectMessageType.state);
+    expect(watcherState.data?['activeDeviceId'], 'tablet');
+    expect(watcherState.data?['ownerEpoch'], 1);
+    expect(watcherState.data?['castDeviceName'], 'Home Mini');
+  });
+
+  test('fast_queue_sync queue edit during in-flight transfer cancels stale commit',
+      () {
+    final hub = AriamiConnectHub();
+    addTearDown(hub.dispose);
+    final source = _FakeChannel();
+    final target = _FakeChannel();
+    for (final entry in <(_FakeChannel, String)>[
+      (source, 'source'),
+      (target, 'target'),
+    ]) {
+      hub.handle(
+        entry.$1,
+        WsMessage(
+          type: AriamiConnectMessageType.hello,
+          data: const <String, dynamic>{
+            'protocolVersions': <int>[3, 2],
+            'features': <String>[AriamiConnectFeature.fastQueueSync],
+          },
+        ),
+      );
+      _registerDevice(hub, entry.$1, entry.$2);
+    }
+    hub.handle(
+      source,
+      WsMessage(
+        type: AriamiConnectMessageType.queue,
+        data: const <String, dynamic>{
+          'activate': true,
+          'ownerEpoch': 0,
+          'tracks': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'song-1'},
+          ],
+          'backingOrder': <int>[0],
+          'state': <String, dynamic>{
+            'currentIndex': 0,
+            'positionMs': 1000,
+            'durationMs': 60000,
+            'isPlaying': true,
+            'shuffle': false,
+            'repeatMode': 'off',
+            'volume': 1,
+          },
+        },
+      ),
+    );
+    hub.handle(
+      target,
+      WsMessage(
+        type: AriamiConnectMessageType.transfer,
+        data: const <String, dynamic>{
+          'targetDeviceId': 'target',
+          'ownerEpoch': 1,
+        },
+      ),
+    );
+    final prepare = _lastMessage(target, AriamiConnectMessageType.transfer);
+
+    // Source changes queue via fast_queue_sync while target is preparing.
+    hub.handle(
+      source,
+      WsMessage(
+        type: AriamiConnectMessageType.queue,
+        data: const <String, dynamic>{
+          'activate': false,
+          'ownerEpoch': 1,
+          'tracks': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'song-2'},
+          ],
+          'backingOrder': <int>[0],
+          'state': <String, dynamic>{
+            'currentIndex': 0,
+            'positionMs': 0,
+            'durationMs': 90000,
+            'isPlaying': true,
+            'shuffle': false,
+            'repeatMode': 'off',
+            'volume': 1,
+          },
+        },
+      ),
+    );
+
+    hub.handle(
+      target,
+      WsMessage(
+        type: AriamiConnectMessageType.transferResult,
+        data: <String, dynamic>{
+          'transferId': prepare.data?['transferId'],
+          'ok': true,
+          'ownerEpoch': 1,
+          'queueCounter': prepare.data?['queueCounter'],
+          'semanticGeneration': prepare.data?['semanticGeneration'],
+        },
+      ),
+    );
+
+    expect(
+      _lastMessage(target, AriamiConnectMessageType.transfer).data?['phase'],
+      'cancel',
+    );
+    expect(
+      _lastMessage(target, AriamiConnectMessageType.error).data?['code'],
+      'TRANSFER_STATE_CHANGED',
+    );
+  });
+
+  test('transfer error routes to reconnected requester socket and former-owner '
+      'pause stops retrying after 3 failures', () {
+    final clock = _FakeClock();
+    final hub = AriamiConnectHub(
+      now: clock.now,
+      timerFactory: clock.createTimer,
+    );
+    addTearDown(hub.dispose);
+    final owner = _FakeChannel();
+    final requester1 = _FakeChannel();
+    final requester2 = _FakeChannel();
+    final target = _FakeChannel();
+    _registerDevice(hub, owner, 'owner');
+    _registerDevice(hub, requester1, 'requester');
+    _registerDevice(hub, target, 'target');
+    hub.handle(owner, _stateMessage(activate: true));
+
+    // Requester initiates transfer, then reconnects on a new socket before
+    // target rejects.
+    hub.handle(
+      requester1,
+      WsMessage(
+        type: AriamiConnectMessageType.transfer,
+        data: const <String, dynamic>{
+          'targetDeviceId': 'target',
+          'ownerEpoch': 1,
+        },
+      ),
+    );
+    final prepare = _lastMessage(target, AriamiConnectMessageType.transfer);
+    _registerDevice(hub, requester2, 'requester');
+
+    hub.handle(
+      target,
+      WsMessage(
+        type: AriamiConnectMessageType.transferResult,
+        data: <String, dynamic>{
+          'transferId': prepare.data?['transferId'],
+          'ok': false,
+          'message': 'Target failed',
+          'ownerEpoch': 1,
+        },
+      ),
+    );
+    expect(
+      _lastMessage(requester2, AriamiConnectMessageType.error).data?['code'],
+      'TRANSFER_FAILED',
+    );
+
+    // Takeover sends former-owner pause; failing 3 times exhausts retries.
+    hub.handle(target, _stateMessage(activate: true, ownerEpoch: 1));
+    final pauseCmds = () => owner.messages
+        .where((m) =>
+            m.type == AriamiConnectMessageType.command &&
+            m.data?['command'] == AriamiConnectCommand.pause)
+        .toList(growable: false);
+    expect(pauseCmds(), hasLength(1));
+    for (var i = 0; i < 3; i++) {
+      final cmdId = pauseCmds().last.data?['commandId'] as String;
+      hub.handle(
+        owner,
+        WsMessage(
+          type: AriamiConnectMessageType.commandResult,
+          data: <String, dynamic>{
+            'commandId': cmdId,
+            'ok': false,
+            'ownerEpoch': 1,
+          },
+        ),
+      );
+      clock.elapse(const Duration(seconds: 2));
+    }
+    expect(pauseCmds(), hasLength(3));
+    // Reconnecting after exhaustion does not re-send the retired pause.
+    final owner2 = _FakeChannel();
+    _registerDevice(hub, owner2, 'owner');
+    expect(
+      owner2.messages
+          .where((m) => m.type == AriamiConnectMessageType.command),
+      isEmpty,
+    );
+  });
+
+  test('Cast transfer prepare and commit never leak castDeviceName to '
+      'non-Cast peers', () {
+    final hub = AriamiConnectHub();
+    addTearDown(hub.dispose);
+    final phone = _FakeChannel();
+    final laptop = _FakeChannel();
+    final tv = _FakeChannel();
+    for (final entry in <(_FakeChannel, String, List<String>)>[
+      (phone, 'phone', <String>[AriamiConnectFeature.preserveCastHandoff]),
+      (laptop, 'laptop', <String>[AriamiConnectFeature.preserveCastHandoff]),
+      (tv, 'tv', const <String>[]),
+    ]) {
+      hub.handle(
+        entry.$1,
+        WsMessage(
+          type: AriamiConnectMessageType.hello,
+          data: <String, dynamic>{
+            'protocolVersions': <int>[3, 2],
+            'features': entry.$3,
+          },
+        ),
+      );
+      _registerDevice(hub, entry.$1, entry.$2);
+    }
+    hub.handle(phone, _v3QueueMessage(activate: true, ownerEpoch: 0));
+    hub.handle(
+      phone,
+      WsMessage(
+        type: AriamiConnectMessageType.state,
+        data: const <String, dynamic>{
+          'ownerEpoch': 1,
+          'queueCounter': 1,
+          'currentIndex': 0,
+          'positionMs': 4000,
+          'durationMs': 60000,
+          'isPlaying': true,
+          'shuffle': false,
+          'repeatMode': 'off',
+          'volume': 0.8,
+          'castDeviceName': 'Living Room',
+        },
+      ),
+    );
+
+    // Targeting a non-Cast peer (TV) is rejected without sending prepare.
+    hub.handle(
+      phone,
+      WsMessage(
+        type: AriamiConnectMessageType.transfer,
+        data: const <String, dynamic>{
+          'targetDeviceId': 'tv',
+          'ownerEpoch': 1,
+        },
+      ),
+    );
+    expect(
+      _lastMessage(phone, AriamiConnectMessageType.error).data?['code'],
+      'UNSUPPORTED_CAST_HANDOFF',
+    );
+    expect(_transferPrepares(tv), isEmpty);
+
+    // Targeting a Cast-capable peer keeps castDeviceName on prepare/commit
+    // for Cast peers while stripping it from commit broadcast to TV.
+    hub.handle(
+      phone,
+      WsMessage(
+        type: AriamiConnectMessageType.transfer,
+        data: const <String, dynamic>{
+          'targetDeviceId': 'laptop',
+          'ownerEpoch': 1,
+        },
+      ),
+    );
+    final prepare = _lastMessage(laptop, AriamiConnectMessageType.transfer);
+    expect(prepare.data?['phase'], 'prepare');
+    expect((prepare.data?['snapshot'] as Map)['castDeviceName'], 'Living Room');
+
+    hub.handle(
+      laptop,
+      WsMessage(
+        type: AriamiConnectMessageType.transferResult,
+        data: <String, dynamic>{
+          'transferId': prepare.data?['transferId'],
+          'ok': true,
+          'ownerEpoch': 1,
+          'queueCounter': prepare.data?['queueCounter'],
+          'semanticGeneration': prepare.data?['semanticGeneration'],
+        },
+      ),
+    );
+    final laptopCommit = _lastMessage(laptop, AriamiConnectMessageType.transfer);
+    expect(laptopCommit.data?['phase'], 'commit');
+    expect(
+      (laptopCommit.data?['snapshot'] as Map)['castDeviceName'],
+      'Living Room',
+    );
+    final tvCommit = _lastMessage(tv, AriamiConnectMessageType.transfer);
+    expect(tvCommit.data?['phase'], 'commit');
+    expect((tvCommit.data?['snapshot'] as Map).containsKey('castDeviceName'),
+        isFalse);
+  });
 }
 
 void _registerDevice(

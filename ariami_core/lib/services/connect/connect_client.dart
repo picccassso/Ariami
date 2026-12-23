@@ -44,6 +44,7 @@ class AriamiConnectClient {
     required this.applySnapshot,
     required this.handleCommand,
     required this.pauseForTransfer,
+    this.onTransferCommitted,
     Set<String> supportedCommands = AriamiConnectCommand.supported,
     Set<String> supportedFeatures = const <String>{},
     this.onChanged,
@@ -64,7 +65,10 @@ class AriamiConnectClient {
           supportedCommands.where(AriamiConnectCommand.supported.contains),
         ),
         supportedFeatures = Set<String>.unmodifiable(
-          supportedFeatures.where(AriamiConnectFeature.supported.contains),
+          <String>{
+            AriamiConnectFeature.fastQueueSync,
+            ...supportedFeatures.where(AriamiConnectFeature.supported.contains),
+          },
         );
 
   /// Optional diagnostics sink (e.g. debugPrint). Connect state flows across
@@ -79,6 +83,11 @@ class AriamiConnectClient {
   final Future<void> Function(AriamiPlaybackSnapshot snapshot) applySnapshot;
   final ConnectCommandHandler handleCommand;
   final Future<void> Function() pauseForTransfer;
+
+  /// Fired when a transfer `commit` promotes this device to active owner,
+  /// including Cast-preserving commits where `seek`/`play`/`pause` are skipped.
+  final Future<void> Function(AriamiPlaybackSnapshot snapshot)?
+      onTransferCommitted;
   final Set<String> supportedCommands;
   final Set<String> supportedFeatures;
   final void Function()? onChanged;
@@ -136,13 +145,17 @@ class AriamiConnectClient {
   List<int> _remoteBackingOrder = const <int>[];
   String? _remoteSourceId;
   String? _lastPublishedQueueFingerprint;
-  String? _lastPublishedDiscreteFingerprint;
+  _DiscreteState? _lastPublishedDiscreteState;
   List<Map<String, dynamic>>? _fingerprintedQueue;
   List<int>? _fingerprintedBackingOrder;
   String? _fingerprintedSourceId;
   String? _cachedQueueFingerprint;
   _ObservedSemanticSnapshot? _lastObservedSemanticSnapshot;
   String? _awaitingQueueFingerprint;
+  _DiscreteState? _awaitingInlineDiscreteState;
+  List<Map<String, dynamic>>? _awaitingQueue;
+  List<int>? _awaitingBackingOrder;
+  String? _awaitingSourceId;
   DateTime? _lastStatePublishedAt;
   Future<void> _inboundQueue = Future<void>.value();
   Future<void>? _formerOwnerPauseFuture;
@@ -326,7 +339,18 @@ class AriamiConnectClient {
     if (generation != _connectionGeneration) return;
     try {
       final data = message.data ?? const <String, dynamic>{};
-      validateConnectJsonShape(data);
+      if (message.type == AriamiConnectMessageType.queue) {
+        if (data.length > 32) {
+          throw const FormatException(
+              'Connect payload contains too many fields');
+        }
+        for (final entry in data.entries) {
+          if (entry.key == 'tracks' || entry.key == 'backingOrder') continue;
+          validateConnectJsonShape(entry.value, depth: 1);
+        }
+      } else {
+        validateConnectJsonShape(data);
+      }
       switch (message.type) {
         case AriamiConnectMessageType.welcome:
           _welcomeTimer?.cancel();
@@ -400,7 +424,7 @@ class AriamiConnectClient {
         case AriamiConnectMessageType.transfer:
           await _runTransfer(data);
         case AriamiConnectMessageType.error:
-          _awaitingQueueFingerprint = null;
+          _clearAwaitingQueue();
           errorCode = data['code'] as String? ?? 'CONNECT_ERROR';
           errorMessage = data['message'] as String? ?? 'Ariami Connect error';
           onChanged?.call();
@@ -525,6 +549,50 @@ class AriamiConnectClient {
     }
     final counter = rawCounter.toInt();
     if (ownerEpoch == previousEpoch && counter < _queueCounter) return false;
+    if (data['ackOnly'] == true) {
+      _queueCounter = counter;
+      final stateRev = (data['stateRevision'] as num?)?.toInt();
+      if (stateRev != null && stateRev > _lastRevision) {
+        _lastRevision = stateRev;
+      }
+      if (!isThisDeviceActive) {
+        _clearAwaitingQueue();
+        return true;
+      }
+      final ackFingerprint =
+          data['queueFingerprint'] as String? ?? _awaitingQueueFingerprint;
+      if (ackFingerprint != null) {
+        _lastPublishedQueueFingerprint = ackFingerprint;
+        if (_awaitingQueueFingerprint == ackFingerprint) {
+          if (_awaitingQueue != null && _awaitingBackingOrder != null) {
+            _remoteQueue = _awaitingQueue!;
+            _remoteBackingOrder = _awaitingBackingOrder!;
+            _remoteSourceId = _awaitingSourceId;
+            _hasRemoteQueue = true;
+          }
+          final sentInline = _awaitingInlineDiscreteState;
+          _clearAwaitingQueue();
+          if (sentInline != null) {
+            _lastPublishedDiscreteState = sentInline;
+            _lastStatePublishedAt = DateTime.now();
+            final current = snapshotProvider();
+            final currentQueueFp = _queueFingerprint(current);
+            if (currentQueueFp != ackFingerprint) {
+              publishState();
+            } else if (!_DiscreteState.from(current, currentQueueFp)
+                .matches(sentInline)) {
+              _sendSplitState(current);
+            }
+          } else {
+            _sendSplitState(snapshotProvider());
+          }
+        }
+      }
+      _sessionReady = true;
+      _reconcileTakeoverRequest();
+      onChanged?.call();
+      return true;
+    }
     final rawTracks = data['tracks'];
     if (rawTracks is! List ||
         rawTracks.length > AriamiPlaybackSnapshot.maxQueueLength) {
@@ -554,9 +622,11 @@ class AriamiConnectClient {
       );
       _lastPublishedQueueFingerprint = fingerprint;
       if (_awaitingQueueFingerprint == fingerprint) {
-        _awaitingQueueFingerprint = null;
+        _clearAwaitingQueue();
         _sendSplitState(snapshotProvider());
       }
+    } else {
+      _clearAwaitingQueue();
     }
     return true;
   }
@@ -607,8 +677,13 @@ class AriamiConnectClient {
       }
       paused = true;
     }
+    final authorityChanged = incomingEpoch != ownerEpoch ||
+        (carriesOwner && incomingOwner != activeDeviceId);
     ownerEpoch = incomingEpoch;
     if (carriesOwner) activeDeviceId = incomingOwner;
+    if (authorityChanged) {
+      _clearAwaitingQueue();
+    }
     final rawSemanticGeneration = data['semanticGeneration'];
     if (rawSemanticGeneration is num &&
         rawSemanticGeneration == rawSemanticGeneration.toInt() &&
@@ -875,9 +950,18 @@ class AriamiConnectClient {
             const <String, dynamic>{},
           );
         }
+        if (onTransferCommitted != null) {
+          await onTransferCommitted!(snapshot);
+        }
       } finally {
         isApplyingRemoteState = false;
       }
+      _lastObservedSemanticSnapshot = _ObservedSemanticSnapshot(
+        snapshot: snapshot,
+        observedAt: DateTime.now(),
+      );
+      _lastPublishedDiscreteState = null;
+      _lastStatePublishedAt = null;
       publishState();
     } else if (sourceId == deviceId && !authority.paused) {
       await _pauseForNewOwner(ownerEpoch);
@@ -987,11 +1071,10 @@ class AriamiConnectClient {
   void _publishState({required bool activate}) {
     if (!isConnected || isApplyingRemoteState) return;
     final snapshot = snapshotProvider();
-    final discreteFingerprint = _discreteFingerprint(snapshot);
-    final queueChanged =
-        _queueFingerprint(snapshot) != _lastPublishedQueueFingerprint;
-    final discreteChanged =
-        discreteFingerprint != _lastPublishedDiscreteFingerprint;
+    final queueFp = _queueFingerprint(snapshot);
+    final discreteState = _DiscreteState.from(snapshot, queueFp);
+    final queueChanged = queueFp != _lastPublishedQueueFingerprint;
+    final discreteChanged = !discreteState.matches(_lastPublishedDiscreteState);
     if (activate || queueChanged || discreteChanged) {
       _progressPublishTimer?.cancel();
       _progressPublishTimer = null;
@@ -1011,9 +1094,10 @@ class AriamiConnectClient {
       _publishSnapshot(current, activate: true);
       return;
     }
-    final discreteFingerprint = _discreteFingerprint(current);
-    if (_queueFingerprint(current) != _lastPublishedQueueFingerprint ||
-        discreteFingerprint != _lastPublishedDiscreteFingerprint) {
+    final queueFp = _queueFingerprint(current);
+    final discreteState = _DiscreteState.from(current, queueFp);
+    if (queueFp != _lastPublishedQueueFingerprint ||
+        !discreteState.matches(_lastPublishedDiscreteState)) {
       _progressPublishTimer?.cancel();
       _progressPublishTimer = null;
       _publishSnapshot(current, activate: false);
@@ -1044,13 +1128,22 @@ class AriamiConnectClient {
       final fingerprint = _queueFingerprint(snapshot);
       final queueChanged = fingerprint != _lastPublishedQueueFingerprint;
       if (activate || queueChanged) {
-        // The hub echoes connect_queue to acknowledge its canonical counter.
-        // Repeating the whole queue on every tick until that echo arrives
-        // would restore the per-progress full-queue cost this slice removes.
+        // The hub echoes connect_queue (or ackOnly under fast_queue_sync) to
+        // acknowledge its canonical counter. Repeating the whole queue on every
+        // tick until that ack arrives would restore the per-progress cost.
         // Takeovers still resend, because the hub commits ownership from the
         // queue message itself.
         if (!activate && _awaitingQueueFingerprint == fingerprint) return;
         _awaitingQueueFingerprint = fingerprint;
+        final fastSync =
+            _negotiatedFeatures.contains(AriamiConnectFeature.fastQueueSync);
+        _awaitingInlineDiscreteState =
+            fastSync ? _DiscreteState.from(snapshot, fingerprint) : null;
+        _awaitingQueue =
+            fastSync ? List<Map<String, dynamic>>.unmodifiable(snapshot.queue) : null;
+        _awaitingBackingOrder =
+            fastSync ? List<int>.unmodifiable(snapshot.backingOrder) : null;
+        _awaitingSourceId = fastSync ? snapshot.sourceId : null;
         _send(WsMessage(
           type: AriamiConnectMessageType.queue,
           data: <String, dynamic>{
@@ -1058,6 +1151,7 @@ class AriamiConnectClient {
             'tracks': snapshot.queue,
             'backingOrder': snapshot.backingOrder,
             if (snapshot.sourceId != null) 'sourceId': snapshot.sourceId,
+            if (fastSync) 'state': _splitStateScalarFields(snapshot),
             'queueCounter': queueChanged ? _queueCounter + 1 : _queueCounter,
             'ownerEpoch': ownerEpoch,
             'semanticGeneration': _semanticGeneration,
@@ -1080,12 +1174,9 @@ class AriamiConnectClient {
     _recordPublishedState(snapshot);
   }
 
-  void _sendSplitState(AriamiPlaybackSnapshot snapshot) {
-    _outboundStateRevision++;
-    _send(WsMessage(
-      type: AriamiConnectMessageType.state,
-      data: <String, dynamic>{
-        'queueCounter': _queueCounter,
+  Map<String, dynamic> _splitStateScalarFields(
+          AriamiPlaybackSnapshot snapshot) =>
+      <String, dynamic>{
         'currentIndex': snapshot.currentIndex,
         'positionMs': snapshot.positionMs,
         'durationMs': snapshot.durationMs,
@@ -1097,6 +1188,15 @@ class AriamiConnectClient {
                 .contains(AriamiConnectFeature.preserveCastHandoff) &&
             snapshot.castDeviceName != null)
           'castDeviceName': snapshot.castDeviceName,
+      };
+
+  void _sendSplitState(AriamiPlaybackSnapshot snapshot) {
+    _outboundStateRevision++;
+    _send(WsMessage(
+      type: AriamiConnectMessageType.state,
+      data: <String, dynamic>{
+        'queueCounter': _queueCounter,
+        ..._splitStateScalarFields(snapshot),
         'stateRevision': _outboundStateRevision,
         'ownerEpoch': ownerEpoch,
         'semanticGeneration': _semanticGeneration,
@@ -1115,8 +1215,9 @@ class AriamiConnectClient {
   }
 
   void _recordPublishedState(AriamiPlaybackSnapshot snapshot) {
-    _lastPublishedQueueFingerprint = _queueFingerprint(snapshot);
-    _lastPublishedDiscreteFingerprint = _discreteFingerprint(snapshot);
+    final queueFp = _queueFingerprint(snapshot);
+    _lastPublishedQueueFingerprint = queueFp;
+    _lastPublishedDiscreteState = _DiscreteState.from(snapshot, queueFp);
     _lastStatePublishedAt = DateTime.now();
   }
 
@@ -1124,14 +1225,24 @@ class AriamiConnectClient {
     final previous = _lastObservedSemanticSnapshot;
     final observedAt = DateTime.now();
     if (previous != null) {
-      final changed = _semanticFingerprint(previous.snapshot) !=
-          _semanticFingerprint(snapshot);
+      final prev = previous.snapshot;
+      final sameQueue = (identical(prev.queue, snapshot.queue) &&
+              identical(prev.backingOrder, snapshot.backingOrder) &&
+              prev.sourceId == snapshot.sourceId) ||
+          _queueFingerprint(prev) == _queueFingerprint(snapshot);
+      final changed = !sameQueue ||
+          prev.currentIndex != snapshot.currentIndex ||
+          prev.isPlaying != snapshot.isPlaying ||
+          prev.shuffle != snapshot.shuffle ||
+          prev.repeatMode != snapshot.repeatMode ||
+          (prev.volume - snapshot.volume).abs() > kConnectVolumeEpsilon ||
+          prev.castDeviceName != snapshot.castDeviceName;
       final elapsedMs =
           observedAt.difference(previous.observedAt).inMilliseconds;
-      final expectedPosition = previous.snapshot.positionMs +
-          (previous.snapshot.isPlaying && elapsedMs > 0 ? elapsedMs : 0);
+      final expectedPosition = prev.positionMs +
+          (prev.isPlaying && elapsedMs > 0 ? elapsedMs : 0);
       final seekThreshold = snapshot.castDeviceName != null ||
-              previous.snapshot.castDeviceName != null
+              prev.castDeviceName != null
           ? 10000
           : 1500;
       final seeked =
@@ -1160,30 +1271,13 @@ class AriamiConnectClient {
     return _cachedQueueFingerprint = snapshot.queueFingerprint;
   }
 
-  String _semanticFingerprint(AriamiPlaybackSnapshot snapshot) => jsonEncode(
-        <String, dynamic>{
-          'queue': _queueFingerprint(snapshot),
-          'currentIndex': snapshot.currentIndex,
-          'isPlaying': snapshot.isPlaying,
-          'shuffle': snapshot.shuffle,
-          'repeatMode': snapshot.repeatMode,
-          'volume': snapshot.volume,
-          'castDeviceName': snapshot.castDeviceName,
-        },
-      );
-
-  String _discreteFingerprint(AriamiPlaybackSnapshot snapshot) => jsonEncode(
-        <String, dynamic>{
-          'queue': _queueFingerprint(snapshot),
-          'currentIndex': snapshot.currentIndex,
-          'durationMs': snapshot.durationMs,
-          'isPlaying': snapshot.isPlaying,
-          'shuffle': snapshot.shuffle,
-          'repeatMode': snapshot.repeatMode,
-          'volume': snapshot.volume,
-          'castDeviceName': snapshot.castDeviceName,
-        },
-      );
+  void _clearAwaitingQueue() {
+    _awaitingQueueFingerprint = null;
+    _awaitingInlineDiscreteState = null;
+    _awaitingQueue = null;
+    _awaitingBackingOrder = null;
+    _awaitingSourceId = null;
+  }
 
   void _resetSplitState() {
     _progressPublishTimer?.cancel();
@@ -1196,12 +1290,12 @@ class AriamiConnectClient {
     _remoteBackingOrder = const <int>[];
     _remoteSourceId = null;
     _lastPublishedQueueFingerprint = null;
-    _lastPublishedDiscreteFingerprint = null;
+    _lastPublishedDiscreteState = null;
     _fingerprintedQueue = null;
     _fingerprintedBackingOrder = null;
     _fingerprintedSourceId = null;
     _cachedQueueFingerprint = null;
-    _awaitingQueueFingerprint = null;
+    _clearAwaitingQueue();
     _lastStatePublishedAt = null;
   }
 
@@ -1239,8 +1333,8 @@ class AriamiConnectClient {
         'ownerEpoch': ownerEpoch,
       },
     );
-    if (utf8.encode(jsonEncode(message.toJson())).length >
-        kMaxConnectRawMessageBytes) {
+    final encoded = jsonEncode(message.toJson());
+    if (!isConnectRawMessageWithinLimit(encoded)) {
       _rejectOutboundCommand(
         command == AriamiConnectCommand.playContext
             ? 'PLAY_CONTEXT_TOO_LARGE'
@@ -1252,6 +1346,7 @@ class AriamiConnectClient {
     final pending = _PendingOutboundCommand(
       commandId: commandId,
       message: message,
+      encodedPayload: encoded,
     );
     _pendingCommands[commandId] = pending;
     _dispatchCommand(commandId, pending);
@@ -1484,6 +1579,16 @@ class AriamiConnectClient {
       return false;
     }
     pending.replaysFullPayload = true;
+    if (pending.message.data?['ownerEpoch'] != ownerEpoch) {
+      pending.message = WsMessage(
+        type: pending.message.type,
+        data: <String, dynamic>{
+          ...?pending.message.data,
+          'ownerEpoch': ownerEpoch,
+        },
+      );
+      pending.encodedPayload = null;
+    }
     _log('Command $commandId was not retained by the hub; replaying payload');
     _dispatchCommand(commandId, pending);
     return true;
@@ -1496,7 +1601,8 @@ class AriamiConnectClient {
       return;
     }
     pending.retryTimer?.cancel();
-    if (pending.attempts == 0) {
+    if (pending.attempts == 0 &&
+        pending.message.data?['ownerEpoch'] != ownerEpoch) {
       pending.message = WsMessage(
         type: pending.message.type,
         data: <String, dynamic>{
@@ -1504,19 +1610,22 @@ class AriamiConnectClient {
           'ownerEpoch': ownerEpoch,
         },
       );
+      pending.encodedPayload = null;
     }
     pending.attempts += 1;
-    _send(
-      pending.attempts == 1 || pending.replaysFullPayload
-          ? pending.message
-          : WsMessage(
-              type: AriamiConnectMessageType.command,
-              data: <String, dynamic>{
-                'commandId': pending.commandId,
-                'retry': true,
-              },
-            ),
-    );
+    if (pending.attempts == 1 || pending.replaysFullPayload) {
+      final encoded = pending.encodedPayload ??=
+          jsonEncode(pending.message.toJson());
+      _sendEncoded(encoded);
+    } else {
+      _send(WsMessage(
+        type: AriamiConnectMessageType.command,
+        data: <String, dynamic>{
+          'commandId': pending.commandId,
+          'retry': true,
+        },
+      ));
+    }
     pending.retryTimer = timerFactory(commandAckTimeout, () {
       if (_pendingCommands[commandId] != pending) return;
       if (!isConnected || !_isWelcomed) return;
@@ -1533,6 +1642,16 @@ class AriamiConnectClient {
       );
       probeConnection();
     });
+  }
+
+  void _sendEncoded(String encoded) {
+    final channel = _channel;
+    if (channel == null) return;
+    try {
+      channel.sink.add(encoded);
+    } catch (_) {
+      _handleDisconnect(channel);
+    }
   }
 
   void _send(WsMessage message) {
@@ -1726,11 +1845,88 @@ class _ObservedSemanticSnapshot {
   final DateTime observedAt;
 }
 
+class _DiscreteState {
+  const _DiscreteState({
+    required this.queueFingerprint,
+    required this.currentIndex,
+    required this.durationMs,
+    required this.isPlaying,
+    required this.shuffle,
+    required this.repeatMode,
+    required this.volume,
+    required this.castDeviceName,
+  });
+
+  factory _DiscreteState.from(
+    AriamiPlaybackSnapshot snapshot,
+    String queueFingerprint,
+  ) =>
+      _DiscreteState(
+        queueFingerprint: queueFingerprint,
+        currentIndex: snapshot.currentIndex,
+        durationMs: snapshot.durationMs,
+        isPlaying: snapshot.isPlaying,
+        shuffle: snapshot.shuffle,
+        repeatMode: snapshot.repeatMode,
+        volume: snapshot.volume,
+        castDeviceName: snapshot.castDeviceName,
+      );
+
+  final String queueFingerprint;
+  final int currentIndex;
+  final int durationMs;
+  final bool isPlaying;
+  final bool shuffle;
+  final String repeatMode;
+  final double volume;
+  final String? castDeviceName;
+
+  bool matches(_DiscreteState? other) =>
+      other != null &&
+      queueFingerprint == other.queueFingerprint &&
+      currentIndex == other.currentIndex &&
+      durationMs == other.durationMs &&
+      isPlaying == other.isPlaying &&
+      shuffle == other.shuffle &&
+      repeatMode == other.repeatMode &&
+      (volume - other.volume).abs() <= kConnectVolumeEpsilon &&
+      castDeviceName == other.castDeviceName;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _DiscreteState &&
+      queueFingerprint == other.queueFingerprint &&
+      currentIndex == other.currentIndex &&
+      durationMs == other.durationMs &&
+      isPlaying == other.isPlaying &&
+      shuffle == other.shuffle &&
+      repeatMode == other.repeatMode &&
+      volume == other.volume &&
+      castDeviceName == other.castDeviceName;
+
+  @override
+  int get hashCode => Object.hash(
+        queueFingerprint,
+        currentIndex,
+        durationMs,
+        isPlaying,
+        shuffle,
+        repeatMode,
+        volume,
+        castDeviceName,
+      );
+}
+
 class _PendingOutboundCommand {
-  _PendingOutboundCommand({required this.commandId, required this.message});
+  _PendingOutboundCommand({
+    required this.commandId,
+    required this.message,
+    this.encodedPayload,
+  });
 
   final String commandId;
   WsMessage message;
+  String? encodedPayload;
   int attempts = 0;
   bool replaysFullPayload = false;
   Timer? retryTimer;

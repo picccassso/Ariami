@@ -253,11 +253,19 @@ abstract class PlayerCastBridge extends ChangeNotifier {
   List<PlayerCastDevice> get devices;
   VoidCallback? onTrackCompleted;
 
+  Listenable get positionListenable => this;
+
   Future<void> startDiscovery();
   Future<void> stopDiscovery();
   Future<void> connect(PlayerCastDevice device);
-  Future<void> attachToExistingPlayback(PlayerCastDevice device);
-  Future<void> disconnect({bool stopReceiver = true});
+  Future<void> attachToExistingPlayback(
+    PlayerCastDevice device, {
+    String? currentTrackId,
+  });
+  Future<void> disconnect({
+    bool stopReceiver = true,
+    bool awaitCleanup = true,
+  });
   Future<bool> syncFromPlayback({
     required Track? track,
     required Duration position,

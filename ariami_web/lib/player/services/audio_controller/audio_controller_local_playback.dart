@@ -41,7 +41,7 @@ extension _AudioControllerLocalPlayback on AudioController {
       return;
     }
 
-    final track = currentTrack;
+    final track = _localCurrentTrack;
     if (track == null) return;
     if (identical(track, _resumeTrack)) {
       // Back to the track a play-now interrupted: pick up where it stopped.
@@ -68,6 +68,7 @@ extension _AudioControllerLocalPlayback on AudioController {
     final cast = _castService;
     if (cast != null && isCastActive) {
       if (generation == _loadGeneration) _loadInFlight = false;
+      _loadedLocalTrackId = null;
       if (_client == null) return;
       try {
         await cast.syncFromPlayback(
@@ -111,6 +112,7 @@ extension _AudioControllerLocalPlayback on AudioController {
         );
       }
       if (generation != _loadGeneration) return;
+      _loadedLocalTrackId = track.id;
       _loadInFlight = false;
       _unplayableSkipStreak = 0;
       // A play pressed mid-fetch starts now that the source is ready.
@@ -354,17 +356,22 @@ extension _AudioControllerLocalPlayback on AudioController {
       await _player.pause();
       return;
     }
-    // If the track finished, restart from the top.
-    if (_player.processingState == ProcessingState.completed) {
-      // Reloading obtains a fresh stream ticket. Seeking would reuse the
-      // completed track's URL, which can expire during a long session.
-      _invalidateLocalPlayback();
-      await _loadCurrent(autoplay: true);
-      return;
-    }
     if (_awaitingSourceLoad) {
       // Still fetching (e.g. right after a relaunch): defer to the load.
       _deferPlayToLoad();
+      return;
+    }
+    // Reload when the track finished (fresh stream ticket) or when the engine
+    // does not currently hold the active local track (e.g. after Cast handoff).
+    if (_needsLocalSourceReload) {
+      _invalidateLocalPlayback();
+      final restart = _player.processingState == ProcessingState.completed;
+      await _loadCurrent(
+        autoplay: true,
+        initialPosition: restart
+            ? Duration.zero
+            : (_position > Duration.zero ? _position : null),
+      );
       return;
     }
     _invalidateLocalPlayback();
@@ -484,13 +491,17 @@ extension _AudioControllerLocalPlayback on AudioController {
 
     // Removing the playing track: the next one slides into its position
     // (matching queue-removal semantics on the other clients).
-    final wasPlaying = _isPlaying;
+    final wasPlaying = localIsPlaying;
     _playOrder.removeAt(target);
     _orderPos =
         _playOrder.isEmpty ? -1 : target.clamp(0, _playOrder.length - 1);
     _compactQueueToPlayOrder();
     if (_playOrder.isEmpty) {
-      await _player.pause();
+      if (isCastActive) {
+        await _castService?.pause();
+      } else {
+        await _player.pause();
+      }
       _isPlaying = false;
       notifyListeners();
       return;
@@ -520,6 +531,7 @@ extension _AudioControllerLocalPlayback on AudioController {
     if (_playOrder.isEmpty) {
       _playOrder.add(queueIndex);
       _orderPos = 0;
+      _invalidateConnectQueueCache();
       await _loadCurrent(autoplay: false);
       notifyListeners();
       return;
@@ -527,12 +539,15 @@ extension _AudioControllerLocalPlayback on AudioController {
 
     final clamped = position.clamp(0, _playOrder.length);
     final restoreAsCurrent = clamped == _orderPos;
-    final wasPlaying = _isPlaying;
+    final wasPlaying = localIsPlaying;
     _playOrder.insert(clamped, queueIndex);
+    _invalidateConnectQueueCache();
     if (restoreAsCurrent) {
       // Undoing the removal of the playing track: make it current again.
       _orderPos = clamped;
-      await _loadCurrent(autoplay: wasPlaying);
+      await _loadCurrent(
+        autoplay: wasPlaying && !_localPlaybackGuard.isSuspended,
+      );
     } else if (clamped < _orderPos) {
       _orderPos++;
     }
@@ -589,6 +604,7 @@ extension _AudioControllerLocalPlayback on AudioController {
         nativeIndex < _nativePlaylistOrderPositions.length) {
       _nativePlaylistOrderPositions[nativeIndex] = _orderPos;
     }
+    _invalidateConnectQueueCache();
     notifyListeners();
     unawaited(_refreshGaplessTail());
   }

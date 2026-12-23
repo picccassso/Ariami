@@ -145,6 +145,7 @@ extension _AudioControllerRemote on AudioController {
           : repeatModeAfterExplicitTrackChange(remote.snapshot.repeatMode),
       volume: remote.snapshot.volume,
       sourceId: sourceId,
+      castDeviceName: remote.snapshot.castDeviceName,
     );
     _sendRemoteSnapshot(remote, snapshot);
   }
@@ -153,12 +154,15 @@ extension _AudioControllerRemote on AudioController {
     AriamiRemotePlayback remote,
     AriamiPlaybackSnapshot snapshot,
   ) {
+    final wireSnapshot = snapshot.castDeviceName == null
+        ? snapshot
+        : snapshot.copyWith(clearCastDeviceName: true);
     _sendRemote(AriamiConnectCommand.playContext, <String, dynamic>{
-      'snapshot': snapshot.toJson(includeBackingOrder: true),
+      'snapshot': wireSnapshot.toJson(includeBackingOrder: true),
     });
     _remotePlayNextTail = null;
-    // Mirror the new context optimistically; the active device's own state
-    // broadcast confirms it.
+    // Mirror the new context optimistically (keeping castDeviceName for UI);
+    // the active device's own state broadcast confirms it.
     setRemoteMirror(remote.copyWithSnapshot(snapshot));
   }
 
@@ -185,6 +189,7 @@ extension _AudioControllerRemote on AudioController {
           repeatMode: previous.repeatMode,
           volume: current.snapshot.volume,
           sourceId: previous.sourceId,
+          castDeviceName: current.snapshot.castDeviceName,
         ),
       );
     };
@@ -201,7 +206,12 @@ extension _AudioControllerRemote on AudioController {
       for (final position in previous.backingOrder)
         position >= index ? position + 1 : position,
     ];
-    order.insert(order.indexOf(index + 1), index);
+    final nextPos = order.indexOf(index + 1);
+    if (nextPos >= 0) {
+      order.insert(nextPos, index);
+    } else {
+      order.add(index);
+    }
     _sendRemoteSnapshot(
       remote,
       AriamiPlaybackSnapshot(
@@ -219,6 +229,7 @@ extension _AudioControllerRemote on AudioController {
         repeatMode: previous.repeatMode,
         volume: previous.volume,
         sourceId: previous.sourceId,
+        castDeviceName: previous.castDeviceName,
       ),
     );
   }

@@ -239,6 +239,7 @@ Sending this on a v2 connection returns `UNSUPPORTED_MESSAGE`.
 | `backingOrder` | `List<int>` | no | Absent → identity order |
 | `sourceId` | `String` | no | ≤ 512 chars, opaque |
 | `activate` | `bool` | no | `true` = claim the session |
+| `state` | `Map` | no | Allowed when `fast_queue_sync` is negotiated; applies scalar playback state atomically with the queue in 1 RTT |
 | `ownerEpoch` | `int` | no, but send it | Omitting means no fencing at all |
 | `queueCounter` | `int` | no | **Advisory: the hub ignores it** and derives its own from the queue fingerprint |
 | `semanticGeneration` | `int` | no | Adopted only if integral, ≥ 0, and greater than the hub's |
@@ -268,6 +269,12 @@ And: **never resend a queue while awaiting its echo**, with one exception: a
 takeover (`activate: true`) must resend, because the hub commits ownership from
 the queue message itself.
 
+When both peers negotiate the `fast_queue_sync` feature, the sender includes
+scalar playback fields inline under `state` in `connect_queue`. The hub applies
+both atomically, broadcasts `connect_queue` and `connect_state` only to *other*
+peers, and returns a compact `connect_queue` frame with `"ackOnly": true` and
+`"queueFingerprint"` (omitting `tracks` and `backingOrder`) to the sender.
+
 ### backingOrder
 
 `backingOrder` is a complete permutation of **positions into `queue`**, listing
@@ -291,10 +298,10 @@ pre-shuffle order cannot be inferred safely.
 ### Queue counter
 
 The hub increments its counter whenever the canonical queue **fingerprint**
-changes. The fingerprint is a JSON encoding of `{tracks, backingOrder, sourceId}`
-with map keys sorted recursively, so a different key insertion order cannot
-spuriously bump the counter. Reproduce that canonicalisation or your client will
-churn the counter on every publish.
+changes. The fingerprint is a canonical 128-bit hex digest over
+`{tracks, backingOrder, sourceId}` with map keys sorted recursively, so a
+different key insertion order cannot spuriously bump the counter. Reproduce
+that canonicalisation or your client will churn the counter on every publish.
 
 A counter regression is legal **across** an epoch change and illegal **within**
 one.

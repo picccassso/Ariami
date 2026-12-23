@@ -9,6 +9,7 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
     bool restartStatsTracking = true,
     bool isResume = false,
     bool forceOfflineSource = false,
+    bool deferGaplessPrep = false,
   }) async {
     if (autoPlay && _localPlaybackGuard.isSuspended) return;
     _pausedBySilence = false;
@@ -147,8 +148,9 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
         _warmNextStreamInBackgroundImpl(quality!);
       }
 
-      final deferGapless = source == PlaybackSource.stream &&
-          !_qualityService.allowsSpeculativeMediaDownloads;
+      final deferGapless = deferGaplessPrep ||
+          (source == PlaybackSource.stream &&
+              !_qualityService.allowsSpeculativeMediaDownloads);
       final upcoming = deferGapless
           ? null
           : await _resolveNextGaplessItem(song).timeout(
@@ -160,35 +162,29 @@ extension _PlaybackManagerStreamingImpl on PlaybackManager {
 
       try {
         if (!isCurrent()) return;
-        final usePlay = autoPlay && _restoredPosition == null;
+        final initialPos = _restoredPosition ?? Duration.zero;
         await _capByDeadline(
-          usePlay
+          autoPlay
               ? _audioPlayer.playSong(
                   song,
                   media.url,
                   artworkUri: media.artworkUri,
                   upcoming: upcoming,
+                  initialPosition: initialPos,
                 )
               : _audioPlayer.loadSong(
                   song,
                   media.url,
                   artworkUri: media.artworkUri,
                   upcoming: upcoming,
+                  initialPosition: initialPos,
                 ),
           offlineFallbackDeadline,
         );
+        if (!isCurrent()) return;
         if (_restoredPosition != null) {
-          if (!isCurrent()) return;
-          await Future.delayed(const Duration(milliseconds: 500));
-          if (!isCurrent()) return;
-          await _audioPlayer.seekLocal(_restoredPosition!);
-          if (!isCurrent()) return;
-          _notifyStateChanged();
-          if (autoPlay) {
-            await _audioPlayer.resumeLocal();
-            if (!isCurrent()) return;
-          }
           _restoredPosition = null;
+          _notifyStateChanged();
         }
       } on TimeoutException {
         if (!isCurrent()) return;

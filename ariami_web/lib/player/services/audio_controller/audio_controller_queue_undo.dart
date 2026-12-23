@@ -81,6 +81,7 @@ extension _AudioControllerQueueUndo on AudioController {
       _shuffle = shuffle;
       _repeat = repeat;
       _sourceId = sourceId;
+      _invalidateConnectQueueCache();
       await _loadCurrent(autoplay: wasPlaying, initialPosition: position);
     };
   }
@@ -105,6 +106,7 @@ extension _AudioControllerQueueUndo on AudioController {
     // A fresh instance, so the resume match (by identity) never hits it.
     _queue.add(track.copyWith());
     _playOrder.insert(_orderPos, _queue.length - 1);
+    _invalidateConnectQueueCache();
     await _loadCurrent(autoplay: true);
     if (startPosition != null && startPosition > Duration.zero) {
       await seek(startPosition);

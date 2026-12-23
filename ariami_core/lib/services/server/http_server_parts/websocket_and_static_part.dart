@@ -190,7 +190,13 @@ extension AriamiHttpServerWebSocketAndStaticMethods on AriamiHttpServer {
       final jsonMessage = jsonDecode(rawMessage) as Map<String, dynamic>;
       final message = WsMessage.fromJson(jsonMessage);
 
-      print('WebSocket message received: ${message.type}');
+      if (message.type != AriamiConnectMessageType.state &&
+          message.type != WsMessageType.ping &&
+          message.type != AriamiConnectMessageType.queue &&
+          message.type != AriamiConnectMessageType.command &&
+          message.type != AriamiConnectMessageType.commandResult) {
+        print('WebSocket message received: ${message.type}');
+      }
 
       if (message.type == WsMessageType.identify) {
         final identifyMsg = IdentifyMessage.fromWsMessage(message);
@@ -359,10 +365,16 @@ extension AriamiHttpServerWebSocketAndStaticMethods on AriamiHttpServer {
   }
 
   void broadcastWebSocketMessage(WsMessage message) {
+    if (_webSocketClients.isEmpty) return;
     print(
         'Broadcasting ${message.type} to ${_webSocketClients.length} clients');
-    for (final client in List.from(_webSocketClients)) {
-      _sendWebSocketMessage(client, message);
+    final jsonString = jsonEncode(message.toJson());
+    for (final client in List<WebSocketChannel>.of(_webSocketClients)) {
+      try {
+        client.sink.add(jsonString);
+      } catch (e) {
+        print('Error sending WebSocket message: $e');
+      }
     }
   }
 

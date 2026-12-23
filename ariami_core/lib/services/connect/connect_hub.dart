@@ -82,11 +82,13 @@ class AriamiConnectHub {
   bool protocolV3Enabled;
 
   final Map<WebSocketChannel, _ConnectPeer> _peers = {};
+  final Map<String, Set<WebSocketChannel>> _userSockets = {};
   final Map<WebSocketChannel, Map<String, dynamic>> _pendingHellos = {};
   final Map<String, _ConnectSession> _sessions = {};
   final DateTime Function() _now;
   final Timer Function(Duration, void Function()) _timerFactory;
   Timer? _sweepTimer;
+  int _transferSeq = 0;
 
   /// Invoked after a device successfully renames itself, so the server can
   /// persist the new name and refresh presence/session records. The hub has
@@ -102,13 +104,14 @@ class AriamiConnectHub {
   }) {
     if (deviceId.isEmpty) return;
     final hello = _pendingHellos.remove(socket);
-    final duplicates = _peers.entries
-        .where((entry) =>
-            entry.value.userId == userId && entry.value.deviceId == deviceId)
-        .map((entry) => entry.key)
+    final userSockets =
+        _userSockets.putIfAbsent(userId, () => <WebSocketChannel>{});
+    final duplicates = userSockets
+        .where((existing) => _peers[existing]?.deviceId == deviceId)
         .toList(growable: false);
     for (final oldSocket in duplicates) {
       _peers.remove(oldSocket);
+      userSockets.remove(oldSocket);
       oldSocket.sink.close(4000, 'Replaced by a newer connection');
     }
     final peer = _ConnectPeer(
@@ -123,6 +126,7 @@ class AriamiConnectHub {
       supportedFeatures: _readSupportedFeatures(hello),
     );
     _peers[socket] = peer;
+    userSockets.add(socket);
     // Lazily start the sweep on the first peer instead of in the constructor:
     // the hub is a field initializer, so a constructor-started timer would
     // leak into every server instance (and every test) whether or not
@@ -130,7 +134,45 @@ class AriamiConnectHub {
     _sweepTimer ??= Timer.periodic(sweepInterval, (_) => _sweepStalePeers());
     final session = _sessions[userId];
     session?.idleTimer?.cancel();
-    if (session != null) session.idleTimer = null;
+    if (session != null) {
+      session.idleTimer = null;
+      // Rebind requester sockets and cancel any in-flight prepare targeted at
+      // the replaced socket (its replacement wiped local prepared state).
+      for (final pending in session.pendingCommands.values) {
+        if (pending.requesterDeviceId == deviceId) {
+          pending.requester = socket;
+        }
+      }
+      if (duplicates.isNotEmpty) {
+        final abandonedTargets = session.pendingTransfers.values
+            .where((transfer) => transfer.targetDeviceId == deviceId)
+            .toList(growable: false);
+        for (final transfer in abandonedTargets) {
+          _cancelTransfer(
+            userId,
+            session,
+            transfer,
+            reason: 'disconnect',
+            notifyTarget: false,
+          );
+          if (transfer.automatic) {
+            _continueAutomaticFailover(userId, session, transfer);
+          } else {
+            _sendError(
+              _requesterSocket(
+                  userId, transfer.requesterDeviceId, transfer.requester),
+              'DEVICE_OFFLINE',
+              'A device disconnected during handoff.',
+            );
+          }
+        }
+      }
+      for (final transfer in session.pendingTransfers.values) {
+        if (transfer.requesterDeviceId == deviceId) {
+          transfer.requester = socket;
+        }
+      }
+    }
     if (session?.activeDeviceId == deviceId) {
       // The player came back before an automatic handoff committed. Keep it as
       // the owner and cancel preparation that raced with its reconnect.
@@ -174,6 +216,7 @@ class AriamiConnectHub {
     _pendingHellos.remove(socket);
     final peer = _peers.remove(socket);
     if (peer != null) {
+      _removeSocketFromUserIndex(peer.userId, socket);
       final session = _sessions[peer.userId];
       final abandoned = session?.pendingTransfers.values
               .where((transfer) =>
@@ -192,7 +235,10 @@ class AriamiConnectHub {
         if (transfer.automatic) {
           _continueAutomaticFailover(peer.userId, session, transfer);
         } else {
-          _sendError(transfer.requester, 'DEVICE_OFFLINE',
+          _sendError(
+              _requesterSocket(
+                  peer.userId, transfer.requesterDeviceId, transfer.requester),
+              'DEVICE_OFFLINE',
               'A device disconnected during handoff.');
         }
       }
@@ -240,8 +286,17 @@ class AriamiConnectHub {
     }
   }
 
-  bool _hasPeers(String userId) =>
-      _peers.values.any((peer) => peer.userId == userId);
+  void _removeSocketFromUserIndex(String userId, WebSocketChannel socket) {
+    final sockets = _userSockets[userId];
+    if (sockets == null) return;
+    sockets.remove(socket);
+    if (sockets.isEmpty) _userSockets.remove(userId);
+  }
+
+  Iterable<WebSocketChannel> _socketsForUser(String userId) =>
+      _userSockets[userId] ?? const <WebSocketChannel>{};
+
+  bool _hasPeers(String userId) => _userSockets[userId]?.isNotEmpty ?? false;
 
   bool _hasPendingTransitions(_ConnectSession session) =>
       session.disconnectTimer?.isActive == true ||
@@ -294,6 +349,7 @@ class AriamiConnectHub {
     }
     _sessions.clear();
     _pendingHellos.clear();
+    _userSockets.clear();
     _peers.clear();
   }
 
@@ -320,17 +376,16 @@ class AriamiConnectHub {
     final shouldFailover = session.snapshot?.isPlaying == true &&
         session.snapshot?.queue.isNotEmpty == true;
     final candidates = shouldFailover
-        ? (_peers.entries
-            .where((entry) =>
-                entry.value.userId == userId &&
-                entry.value.canPlay &&
-                entry.value.deviceId != sourceDeviceId &&
-                session.lastControlAtByDevice
-                    .containsKey(entry.value.deviceId))
-            .map((entry) => _FailoverCandidate(
-                  deviceId: entry.value.deviceId,
-                  lastControlAt:
-                      session.lastControlAtByDevice[entry.value.deviceId]!,
+        ? (_socketsForUser(userId)
+            .map((socket) => _peers[socket])
+            .whereType<_ConnectPeer>()
+            .where((peer) =>
+                peer.canPlay &&
+                peer.deviceId != sourceDeviceId &&
+                session.lastControlAtByDevice.containsKey(peer.deviceId))
+            .map((peer) => _FailoverCandidate(
+                  deviceId: peer.deviceId,
+                  lastControlAt: session.lastControlAtByDevice[peer.deviceId]!,
                 ))
             .toList(growable: false)
           ..sort((a, b) {
@@ -425,7 +480,7 @@ class AriamiConnectHub {
     if (!message.type.startsWith('connect_')) return false;
     final data = message.data ?? const <String, dynamic>{};
     try {
-      validateConnectJsonShape(data);
+      _validateEnvelopeShape(message.type, data);
     } on FormatException catch (error) {
       _sendError(socket, 'INVALID_PAYLOAD', error.message);
       return true;
@@ -477,17 +532,12 @@ class AriamiConnectHub {
     }
     try {
       final raw = data['snapshot'];
-      final normalized = validateConnectSnapshotPayload(raw);
-      final parsed = AriamiPlaybackSnapshot.fromJson(
-        normalized,
-      );
-      if (parsed.castDeviceName != null &&
+      final snapshot = parseValidatedConnectSnapshot(raw, updatedAt: _now());
+      if (snapshot.castDeviceName != null &&
           !peer.supportedFeatures
               .contains(AriamiConnectFeature.preserveCastHandoff)) {
         throw const FormatException('Cast handoff was not negotiated');
       }
-      final snapshot = AriamiPlaybackSnapshot.fromJson(parsed.toJson())
-          .copyWith(updatedAt: _now());
       final activate = data['activate'] as bool? ?? false;
       final session = _sessions.putIfAbsent(peer.userId, _ConnectSession.new);
       if (!_acceptEpoch(session, data)) {
@@ -513,13 +563,30 @@ class AriamiConnectHub {
       }
       final previousSnapshot = session.snapshot;
       final queueChanged = _adoptQueue(session, snapshot);
+      final canonicalSnapshot = !queueChanged && session.queue != null
+          ? AriamiPlaybackSnapshot.fromValidatedQueue(
+              queue: session.queue!.tracks,
+              backingOrder: session.queue!.backingOrder,
+              currentIndex: snapshot.currentIndex,
+              positionMs: snapshot.positionMs,
+              durationMs: snapshot.durationMs,
+              isPlaying: snapshot.isPlaying,
+              shuffle: snapshot.shuffle,
+              repeatMode: snapshot.repeatMode,
+              volume: snapshot.volume,
+              sourceId: session.queue!.sourceId,
+              castDeviceName: snapshot.castDeviceName,
+              updatedAt: snapshot.updatedAt,
+            )
+          : snapshot;
       _adoptSemanticGeneration(
         session,
         data,
-        fallbackChanged:
-            queueChanged || _semanticStateChanged(previousSnapshot, snapshot),
+        fallbackChanged: () =>
+            queueChanged ||
+            _semanticStateChanged(previousSnapshot, canonicalSnapshot),
       );
-      session.snapshot = snapshot;
+      session.snapshot = canonicalSnapshot;
       session.revision++;
       if (queueChanged) _broadcastQueue(peer.userId, session);
       _broadcastState(peer.userId, session, except: socket);
@@ -528,6 +595,8 @@ class AriamiConnectHub {
       }
     } on FormatException catch (error) {
       _sendError(socket, 'INVALID_STATE', error.message);
+    } on TypeError {
+      _sendError(socket, 'INVALID_STATE', 'Invalid Connect state metadata.');
     }
   }
 
@@ -552,6 +621,25 @@ class AriamiConnectHub {
       if (sourceId != null && sourceId.length > kMaxConnectSourceIdLength) {
         throw const FormatException('Invalid Connect source');
       }
+      final fastSync =
+          peer.supportedFeatures.contains(AriamiConnectFeature.fastQueueSync);
+      Map<String, dynamic>? inlineStateData;
+      if (fastSync && data.containsKey('state') && data['state'] != null) {
+        final rawInlineState = data['state'];
+        if (rawInlineState is! Map) {
+          throw const FormatException('Invalid Connect inline state');
+        }
+        inlineStateData = Map<String, dynamic>.from(rawInlineState);
+        if (inlineStateData['castDeviceName'] != null &&
+            !peer.supportedFeatures
+                .contains(AriamiConnectFeature.preserveCastHandoff)) {
+          throw const FormatException('Cast handoff was not negotiated');
+        }
+        validateConnectSplitStatePayload(
+          inlineStateData,
+          allowEnvelopeKeys: false,
+        );
+      }
       final session = _sessions.putIfAbsent(peer.userId, _ConnectSession.new);
       if (!_acceptEpoch(session, data)) {
         _sendAuthoritativeState(socket, session);
@@ -572,31 +660,62 @@ class AriamiConnectHub {
         return;
       }
 
-      final queue = _ConnectQueueData(
+      final incomingQueue = _ConnectQueueData(
         tracks: List<Map<String, dynamic>>.unmodifiable(tracks),
         backingOrder: backingOrder,
         sourceId: sourceId,
       );
-      if (session.queue?.fingerprint != queue.fingerprint) {
+      final queueChanged = session.queue?.fingerprint != incomingQueue.fingerprint;
+      final queue = queueChanged || session.queue == null
+          ? incomingQueue
+          : session.queue!;
+      if (queueChanged) {
         session.queue = queue;
         session.queueCounter++;
-        _adoptSemanticGeneration(
-          session,
-          data,
-          fallbackChanged: true,
-        );
       } else {
-        session.queue = queue;
-        _adoptSemanticGeneration(
-          session,
-          data,
-          fallbackChanged: false,
-        );
+        session.queue ??= queue;
       }
-      // Echo the canonical counter to the owner. The sender deliberately waits
-      // for this acknowledgement before publishing state, so a reconnect or
-      // same-fingerprint takeover cannot guess the hub's counter.
-      _broadcastQueue(peer.userId, session);
+      final previousSnapshot = session.snapshot;
+      AriamiPlaybackSnapshot? inlineSnapshot;
+      if (inlineStateData != null) {
+        inlineSnapshot = AriamiPlaybackSnapshot.fromSplitState(
+          inlineStateData,
+          queue: queue.tracks,
+          backingOrder: queue.backingOrder,
+          sourceId: queue.sourceId,
+          updatedAt: _now(),
+        );
+        session.snapshot = inlineSnapshot;
+        session.revision++;
+      }
+      _adoptSemanticGeneration(
+        session,
+        data,
+        fallbackChanged: () =>
+            queueChanged ||
+            (inlineSnapshot != null &&
+                _semanticStateChanged(previousSnapshot, inlineSnapshot)),
+      );
+      if (fastSync) {
+        _broadcastQueue(peer.userId, session, except: socket);
+        if (inlineSnapshot != null) {
+          _broadcastState(peer.userId, session, except: socket);
+        }
+        _send(socket, AriamiConnectMessageType.queue, <String, dynamic>{
+          'ackOnly': true,
+          'activeDeviceId': session.activeDeviceId,
+          'ownerEpoch': session.ownerEpoch,
+          'queueCounter': session.queueCounter,
+          'queueFingerprint': queue.fingerprint,
+          'semanticGeneration': session.semanticGeneration,
+          if (inlineSnapshot != null) 'stateRevision': session.revision,
+        });
+      } else {
+        // Echo the canonical counter to the owner. The sender deliberately waits
+        // for this acknowledgement before publishing state, so a reconnect or
+        // same-fingerprint takeover cannot guess the hub's counter.
+        _broadcastQueue(peer.userId, session);
+      }
       if (activate && previousActive != session.activeDeviceId) {
         _broadcastDevices(peer.userId);
       }
@@ -615,6 +734,7 @@ class AriamiConnectHub {
               .contains(AriamiConnectFeature.preserveCastHandoff)) {
         throw const FormatException('Cast handoff was not negotiated');
       }
+      validateConnectSplitStatePayload(data);
       final session = _sessions.putIfAbsent(peer.userId, _ConnectSession.new);
       if (!_acceptEpoch(session, data)) {
         _sendAuthoritativeState(socket, session);
@@ -633,22 +753,25 @@ class AriamiConnectHub {
         _sendAuthoritativeState(socket, session);
         return;
       }
-      final snapshot = AriamiPlaybackSnapshot.fromJson(<String, dynamic>{
-        ...data,
-        'queue': queue.tracks,
-        'backingOrder': queue.backingOrder,
-        if (queue.sourceId != null) 'sourceId': queue.sourceId,
-      }).copyWith(updatedAt: _now());
+      final snapshot = AriamiPlaybackSnapshot.fromSplitState(
+        data,
+        queue: queue.tracks,
+        backingOrder: queue.backingOrder,
+        sourceId: queue.sourceId,
+        updatedAt: _now(),
+      );
       _adoptSemanticGeneration(
         session,
         data,
-        fallbackChanged: _semanticStateChanged(session.snapshot, snapshot),
+        fallbackChanged: () => _semanticStateChanged(session.snapshot, snapshot),
       );
       session.snapshot = snapshot;
       session.revision++;
       _broadcastState(peer.userId, session, except: socket);
     } on FormatException catch (error) {
       _sendError(socket, 'INVALID_STATE', error.message);
+    } on TypeError {
+      _sendError(socket, 'INVALID_STATE', 'Invalid Connect state metadata.');
     }
   }
 
@@ -661,9 +784,42 @@ class AriamiConnectHub {
       sourceId: snapshot.sourceId,
     );
     final changed = session.queue?.fingerprint != queue.fingerprint;
-    session.queue = queue;
-    if (changed) session.queueCounter++;
+    if (changed) {
+      session.queue = queue;
+      session.queueCounter++;
+    } else {
+      session.queue ??= queue;
+    }
     return changed;
+  }
+
+  /// Validates envelope shape while avoiding a redundant full-queue walk for
+  /// message types whose handlers strictly validate `tracks`/`snapshot` in one
+  /// pass (`connect_queue` and `connect_state`).
+  void _validateEnvelopeShape(String type, Map<String, dynamic> data) {
+    if (type != AriamiConnectMessageType.queue &&
+        type != AriamiConnectMessageType.state) {
+      validateConnectJsonShape(data);
+      return;
+    }
+    if (data.length > 32) {
+      throw const FormatException('Connect payload contains too many fields');
+    }
+    for (final entry in data.entries) {
+      final key = entry.key;
+      if (key.length > 64) {
+        throw const FormatException(
+            'Connect payload contains an invalid field');
+      }
+      if (type == AriamiConnectMessageType.queue &&
+          (key == 'tracks' || key == 'backingOrder')) {
+        continue;
+      }
+      if (type == AriamiConnectMessageType.state && key == 'snapshot') {
+        continue;
+      }
+      validateConnectJsonShape(entry.value, depth: 1);
+    }
   }
 
   void _handleCommand(
@@ -739,10 +895,9 @@ class AriamiConnectHub {
             command,
             data['arguments'] ?? const <String, dynamic>{},
           );
-          final fingerprint = jsonEncode(<String, dynamic>{
-            'command': command,
-            'arguments': arguments,
-          });
+          final fingerprint = canonicalConnectValueFingerprint(
+            <String, dynamic>{'command': command, 'arguments': arguments},
+          );
           if (fingerprint != existing.fingerprint) {
             throw const FormatException('Command payload changed');
           }
@@ -859,7 +1014,9 @@ class AriamiConnectHub {
     // prevents a handoff prepared concurrently with pause/seek/skip/queue
     // control from committing the older snapshot.
     session.semanticGeneration++;
-    final payload = immutableConnectJson(<String, dynamic>{
+    // `arguments` is already validated and deeply immutable; avoid re-walking
+    // a 5,000-track `play_context` graph on the server isolate.
+    final payload = Map<String, dynamic>.unmodifiable(<String, dynamic>{
       'commandId': commandId,
       'command': command,
       'arguments': arguments,
@@ -867,7 +1024,7 @@ class AriamiConnectHub {
       'activeDeviceId': session.activeDeviceId,
       'ownerEpoch': session.ownerEpoch,
       'semanticGeneration': session.semanticGeneration,
-    })! as Map<String, dynamic>;
+    });
     final pending = _PendingCommand(
       userId: peer.userId,
       requester: socket,
@@ -876,7 +1033,7 @@ class AriamiConnectHub {
       targetConnection: target.socket,
       ownerEpoch: session.ownerEpoch,
       payload: payload,
-      fingerprint: jsonEncode(<String, dynamic>{
+      fingerprint: canonicalConnectValueFingerprint(<String, dynamic>{
         'command': command,
         'arguments': arguments,
       }),
@@ -896,7 +1053,11 @@ class AriamiConnectHub {
         _rememberCommandResult(
             session, commandId, timedOut.requesterDeviceId, result);
         _send(
-            timedOut.requester, AriamiConnectMessageType.commandResult, result);
+          _requesterSocket(
+              timedOut.userId, timedOut.requesterDeviceId, timedOut.requester),
+          AriamiConnectMessageType.commandResult,
+          result,
+        );
       }
     });
     _deliverPendingCommand(session, commandId, pending);
@@ -979,7 +1140,12 @@ class AriamiConnectHub {
       pending.requesterDeviceId,
       result,
     );
-    _send(pending.requester, AriamiConnectMessageType.commandResult, result);
+    _send(
+      _requesterSocket(
+          pending.userId, pending.requesterDeviceId, pending.requester),
+      AriamiConnectMessageType.commandResult,
+      result,
+    );
   }
 
   void _handleCommandResult(_ConnectPeer peer, Map<String, dynamic> data) {
@@ -988,11 +1154,37 @@ class AriamiConnectHub {
     final session = _sessions[peer.userId];
     final formerOwnerPause = session?.pendingFormerOwnerPauses[commandId];
     if (formerOwnerPause != null &&
-        formerOwnerPause.targetDeviceId == peer.deviceId &&
-        _matchesEpoch(data, formerOwnerPause.ownerEpoch)) {
+        formerOwnerPause.targetDeviceId == peer.deviceId) {
+      if (data['ok'] == true) {
+        if (!_matchesEpoch(data, formerOwnerPause.ownerEpoch)) return;
+        formerOwnerPause.timeout?.cancel();
+        formerOwnerPause.timeout = null;
+        session!.pendingFormerOwnerPauses.remove(commandId);
+        return;
+      }
+      // Former owner failed to pause (e.g., transient audio-focus error, which
+      // may carry the older epoch because `_acceptAuthority` rejected before
+      // advancing). Retry with a short bounded delay while still inactive.
       formerOwnerPause.timeout?.cancel();
       formerOwnerPause.timeout = null;
-      if (data['ok'] == true) {
+      if (formerOwnerPause.attempts < 3 &&
+          session!.activeDeviceId != peer.deviceId) {
+        formerOwnerPause.timeout = _timerFactory(
+          const Duration(seconds: 1),
+          () {
+            if (session.pendingFormerOwnerPauses[commandId] ==
+                    formerOwnerPause &&
+                session.activeDeviceId != peer.deviceId) {
+              _deliverFormerOwnerPause(
+                peer.userId,
+                session,
+                commandId,
+                formerOwnerPause,
+              );
+            }
+          },
+        );
+      } else {
         session!.pendingFormerOwnerPauses.remove(commandId);
       }
       return;
@@ -1012,7 +1204,12 @@ class AriamiConnectHub {
         pending.requesterDeviceId,
         result,
       );
-      _send(pending.requester, AriamiConnectMessageType.commandResult, result);
+      _send(
+        _requesterSocket(
+            pending.userId, pending.requesterDeviceId, pending.requester),
+        AriamiConnectMessageType.commandResult,
+        result,
+      );
     }
   }
 
@@ -1094,7 +1291,10 @@ class AriamiConnectHub {
         transfer,
         reason: 'timeout',
       );
-      _sendError(transfer.requester, 'TRANSFER_TIMEOUT',
+      _sendError(
+          _requesterSocket(
+              peer.userId, transfer.requesterDeviceId, transfer.requester),
+          'TRANSFER_TIMEOUT',
           'The target device did not respond to the handoff.');
     }
     // A newer device choice wins over an in-flight picker action.
@@ -1106,7 +1306,10 @@ class AriamiConnectHub {
         transfer,
         reason: 'superseded',
       );
-      _sendError(transfer.requester, 'TRANSFER_SUPERSEDED',
+      _sendError(
+          _requesterSocket(
+              peer.userId, transfer.requesterDeviceId, transfer.requester),
+          'TRANSFER_SUPERSEDED',
           'A newer playback-device choice replaced this handoff.');
     }
     final snapshot = automaticSnapshot ?? session.snapshot;
@@ -1135,7 +1338,8 @@ class AriamiConnectHub {
       // the choice over an arbitrary connection-recency fallback.
       session.lastControlAtByDevice[peer.deviceId] = now;
     }
-    final transferId = '${_now().microsecondsSinceEpoch}-${peer.deviceId}';
+    final transferId =
+        '${++_transferSeq}-${_now().microsecondsSinceEpoch}-${peer.deviceId}';
     final preparedSnapshot = snapshot.compensated(_now());
     final pending = _PendingTransfer(
       id: transferId,
@@ -1162,7 +1366,10 @@ class AriamiConnectHub {
         if (timedOut.automatic) {
           _continueAutomaticFailover(peer.userId, session, timedOut);
         } else {
-          _sendError(timedOut.requester, 'TRANSFER_TIMEOUT',
+          _sendError(
+              _requesterSocket(
+                  peer.userId, timedOut.requesterDeviceId, timedOut.requester),
+              'TRANSFER_TIMEOUT',
               'The target device did not respond to the handoff.');
         }
       }
@@ -1172,7 +1379,9 @@ class AriamiConnectHub {
       'transferId': transferId,
       'sourceDeviceId': session.activeDeviceId,
       'targetDeviceId': targetId,
-      'snapshot': preparedSnapshot.toJson(
+      'snapshot': _snapshotJsonForPeer(
+        preparedSnapshot,
+        target.peer,
         includeBackingOrder:
             target.peer.protocolVersion >= AriamiConnectProtocol.v3,
       ),
@@ -1200,7 +1409,10 @@ class AriamiConnectHub {
       if (transfer.automatic) {
         session.failover = null;
       } else {
-        _sendError(transfer.requester, 'STALE_OWNER_EPOCH',
+        _sendError(
+            _requesterSocket(
+                peer.userId, transfer.requesterDeviceId, transfer.requester),
+            'STALE_OWNER_EPOCH',
             'Playback ownership changed before that handoff completed.');
       }
       return;
@@ -1224,7 +1436,10 @@ class AriamiConnectHub {
       if (transfer.automatic) {
         _continueAutomaticFailover(peer.userId, session, transfer);
       } else {
-        _sendError(transfer.requester, 'TRANSFER_STATE_CHANGED',
+        _sendError(
+            _requesterSocket(
+                peer.userId, transfer.requesterDeviceId, transfer.requester),
+            'TRANSFER_STATE_CHANGED',
             'Playback changed while that handoff was preparing.');
       }
       return;
@@ -1239,7 +1454,8 @@ class AriamiConnectHub {
         _continueAutomaticFailover(peer.userId, session, transfer);
       } else {
         _sendError(
-            transfer.requester,
+            _requesterSocket(
+                peer.userId, transfer.requesterDeviceId, transfer.requester),
             'TRANSFER_FAILED',
             data['message'] as String? ??
                 'The target device could not start playback.');
@@ -1255,29 +1471,36 @@ class AriamiConnectHub {
     );
     session.snapshot = transfer.snapshot.compensated(_now());
     session.revision++;
-    for (final entry in _peers.entries) {
-      if (entry.value.userId == peer.userId) {
-        _send(entry.key, AriamiConnectMessageType.transfer, <String, dynamic>{
+    final encodedByCohort = <int, String>{};
+    for (final targetSocket in _socketsForUser(peer.userId)) {
+      final targetPeer = _peers[targetSocket];
+      if (targetPeer == null) continue;
+      final isV3 = targetPeer.protocolVersion >= AriamiConnectProtocol.v3;
+      final hasCast = targetPeer.supportedFeatures
+          .contains(AriamiConnectFeature.preserveCastHandoff);
+      final cohortKey = (isV3 ? 2 : 0) | (hasCast ? 1 : 0);
+      final encoded = encodedByCohort.putIfAbsent(
+        cohortKey,
+        () => _encodeFrame(AriamiConnectMessageType.transfer, <String, dynamic>{
           'phase': 'commit',
           'transferId': transfer.id,
           'sourceDeviceId': transfer.sourceDeviceId,
           'targetDeviceId': transfer.targetDeviceId,
           'snapshot': _snapshotJsonForPeer(
             session.snapshot!,
-            entry.value,
-            includeBackingOrder:
-                entry.value.protocolVersion >= AriamiConnectProtocol.v3,
+            targetPeer,
+            includeBackingOrder: isV3,
           ),
-          if (entry.value.protocolVersion >= AriamiConnectProtocol.v3)
-            'queueCounter': session.queueCounter,
-          if (entry.value.protocolVersion >= AriamiConnectProtocol.v3)
+          if (isV3) 'queueCounter': session.queueCounter,
+          if (isV3)
             'stateRevision': session.revision
           else
             'revision': session.revision,
           'ownerEpoch': session.ownerEpoch,
           'semanticGeneration': session.semanticGeneration,
-        });
-      }
+        }),
+      );
+      _sendEncoded(targetSocket, encoded);
     }
     _broadcastDevices(peer.userId);
   }
@@ -1295,8 +1518,9 @@ class AriamiConnectHub {
     }
     // A device may own several sockets (library sync + Connect); keep every
     // peer for this device consistent.
-    for (final other in _peers.values) {
-      if (other.userId == peer.userId && other.deviceId == peer.deviceId) {
+    for (final userSocket in _socketsForUser(peer.userId)) {
+      final other = _peers[userSocket];
+      if (other != null && other.deviceId == peer.deviceId) {
         other.deviceName = name;
       }
     }
@@ -1383,59 +1607,159 @@ class AriamiConnectHub {
       features.toList(growable: false)..sort();
 
   void _broadcastDevices(String userId) {
-    final payload = <String, dynamic>{
+    final sockets = _socketsForUser(userId);
+    if (sockets.isEmpty) return;
+    final encoded = _encodeFrame(AriamiConnectMessageType.devices, <String, dynamic>{
       'devices': _deviceJson(userId),
       'activeDeviceId': _sessions[userId]?.activeDeviceId,
       'ownerEpoch': _sessions[userId]?.ownerEpoch ?? 0,
       'semanticGeneration': _sessions[userId]?.semanticGeneration ?? 0,
-    };
-    for (final entry in _peers.entries) {
-      if (entry.value.userId == userId && entry.value.canPlay) {
-        _send(entry.key, AriamiConnectMessageType.devices, payload);
+    });
+    for (final socket in sockets) {
+      final peer = _peers[socket];
+      if (peer != null && peer.canPlay) {
+        _sendEncoded(socket, encoded);
       }
     }
   }
 
   void _broadcastState(String userId, _ConnectSession session,
       {WebSocketChannel? except}) {
-    for (final entry in _peers.entries) {
-      if (entry.key != except && entry.value.userId == userId) {
-        _sendState(entry.key, entry.value, session);
-      }
+    final snapshot = session.snapshot;
+    if (snapshot == null) return;
+    final sockets = _socketsForUser(userId);
+    if (sockets.isEmpty) return;
+    final encodedByCohort = <int, String>{};
+    for (final socket in sockets) {
+      if (socket == except) continue;
+      final peer = _peers[socket];
+      if (peer == null) continue;
+      final isV3 = peer.protocolVersion >= AriamiConnectProtocol.v3;
+      final hasCast = peer.supportedFeatures
+          .contains(AriamiConnectFeature.preserveCastHandoff);
+      final cohortKey = (isV3 ? 2 : 0) | (hasCast ? 1 : 0);
+      final encoded = encodedByCohort.putIfAbsent(
+        cohortKey,
+        () => _encodeStateForPeer(peer, session),
+      );
+      _sendEncoded(socket, encoded);
     }
   }
 
   void _broadcastQueue(String userId, _ConnectSession session,
       {WebSocketChannel? except}) {
-    for (final entry in _peers.entries) {
-      if (entry.key != except &&
-          entry.value.userId == userId &&
-          entry.value.protocolVersion >= AriamiConnectProtocol.v3) {
-        _sendQueue(entry.key, session);
+    final queue = session.queue;
+    if (queue == null) return;
+    final sockets = _socketsForUser(userId);
+    if (sockets.isEmpty) return;
+    String? encoded;
+    for (final socket in sockets) {
+      if (socket == except) continue;
+      final peer = _peers[socket];
+      if (peer == null || peer.protocolVersion < AriamiConnectProtocol.v3) {
+        continue;
       }
+      encoded ??= _encodeQueue(session);
+      _sendEncoded(socket, encoded);
     }
   }
 
-  void _sendQueue(WebSocketChannel socket, _ConnectSession session) {
-    final queue = session.queue;
-    if (queue == null) return;
-    _send(socket, AriamiConnectMessageType.queue, <String, dynamic>{
-      'activeDeviceId': session.activeDeviceId,
-      'ownerEpoch': session.ownerEpoch,
-      'queueCounter': session.queueCounter,
-      'semanticGeneration': session.semanticGeneration,
-      'tracks': queue.tracks,
-      'backingOrder': queue.backingOrder,
-      if (queue.sourceId != null) 'sourceId': queue.sourceId,
-    });
+  String _encodeQueue(_ConnectSession session) {
+    final queue = session.queue!;
+    final buffer = StringBuffer('{"type":"')
+      ..write(AriamiConnectMessageType.queue)
+      ..write('","data":{"activeDeviceId":')
+      ..write(jsonEncode(session.activeDeviceId))
+      ..write(',"ownerEpoch":')
+      ..write(session.ownerEpoch)
+      ..write(',"queueCounter":')
+      ..write(session.queueCounter)
+      ..write(',"semanticGeneration":')
+      ..write(session.semanticGeneration)
+      ..write(',"tracks":')
+      ..write(queue.encodedTracksJson)
+      ..write(',"backingOrder":')
+      ..write(queue.encodedBackingOrderJson);
+    if (queue.sourceId != null) {
+      buffer
+        ..write(',"sourceId":')
+        ..write(jsonEncode(queue.sourceId));
+    }
+    buffer
+      ..write('},"timestamp":')
+      ..write(jsonEncode(DateTime.now().toIso8601String()))
+      ..write('}');
+    return buffer.toString();
   }
 
-  void _sendState(
-      WebSocketChannel socket, _ConnectPeer peer, _ConnectSession session) {
-    final snapshot = session.snapshot;
-    if (snapshot == null) return;
+  void _sendQueue(WebSocketChannel socket, _ConnectSession session) {
+    if (session.queue == null) return;
+    _sendEncoded(socket, _encodeQueue(session));
+  }
+
+  String _encodeV2SnapshotJson(
+    AriamiPlaybackSnapshot snapshot,
+    _ConnectPeer peer, {
+    _ConnectQueueData? cachedQueue,
+    bool includeBackingOrder = false,
+  }) {
+    final canUseCached = cachedQueue != null &&
+        identical(snapshot.queue, cachedQueue.tracks) &&
+        (!includeBackingOrder ||
+            identical(snapshot.backingOrder, cachedQueue.backingOrder));
+    if (!canUseCached) {
+      return jsonEncode(_snapshotJsonForPeer(
+        snapshot,
+        peer,
+        includeBackingOrder: includeBackingOrder,
+      ));
+    }
+    final includeCast = snapshot.castDeviceName != null &&
+        peer.supportedFeatures
+            .contains(AriamiConnectFeature.preserveCastHandoff);
+    final buffer = StringBuffer('{"queue":')
+      ..write(cachedQueue.encodedTracksJson);
+    if (includeBackingOrder) {
+      buffer
+        ..write(',"backingOrder":')
+        ..write(cachedQueue.encodedBackingOrderJson);
+    }
+    buffer
+      ..write(',"currentIndex":')
+      ..write(snapshot.currentIndex)
+      ..write(',"positionMs":')
+      ..write(snapshot.positionMs)
+      ..write(',"durationMs":')
+      ..write(snapshot.durationMs)
+      ..write(',"isPlaying":')
+      ..write(snapshot.isPlaying)
+      ..write(',"shuffle":')
+      ..write(snapshot.shuffle)
+      ..write(',"repeatMode":')
+      ..write(jsonEncode(snapshot.repeatMode))
+      ..write(',"volume":')
+      ..write(snapshot.volume);
+    if (snapshot.sourceId != null) {
+      buffer
+        ..write(',"sourceId":')
+        ..write(jsonEncode(snapshot.sourceId));
+    }
+    if (includeCast) {
+      buffer
+        ..write(',"castDeviceName":')
+        ..write(jsonEncode(snapshot.castDeviceName));
+    }
+    buffer
+      ..write(',"updatedAt":')
+      ..write(jsonEncode((snapshot.updatedAt ?? _now()).toIso8601String()))
+      ..write('}');
+    return buffer.toString();
+  }
+
+  String _encodeStateForPeer(_ConnectPeer peer, _ConnectSession session) {
+    final snapshot = session.snapshot!;
     if (peer.protocolVersion >= AriamiConnectProtocol.v3) {
-      _send(socket, AriamiConnectMessageType.state, <String, dynamic>{
+      return _encodeFrame(AriamiConnectMessageType.state, <String, dynamic>{
         'activeDeviceId': session.activeDeviceId,
         'ownerEpoch': session.ownerEpoch,
         'queueCounter': session.queueCounter,
@@ -1454,15 +1778,33 @@ class AriamiConnectHub {
         'stateRevision': session.revision,
         'updatedAt': (snapshot.updatedAt ?? _now()).toIso8601String(),
       });
-      return;
     }
-    _send(socket, AriamiConnectMessageType.state, <String, dynamic>{
-      'activeDeviceId': session.activeDeviceId,
-      'snapshot': _snapshotJsonForPeer(snapshot, peer),
-      'revision': session.revision,
-      'ownerEpoch': session.ownerEpoch,
-      'semanticGeneration': session.semanticGeneration,
-    });
+    final buffer = StringBuffer('{"type":"')
+      ..write(AriamiConnectMessageType.state)
+      ..write('","data":{"activeDeviceId":')
+      ..write(jsonEncode(session.activeDeviceId))
+      ..write(',"snapshot":')
+      ..write(_encodeV2SnapshotJson(
+        snapshot,
+        peer,
+        cachedQueue: session.queue,
+      ))
+      ..write(',"revision":')
+      ..write(session.revision)
+      ..write(',"ownerEpoch":')
+      ..write(session.ownerEpoch)
+      ..write(',"semanticGeneration":')
+      ..write(session.semanticGeneration)
+      ..write('},"timestamp":')
+      ..write(jsonEncode(DateTime.now().toIso8601String()))
+      ..write('}');
+    return buffer.toString();
+  }
+
+  void _sendState(
+      WebSocketChannel socket, _ConnectPeer peer, _ConnectSession session) {
+    if (session.snapshot == null) return;
+    _sendEncoded(socket, _encodeStateForPeer(peer, session));
   }
 
   Map<String, dynamic> _snapshotJsonForPeer(
@@ -1495,7 +1837,7 @@ class AriamiConnectHub {
   void _adoptSemanticGeneration(
     _ConnectSession session,
     Map<String, dynamic> data, {
-    required bool fallbackChanged,
+    required bool Function() fallbackChanged,
   }) {
     final raw = data['semanticGeneration'];
     if (raw is num && raw == raw.toInt() && raw.toInt() >= 0) {
@@ -1504,7 +1846,7 @@ class AriamiConnectHub {
       }
       return;
     }
-    if (fallbackChanged) session.semanticGeneration++;
+    if (fallbackChanged()) session.semanticGeneration++;
   }
 
   bool _semanticStateChanged(
@@ -1512,12 +1854,15 @@ class AriamiConnectHub {
     AriamiPlaybackSnapshot next,
   ) {
     if (previous == null) return true;
-    if (previous.queueFingerprint != next.queueFingerprint ||
+    final sameQueueRef = identical(previous.queue, next.queue) &&
+        identical(previous.backingOrder, next.backingOrder) &&
+        previous.sourceId == next.sourceId;
+    if ((!sameQueueRef && previous.queueFingerprint != next.queueFingerprint) ||
         previous.currentIndex != next.currentIndex ||
         previous.isPlaying != next.isPlaying ||
         previous.shuffle != next.shuffle ||
         previous.repeatMode != next.repeatMode ||
-        previous.volume != next.volume ||
+        (previous.volume - next.volume).abs() > kConnectVolumeEpsilon ||
         previous.castDeviceName != next.castDeviceName) {
       return true;
     }
@@ -1589,8 +1934,15 @@ class AriamiConnectHub {
         entry.value.requesterDeviceId,
         result,
       );
-      _send(entry.value.requester, AriamiConnectMessageType.commandResult,
-          result);
+      _send(
+        _requesterSocket(
+          entry.value.userId,
+          entry.value.requesterDeviceId,
+          entry.value.requester,
+        ),
+        AriamiConnectMessageType.commandResult,
+        result,
+      );
     }
 
     // A prepare belongs to the epoch whose snapshot it carries. A takeover
@@ -1604,7 +1956,10 @@ class AriamiConnectHub {
         transfer,
         reason: 'stale_owner',
       );
-      _sendError(transfer.requester, 'STALE_OWNER_EPOCH',
+      _sendError(
+          _requesterSocket(
+              userId, transfer.requesterDeviceId, transfer.requester),
+          'STALE_OWNER_EPOCH',
           'Playback ownership changed before that handoff completed.');
     }
 
@@ -1712,6 +2067,7 @@ class AriamiConnectHub {
   ) {
     final former = _peerForDevice(userId, pending.targetDeviceId);
     if (former == null) return;
+    pending.attempts++;
     pending.timeout?.cancel();
     pending.timeout = _timerFactory(commandTimeout, () {
       if (session.pendingFormerOwnerPauses[commandId] == pending) {
@@ -1744,8 +2100,10 @@ class AriamiConnectHub {
 
   List<Map<String, dynamic>> _deviceJson(String userId) {
     final activeId = _sessions[userId]?.activeDeviceId;
-    final result = _peers.values
-        .where((peer) => peer.userId == userId && peer.canPlay)
+    final result = _socketsForUser(userId)
+        .map((socket) => _peers[socket])
+        .whereType<_ConnectPeer>()
+        .where((peer) => peer.canPlay)
         .map((peer) => <String, dynamic>{
               'id': peer.deviceId,
               'name': peer.deviceName,
@@ -1775,20 +2133,35 @@ class AriamiConnectHub {
     WsMessage message, {
     String? exceptDeviceId,
   }) {
-    for (final entry in _peers.entries) {
-      final peer = entry.value;
-      if (peer.userId != userId) continue;
+    final sockets = _socketsForUser(userId);
+    if (sockets.isEmpty) return;
+    String? encoded;
+    for (final socket in sockets) {
+      final peer = _peers[socket];
+      if (peer == null) continue;
       if (exceptDeviceId != null && peer.deviceId == exceptDeviceId) continue;
-      _send(entry.key, message.type, message.data ?? const <String, dynamic>{});
+      encoded ??= _encodeFrame(
+        message.type,
+        message.data ?? const <String, dynamic>{},
+      );
+      _sendEncoded(socket, encoded);
     }
   }
+
+  WebSocketChannel _requesterSocket(
+    String userId,
+    String deviceId,
+    WebSocketChannel fallback,
+  ) =>
+      _peerForDevice(userId, deviceId)?.socket ?? fallback;
 
   ({WebSocketChannel socket, _ConnectPeer peer})? _peerForDevice(
       String userId, String? deviceId) {
     if (deviceId == null) return null;
-    for (final entry in _peers.entries) {
-      if (entry.value.userId == userId && entry.value.deviceId == deviceId) {
-        return (socket: entry.key, peer: entry.value);
+    for (final socket in _socketsForUser(userId)) {
+      final peer = _peers[socket];
+      if (peer != null && peer.deviceId == deviceId) {
+        return (socket: socket, peer: peer);
       }
     }
     return null;
@@ -1798,12 +2171,19 @@ class AriamiConnectHub {
       _send(socket, AriamiConnectMessageType.error,
           <String, dynamic>{'code': code, 'message': message});
 
-  void _send(WebSocketChannel socket, String type, Map<String, dynamic> data) {
+  String _encodeFrame(String type, Map<String, dynamic> data) =>
+      jsonEncode(WsMessage(type: type, data: data).toJson());
+
+  void _sendEncoded(WebSocketChannel socket, String encoded) {
     try {
-      socket.sink.add(jsonEncode(WsMessage(type: type, data: data).toJson()));
+      socket.sink.add(encoded);
     } catch (_) {
       // Normal socket completion removes dead peers.
     }
+  }
+
+  void _send(WebSocketChannel socket, String type, Map<String, dynamic> data) {
+    _sendEncoded(socket, _encodeFrame(type, data));
   }
 }
 
@@ -1886,6 +2266,11 @@ class _ConnectQueueData {
   final List<int> backingOrder;
   final String? sourceId;
   final String fingerprint;
+
+  /// Lazily pre-serialized immutable queue fragments reused across broadcasts,
+  /// late-joining welcomes, and mixed-fleet v2 progress ticks.
+  late final String encodedTracksJson = jsonEncode(tracks);
+  late final String encodedBackingOrderJson = jsonEncode(backingOrder);
 }
 
 class _PendingCommand {
@@ -1930,6 +2315,7 @@ class _PendingFormerOwnerPause {
   final String targetDeviceId;
   final int ownerEpoch;
   final String requestedBy;
+  int attempts = 0;
   Timer? timeout;
 }
 
@@ -1950,7 +2336,7 @@ class _PendingTransfer {
   final String id;
   final String? sourceDeviceId;
   final String targetDeviceId;
-  final WebSocketChannel requester;
+  WebSocketChannel requester;
   final String requesterDeviceId;
   final AriamiPlaybackSnapshot snapshot;
   final DateTime createdAt;

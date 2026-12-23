@@ -4,7 +4,8 @@
 /// tokens. Every playback device requests its own short-lived stream ticket.
 library;
 
-import 'dart:convert';
+import 'dart:collection';
+import 'dart:typed_data';
 
 /// Protocol versions this client can speak, in preference order.
 ///
@@ -39,9 +40,13 @@ class AriamiConnectMessageType {
 /// older strict snapshot decoders that still speak the same Connect version.
 class AriamiConnectFeature {
   static const preserveCastHandoff = 'preserve_cast_handoff';
+  static const fastQueueSync = 'fast_queue_sync';
 
-  static const supported = <String>{preserveCastHandoff};
+  static const supported = <String>{preserveCastHandoff, fastQueueSync};
 }
+
+/// Float comparison epsilon for volume changes (absorbs Cast float32 jitter).
+const double kConnectVolumeEpsilon = 0.005;
 
 /// Sized to fit the largest supported 5,000-track state and `play_context`
 /// messages (about 7.63 MB measured). Eight MiB keeps that maximum valid while
@@ -65,10 +70,38 @@ const int kMaxConnectTrackStringLength = 1024;
 /// metadata that the track rules accept.
 const int kMaxConnectStringLength = 2048;
 
-/// Checks the encoded byte ceiling without decoding JSON.
+/// Checks the encoded UTF-8 byte ceiling without allocating a buffer.
 bool isConnectRawMessageWithinLimit(Object? raw) {
-  if (raw is! String || raw.length > kMaxConnectRawMessageBytes) return false;
-  return utf8.encode(raw).length <= kMaxConnectRawMessageBytes;
+  if (raw is! String) return false;
+  final length = raw.length;
+  if (length > kMaxConnectRawMessageBytes) return false;
+  if (length * 3 <= kMaxConnectRawMessageBytes) return true;
+  return _utf8ByteLengthWithinLimit(raw, kMaxConnectRawMessageBytes);
+}
+
+bool _utf8ByteLengthWithinLimit(String value, int limit) {
+  var bytes = 0;
+  final length = value.length;
+  for (var i = 0; i < length; i++) {
+    final cu = value.codeUnitAt(i);
+    if (cu <= 0x7F) {
+      bytes += 1;
+    } else if (cu <= 0x7FF) {
+      bytes += 2;
+    } else if (cu >= 0xD800 && cu <= 0xDBFF && i + 1 < length) {
+      final next = value.codeUnitAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    if (bytes > limit) return false;
+  }
+  return true;
 }
 
 /// Longest device display name accepted by the server and rename UIs.
@@ -223,53 +256,124 @@ Map<String, dynamic> validateConnectTrackPayload(Object? raw) {
   if (raw is! Map || raw.length > kMaxConnectTrackFields) {
     throw const FormatException('Invalid Connect track');
   }
-  final track = Map<String, dynamic>.from(raw);
-  for (final entry in track.entries) {
-    if (entry.key.length > kMaxConnectTrackFieldNameLength) {
+  final copy = <String, dynamic>{};
+  String? id;
+  for (final entry in raw.entries) {
+    final key = entry.key;
+    if (key is! String || key.length > kMaxConnectTrackFieldNameLength) {
       throw const FormatException('Invalid Connect track field');
     }
     final value = entry.value;
     if (value is String) {
-      final maximum = switch (entry.key) {
-        'id' || 'albumId' => 64,
-        'modifiedTime' => 64,
+      final maximum = switch (key) {
+        'id' || 'albumId' || 'modifiedTime' => 64,
         'genre' => 256,
         'title' || 'album' || 'artist' || 'albumArtist' => 512,
         _ => kMaxConnectTrackStringLength,
       };
       if (value.length > maximum) {
-        throw FormatException('Connect track ${entry.key} is too long');
+        throw FormatException('Connect track $key is too long');
       }
+      if (key == 'id') id = value;
     } else if (value != null && value is! num && value is! bool) {
       throw const FormatException('Invalid nested Connect track metadata');
     }
+    copy[key] = value;
   }
-  final id = track['id'];
-  if (id is! String || id.isEmpty) {
+  if (id == null || id.isEmpty) {
     throw const FormatException('Invalid Connect track');
   }
-  return Map<String, dynamic>.unmodifiable(track);
+  return UnmodifiableMapView<String, dynamic>(copy);
 }
 
-/// Validates the complete snapshot shape used only by v2 state, handoff and
-/// `play_context`. The latter deliberately fails as one bounded message; it is
-/// not chunked or uploaded out of band.
-Map<String, dynamic> validateConnectSnapshotPayload(Object? raw) {
+bool _isBoundedConnectInt(Object? value, int min, int max) =>
+    value is num &&
+    value.isFinite &&
+    value == value.toInt() &&
+    value >= min &&
+    value <= max;
+
+const Set<String> _kConnectSplitStateScalarKeys = <String>{
+  'currentIndex',
+  'positionMs',
+  'durationMs',
+  'isPlaying',
+  'shuffle',
+  'repeatMode',
+  'volume',
+  'castDeviceName',
+  'updatedAt',
+};
+
+const Set<String> _kConnectSplitStateEnvelopeKeys = <String>{
+  ..._kConnectSplitStateScalarKeys,
+  'queueCounter',
+  'ownerEpoch',
+  'semanticGeneration',
+  'stateRevision',
+};
+
+/// Validates scalar playback fields for v3 `connect_state` and `fast_queue_sync`
+/// inline state without touching or copying the queue.
+void validateConnectSplitStatePayload(
+  Map<String, dynamic> data, {
+  bool allowEnvelopeKeys = true,
+}) {
+  final allowed = allowEnvelopeKeys
+      ? _kConnectSplitStateEnvelopeKeys
+      : _kConnectSplitStateScalarKeys;
+  if (!allowed.containsAll(data.keys)) {
+    throw const FormatException('Invalid Connect state fields');
+  }
+  final castDeviceName = data['castDeviceName'];
+  if (castDeviceName != null &&
+      (castDeviceName is! String || castDeviceName.length > 256)) {
+    throw const FormatException('Invalid Connect cast device name');
+  }
+  if ((data.containsKey('currentIndex') &&
+          !_isBoundedConnectInt(
+            data['currentIndex'],
+            -1,
+            AriamiPlaybackSnapshot.maxQueueLength - 1,
+          )) ||
+      (data.containsKey('positionMs') &&
+          !_isBoundedConnectInt(data['positionMs'], 0, 86400000)) ||
+      (data.containsKey('durationMs') &&
+          !_isBoundedConnectInt(data['durationMs'], 0, 86400000)) ||
+      (data.containsKey('isPlaying') && data['isPlaying'] is! bool) ||
+      (data.containsKey('shuffle') && data['shuffle'] is! bool)) {
+    throw const FormatException('Invalid Connect snapshot state');
+  }
+  final repeatMode = data['repeatMode'];
+  if (repeatMode != null && !const {'off', 'all', 'one'}.contains(repeatMode)) {
+    throw const FormatException('Invalid Connect repeat mode');
+  }
+  final volume = data['volume'];
+  if (volume != null &&
+      (volume is! num || !volume.isFinite || volume < 0 || volume > 1)) {
+    throw const FormatException('Invalid Connect volume');
+  }
+  final updatedAt = data['updatedAt'];
+  if (updatedAt != null &&
+      (updatedAt is! String ||
+          updatedAt.length > 64 ||
+          DateTime.tryParse(updatedAt) == null)) {
+    throw const FormatException('Invalid Connect timestamp');
+  }
+}
+
+/// Validates and parses a complete v2 snapshot in a single pass.
+AriamiPlaybackSnapshot parseValidatedConnectSnapshot(
+  Object? raw, {
+  DateTime? updatedAt,
+}) {
   if (raw is! Map) throw const FormatException('Missing snapshot');
   final snapshot = Map<String, dynamic>.from(raw);
   const allowed = <String>{
     'queue',
     'backingOrder',
-    'currentIndex',
-    'positionMs',
-    'durationMs',
-    'isPlaying',
-    'shuffle',
-    'repeatMode',
-    'volume',
     'sourceId',
-    'castDeviceName',
-    'updatedAt',
+    ..._kConnectSplitStateScalarKeys,
   };
   if (!allowed.containsAll(snapshot.keys)) {
     throw const FormatException('Invalid Connect snapshot fields');
@@ -290,55 +394,30 @@ Map<String, dynamic> validateConnectSnapshotPayload(Object? raw) {
       (sourceId is! String || sourceId.length > kMaxConnectSourceIdLength)) {
     throw const FormatException('Invalid Connect source');
   }
-  final castDeviceName = snapshot['castDeviceName'];
-  if (castDeviceName != null &&
-      (castDeviceName is! String || castDeviceName.length > 256)) {
-    throw const FormatException('Invalid Connect cast device name');
-  }
-  bool isBoundedInt(Object? value, int min, int max) =>
-      value is num &&
-      value.isFinite &&
-      value == value.toInt() &&
-      value >= min &&
-      value <= max;
+  validateConnectSplitStatePayload(
+    <String, dynamic>{
+      for (final key in _kConnectSplitStateScalarKeys)
+        if (snapshot.containsKey(key)) key: snapshot[key],
+    },
+    allowEnvelopeKeys: false,
+  );
+  return AriamiPlaybackSnapshot.fromSplitState(
+    snapshot,
+    queue: List<Map<String, dynamic>>.unmodifiable(queue),
+    backingOrder: backingOrder,
+    sourceId: sourceId as String?,
+    updatedAt: updatedAt,
+  );
+}
 
-  if ((snapshot.containsKey('currentIndex') &&
-          !isBoundedInt(
-            snapshot['currentIndex'],
-            -1,
-            AriamiPlaybackSnapshot.maxQueueLength - 1,
-          )) ||
-      (snapshot.containsKey('positionMs') &&
-          !isBoundedInt(snapshot['positionMs'], 0, 86400000)) ||
-      (snapshot.containsKey('durationMs') &&
-          !isBoundedInt(snapshot['durationMs'], 0, 86400000)) ||
-      (snapshot.containsKey('isPlaying') && snapshot['isPlaying'] is! bool) ||
-      (snapshot.containsKey('shuffle') && snapshot['shuffle'] is! bool)) {
-    throw const FormatException('Invalid Connect snapshot state');
-  }
-  final repeatMode = snapshot['repeatMode'];
-  if (repeatMode != null && !const {'off', 'all', 'one'}.contains(repeatMode)) {
-    throw const FormatException('Invalid Connect repeat mode');
-  }
-  final volume = snapshot['volume'];
-  if (volume != null &&
-      (volume is! num || !volume.isFinite || volume < 0 || volume > 1)) {
-    throw const FormatException('Invalid Connect volume');
-  }
-  final updatedAt = snapshot['updatedAt'];
-  if (updatedAt != null &&
-      (updatedAt is! String ||
-          updatedAt.length > 64 ||
-          DateTime.tryParse(updatedAt) == null)) {
-    throw const FormatException('Invalid Connect timestamp');
-  }
-  final parsed = AriamiPlaybackSnapshot.fromJson(<String, dynamic>{
-    ...snapshot,
-    'queue': queue,
-    'backingOrder': backingOrder,
-  });
+/// Validates the complete snapshot shape used only by v2 state, handoff and
+/// `play_context`. The latter deliberately fails as one bounded message; it is
+/// not chunked or uploaded out of band.
+Map<String, dynamic> validateConnectSnapshotPayload(Object? raw) {
+  final parsed = parseValidatedConnectSnapshot(raw);
+  final hasBackingOrder = raw is Map && raw.containsKey('backingOrder');
   return Map<String, dynamic>.unmodifiable(
-    parsed.toJson(includeBackingOrder: snapshot.containsKey('backingOrder')),
+    parsed.toJson(includeBackingOrder: hasBackingOrder),
   );
 }
 
@@ -662,6 +741,7 @@ class AriamiPlaybackSnapshot {
     required List<int> backingOrder,
     required String? sourceId,
     String? castDeviceName,
+    DateTime? updatedAt,
   }) {
     if (queue.length > maxQueueLength || backingOrder.length != queue.length) {
       throw const FormatException('Invalid Connect queue state');
@@ -685,7 +765,8 @@ class AriamiPlaybackSnapshot {
       volume: ((json['volume'] as num?)?.toDouble() ?? 1).clamp(0.0, 1.0),
       sourceId: sourceId,
       castDeviceName: castDeviceName ?? json['castDeviceName'] as String?,
-      updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? ''),
+      updatedAt:
+          updatedAt ?? DateTime.tryParse(json['updatedAt'] as String? ?? ''),
     );
   }
 
@@ -712,6 +793,7 @@ class AriamiPlaybackSnapshot {
     String? repeatMode,
     double? volume,
     String? castDeviceName,
+    bool clearCastDeviceName = false,
     DateTime? updatedAt,
   }) =>
       AriamiPlaybackSnapshot._validated(
@@ -725,7 +807,9 @@ class AriamiPlaybackSnapshot {
         repeatMode: repeatMode ?? this.repeatMode,
         volume: volume ?? this.volume,
         sourceId: sourceId,
-        castDeviceName: castDeviceName ?? this.castDeviceName,
+        castDeviceName: clearCastDeviceName
+            ? null
+            : (castDeviceName ?? this.castDeviceName),
         updatedAt: updatedAt ?? this.updatedAt,
       );
 
@@ -763,23 +847,27 @@ class AriamiPlaybackSnapshot {
 /// identity order. Malformed positional data is rejected rather than silently
 /// corrupting shuffle restoration.
 List<int> validateConnectBackingOrder(Object? raw, int length) {
-  if (raw == null) return List<int>.generate(length, (index) => index);
+  if (raw == null) {
+    return List<int>.unmodifiable(List<int>.generate(length, (i) => i));
+  }
   if (raw is! List || raw.length != length) {
     throw const FormatException('Invalid Connect backing order');
   }
-  final order = <int>[];
-  final seen = <int>{};
-  for (final value in raw) {
-    if (value is! num || value != value.toInt()) {
+  final order = List<int>.filled(length, 0);
+  final seen = Uint8List(length);
+  for (var i = 0; i < length; i++) {
+    final value = raw[i];
+    if (value is! num || !value.isFinite) {
       throw const FormatException('Invalid Connect backing order');
     }
     final index = value.toInt();
-    if (index < 0 || index >= length || !seen.add(index)) {
+    if (value != index || index < 0 || index >= length || seen[index] != 0) {
       throw const FormatException('Invalid Connect backing order');
     }
-    order.add(index);
+    seen[index] = 1;
+    order[i] = index;
   }
-  return List<int>.unmodifiable(order);
+  return UnmodifiableListView<int>(order);
 }
 
 /// Converts a play order — queue indices in resolved play order — into the
@@ -795,27 +883,242 @@ List<int> connectBackingOrderFor(List<int> resolvedOrder, int queueLength) {
   return positions.where((position) => position >= 0).toList(growable: false);
 }
 
-/// Stable fingerprint of the canonical queue identity. Map keys are sorted so
-/// equivalent track metadata cannot spuriously advance the queue counter just
-/// because a client serialized keys in a different insertion order.
+/// Stable 32-char 128-bit hex digest of the canonical queue identity.
+/// Uses JS-safe 32-bit masked arithmetic (`<= 21-bit` inner multipliers so
+/// `h * prime < 2^53`) to guarantee bit-exact parity across Dart VM, Wasm, and
+/// JS without allocating intermediate maps or multi-megabyte strings.
 String canonicalConnectQueueFingerprint({
   required List<Map<String, dynamic>> queue,
   required List<int> backingOrder,
   required String? sourceId,
-}) =>
-    jsonEncode(<String, dynamic>{
-      'tracks': _canonicalConnectJson(queue),
-      'backingOrder': backingOrder,
-      'sourceId': sourceId,
-    });
-
-Object? _canonicalConnectJson(Object? value) {
-  if (value is List) return value.map(_canonicalConnectJson).toList();
-  if (value is Map) {
-    final keys = value.keys.map((key) => '$key').toList()..sort();
-    return <String, dynamic>{
-      for (final key in keys) key: _canonicalConnectJson(value[key]),
-    };
+}) {
+  final hasher = _CanonicalHash128();
+  hasher.mixWord(0x51); // 'Q'
+  hasher.writeValue(sourceId);
+  hasher.writeIntList(backingOrder);
+  hasher.mixWord(queue.length);
+  for (var i = 0; i < queue.length; i++) {
+    hasher.writeMap(queue[i]);
   }
-  return value;
+  return hasher.finish();
+}
+
+/// Stable 32-char 128-bit hex digest of any canonical JSON-like Connect value
+/// (used for bounded command payload deduplication).
+String canonicalConnectValueFingerprint(Object? value) {
+  final hasher = _CanonicalHash128();
+  hasher.writeValue(value);
+  return hasher.finish();
+}
+
+/// Fast streaming 128-bit non-cryptographic canonical hasher.
+///
+/// Inner-loop multiplies keep one operand `<= 0x1FFFFF` (21 bits) so every
+/// intermediate product fits strictly below `2^53` (exact in IEEE-754 double),
+/// guaranteeing identical digests on Dart VM and `dart2js`.
+class _CanonicalHash128 {
+  static const int _mask32 = 0xFFFFFFFF;
+  static const int _p0 = 0x0019E377; // 1696631 (odd, < 2^21)
+  static const int _p1 = 0x00185EB3; // 1597107 (odd, < 2^21)
+  static const int _p2 = 0x001C2B2B; // 1846059 (odd, < 2^21)
+  static const int _p3 = 0x0015A4E5; // 1418469 (odd, < 2^21)
+
+  int _h0 = 0x811C9DC5;
+  int _h1 = 0x9E3779B9;
+  int _h2 = 0x85EBCA6B;
+  int _h3 = 0xC2B2AE35;
+  int _words = 0;
+  List<String>? _cachedSortedKeys;
+  final List<Object?> _cachedValues = <Object?>[];
+  bool _inCachedMap = false;
+
+  void mixWord(int word) {
+    final w = word & _mask32;
+    final slot = _words++ & 3;
+    if (slot == 0) {
+      _h0 = ((_h0 ^ w) * _p0) & _mask32;
+    } else if (slot == 1) {
+      _h1 = ((_h1 ^ w) * _p1) & _mask32;
+    } else if (slot == 2) {
+      _h2 = ((_h2 ^ w) * _p2) & _mask32;
+    } else {
+      _h3 = ((_h3 ^ w) * _p3) & _mask32;
+    }
+  }
+
+  void writeIntList(List<int> values) {
+    final len = values.length;
+    mixWord(0x49000000 ^ len);
+    var h0 = _h0, h1 = _h1, h2 = _h2, h3 = _h3;
+    var i = 0;
+    final quadLen = len & ~3;
+    while (i < quadLen) {
+      h0 = ((h0 ^ (values[i] & _mask32)) * _p0) & _mask32;
+      h1 = ((h1 ^ (values[i + 1] & _mask32)) * _p1) & _mask32;
+      h2 = ((h2 ^ (values[i + 2] & _mask32)) * _p2) & _mask32;
+      h3 = ((h3 ^ (values[i + 3] & _mask32)) * _p3) & _mask32;
+      i += 4;
+    }
+    _h0 = h0;
+    _h1 = h1;
+    _h2 = h2;
+    _h3 = h3;
+    _words += quadLen;
+    while (i < len) {
+      mixWord(values[i++]);
+    }
+  }
+
+  void writeString(String value) {
+    final len = value.length;
+    mixWord(0x53000000 ^ len);
+    var h0 = _h0, h1 = _h1, h2 = _h2, h3 = _h3;
+    var i = 0;
+    final octLen = len & ~7;
+    while (i < octLen) {
+      final w0 = (value.codeUnitAt(i) << 16) | value.codeUnitAt(i + 1);
+      final w1 = (value.codeUnitAt(i + 2) << 16) | value.codeUnitAt(i + 3);
+      final w2 = (value.codeUnitAt(i + 4) << 16) | value.codeUnitAt(i + 5);
+      final w3 = (value.codeUnitAt(i + 6) << 16) | value.codeUnitAt(i + 7);
+      h0 = ((h0 ^ w0) * _p0) & _mask32;
+      h1 = ((h1 ^ w1) * _p1) & _mask32;
+      h2 = ((h2 ^ w2) * _p2) & _mask32;
+      h3 = ((h3 ^ w3) * _p3) & _mask32;
+      i += 8;
+    }
+    _h0 = ((h0 + h3) & _mask32);
+    _h1 = ((h1 + h0) & _mask32);
+    _h2 = ((h2 + h1) & _mask32);
+    _h3 = ((h3 + h2) & _mask32);
+    _words += octLen >> 1;
+    while (i + 1 < len) {
+      mixWord((value.codeUnitAt(i) << 16) | value.codeUnitAt(i + 1));
+      i += 2;
+    }
+    if (i < len) {
+      mixWord(value.codeUnitAt(i) << 16);
+    }
+  }
+
+  void writeMap(Map<Object?, Object?> map) {
+    final length = map.length;
+    mixWord(0x4D000000 ^ length);
+    if (length == 0) return;
+    final cached = _inCachedMap ? null : _cachedSortedKeys;
+    if (cached != null && cached.length == length) {
+      if (_cachedValues.length < length) {
+        _cachedValues.length = length;
+      }
+      var allMatch = true;
+      for (var i = 0; i < length; i++) {
+        final key = cached[i];
+        final v = map[key];
+        if (v == null && !map.containsKey(key)) {
+          allMatch = false;
+          break;
+        }
+        _cachedValues[i] = v;
+      }
+      if (allMatch) {
+        _inCachedMap = true;
+        try {
+          for (var i = 0; i < length; i++) {
+            writeString(cached[i]);
+            writeValue(_cachedValues[i]);
+          }
+        } finally {
+          _inCachedMap = false;
+        }
+        return;
+      }
+    }
+    final keys = <String>[];
+    for (final key in map.keys) {
+      keys.add('$key');
+    }
+    keys.sort();
+    _cachedSortedKeys = keys;
+    for (var i = 0; i < keys.length; i++) {
+      final key = keys[i];
+      writeString(key);
+      writeValue(map[key]);
+    }
+  }
+
+  void writeValue(Object? value) {
+    if (value == null) {
+      mixWord(0x4E);
+    } else if (value is bool) {
+      mixWord(value ? 0x54 : 0x46);
+    } else if (value is int) {
+      _writeIntValue(value);
+    } else if (value is double) {
+      if (value.isFinite && value == value.toInt()) {
+        _writeIntValue(value.toInt());
+      } else {
+        mixWord(0x64);
+        writeString(value.toString());
+      }
+    } else if (value is String) {
+      writeString(value);
+    } else if (value is List) {
+      final len = value.length;
+      mixWord(0x4C000000 ^ len);
+      for (var i = 0; i < len; i++) {
+        writeValue(value[i]);
+      }
+    } else if (value is Map) {
+      writeMap(value);
+    } else {
+      writeString('$value');
+    }
+  }
+
+  void _writeIntValue(int value) {
+    mixWord(0x69);
+    if (value >= 0 && value <= _mask32) {
+      mixWord(value);
+    } else {
+      // Fall back to canonical decimal for negative or >32-bit ints (JS-safe).
+      writeString(value.toString());
+    }
+  }
+
+  static int _mul32(int a, int b) {
+    final al = a & 0xFFFF;
+    final ah = (a >>> 16) & 0xFFFF;
+    final bl = b & 0xFFFF;
+    final bh = (b >>> 16) & 0xFFFF;
+    return (al * bl + (((ah * bl + al * bh) & 0xFFFF) << 16)) & _mask32;
+  }
+
+  static int _fmix32(int h) {
+    h = _mul32(h ^ (h >>> 16), 0x85EBCA6B);
+    h = _mul32(h ^ (h >>> 13), 0xC2B2AE35);
+    return (h ^ (h >>> 16)) & _mask32;
+  }
+
+  String finish() {
+    final words = _words & _mask32;
+    var h0 = (_h0 ^ words) & _mask32;
+    var h1 = (_h1 ^ (words * _p0)) & _mask32;
+    var h2 = (_h2 ^ (words * _p1)) & _mask32;
+    var h3 = (_h3 ^ (words * _p2)) & _mask32;
+    h0 = (h0 + h1) & _mask32;
+    h2 = (h2 + h3) & _mask32;
+    h1 = (h1 ^ h2) & _mask32;
+    h3 = (h3 ^ h0) & _mask32;
+    h0 = _fmix32(h0);
+    h1 = _fmix32(h1);
+    h2 = _fmix32(h2);
+    h3 = _fmix32(h3);
+    h0 = (h0 + h3) & _mask32;
+    h1 = (h1 + h0) & _mask32;
+    h2 = (h2 + h1) & _mask32;
+    h3 = (h3 + h2) & _mask32;
+    return '${h0.toRadixString(16).padLeft(8, '0')}'
+        '${h1.toRadixString(16).padLeft(8, '0')}'
+        '${h2.toRadixString(16).padLeft(8, '0')}'
+        '${h3.toRadixString(16).padLeft(8, '0')}';
+  }
 }
